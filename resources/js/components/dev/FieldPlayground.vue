@@ -17,7 +17,7 @@ export type {
 </script>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, reactive, shallowRef, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, reactive, shallowRef, useTemplateRef, watch } from 'vue';
 import {
     provideFormBuilderPlugin,
     useFormBuilderRegistry,
@@ -101,6 +101,7 @@ const scopedRegistry: FormBuilderRegistry = {
     layouts: parentRegistry.layouts,
     actions: parentRegistry.actions,
     autosaveDrivers: parentRegistry.autosaveDrivers,
+    mapAdapters: parentRegistry.mapAdapters,
     iconResolver: parentRegistry.iconResolver,
     theme: previewTheme,
     registerComponent: (name, component) => parentRegistry.registerComponent(name, component),
@@ -109,12 +110,14 @@ const scopedRegistry: FormBuilderRegistry = {
     registerLayout: (name, component) => parentRegistry.registerLayout(name, component),
     registerAction: (name, component) => parentRegistry.registerAction(name, component),
     registerAutosaveDriver: (name, driver) => parentRegistry.registerAutosaveDriver(name, driver),
+    registerMapAdapter: (name, adapter) => parentRegistry.registerMapAdapter(name, adapter),
     resolveComponent: (name) => parentRegistry.resolveComponent(name),
     resolveField: (name) => parentRegistry.resolveField(name),
     resolveDisplay: (name) => parentRegistry.resolveDisplay(name),
     resolveLayout: (name) => parentRegistry.resolveLayout(name),
     resolveAction: (name) => parentRegistry.resolveAction(name),
     resolveAutosaveDriver: (name) => parentRegistry.resolveAutosaveDriver(name),
+    resolveMapAdapter: (name) => parentRegistry.resolveMapAdapter(name),
     resolveIcon: (name) => parentRegistry.resolveIcon(name),
 };
 
@@ -122,7 +125,52 @@ provideFormBuilderPlugin({ registry: scopedRegistry });
 
 const localValues = reactive<Record<string, unknown>>({});
 const searchInputEl = useTemplateRef<HTMLInputElement>('searchInputEl');
+const playgroundReady = shallowRef<boolean>(false);
 let isUnmounted = false;
+
+onMounted(() => {
+    if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search);
+        const qParam = params.get('q');
+        if (qParam !== null) {
+            searchQuery.value = qParam;
+        }
+        const categoryParam = params.get('category');
+        if (categoryParam === 'all' || categoryParam === 'built_in' || categoryParam === 'custom') {
+            selectedCategory.value = categoryParam;
+        }
+        const stateParam = params.get('state');
+        if (stateParam === 'all') {
+            selectedState.value = 'all';
+        } else if (
+            stateParam !== null &&
+            availableStates.value.includes(stateParam as PlaygroundVisualState)
+        ) {
+            selectedState.value = stateParam as PlaygroundVisualState;
+        }
+        const themeParam = params.get('theme');
+        if (
+            themeParam !== null &&
+            availableThemes.value.includes(themeParam as ThemePreset)
+        ) {
+            selectedTheme.value = themeParam as ThemePreset;
+        }
+        const densityParam = params.get('density');
+        if (
+            densityParam !== null &&
+            availableDensities.value.includes(densityParam as Density)
+        ) {
+            selectedDensity.value = densityParam as Density;
+        }
+        const darkParam = params.get('dark');
+        if (darkParam === '1' || darkParam === 'true') {
+            darkPreview.value = true;
+        } else if (darkParam === '0' || darkParam === 'false') {
+            darkPreview.value = false;
+        }
+    }
+    playgroundReady.value = true;
+});
 
 onBeforeUnmount(() => {
     isUnmounted = true;
@@ -232,7 +280,11 @@ const previewSurfaceClasses = computed<string>(() =>
 </script>
 
 <template>
-    <div data-slot="field-playground" class="space-y-6">
+    <div
+        data-slot="field-playground"
+        :data-playground-ready="playgroundReady ? 'true' : undefined"
+        class="space-y-6"
+    >
         <!-- Toolbar -->
         <section
             aria-label="Playground filters"

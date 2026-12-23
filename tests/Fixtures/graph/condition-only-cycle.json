@@ -1,0 +1,61 @@
+{
+  "name": "condition-only-cycle",
+  "description": "Two-node mutual visibility cycle classified with severity warning.",
+  "schema": {
+    "id": "graph-condition-cycle",
+    "version": 1,
+    "schema": [
+      {
+        "nodeType": "field",
+        "component": "text",
+        "name": "alpha",
+        "path": "alpha",
+        "label": "Alpha",
+        "conditions": {
+          "visible": { "op": "filled", "field": "beta" },
+          "disabled": null,
+          "readonly": null,
+          "required": null,
+          "fetch": null
+        },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      },
+      {
+        "nodeType": "field",
+        "component": "text",
+        "name": "beta",
+        "path": "beta",
+        "label": "Beta",
+        "conditions": {
+          "visible": { "op": "filled", "field": "alpha" },
+          "disabled": null,
+          "readonly": null,
+          "required": null,
+          "fetch": null
+        },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      }
+    ],
+    "computedVariables": [],
+    "serverConditions": {}
+  },
+  "expected": {
+    "nodes": [
+      { "id": "alpha", "type": "field", "label": "Alpha" },
+      { "id": "beta", "type": "field", "label": "Beta" }
+    ],
+    "edges": [
+      { "from": "alpha", "to": "beta", "kind": "condition.visible" },
+      { "from": "beta", "to": "alpha", "kind": "condition.visible" }
+    ],
+    "cycles": [
+      { "nodeIds": ["alpha", "beta"], "severity": "warning" }
+    ]
+  }
+}

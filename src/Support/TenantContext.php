@@ -15,6 +15,8 @@ final class TenantContext
 {
     public const MAX_LENGTH = 64;
 
+    private const ALLOWED_PATTERN = '/\A[A-Za-z0-9][A-Za-z0-9:._-]{0,63}\z/';
+
     private readonly Container $container;
 
     public function __construct(?Container $container = null)
@@ -87,7 +89,7 @@ final class TenantContext
     }
 
     /**
-     * Normalize a tenant identifier (`""` / whitespace -> `null`), rejecting control characters or values > 64 bytes.
+     * Normalize a tenant identifier (`""` / whitespace -> `null`), enforcing `^[A-Za-z0-9][A-Za-z0-9:._-]{0,63}$` without `..` or control characters.
      *
      * @throws InvalidTenantContextException
      */
@@ -98,7 +100,7 @@ final class TenantContext
         }
 
         if (is_int($tenantId)) {
-            return (string) $tenantId;
+            $tenantId = (string) $tenantId;
         }
 
         if (preg_match('/[\x00-\x1F\x7F]/', $tenantId) === 1) {
@@ -112,6 +114,10 @@ final class TenantContext
 
         if (strlen($trimmed) > self::MAX_LENGTH) {
             throw new InvalidTenantContextException('The tenant identifier must not exceed '.self::MAX_LENGTH.' characters.');
+        }
+
+        if (str_contains($trimmed, '..') || preg_match(self::ALLOWED_PATTERN, $trimmed) !== 1) {
+            throw new InvalidTenantContextException('The tenant identifier contains invalid characters.');
         }
 
         return $trimmed;

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Security;
 
+use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\Contracts\SpamDriverContract;
 use Eidos\Forms\Drivers\Spam\HoneypotSpamDriver;
 use Eidos\Forms\Drivers\Spam\SpamManager;
@@ -13,6 +14,10 @@ use Illuminate\Http\Request;
 use InvalidArgumentException;
 use UnexpectedValueException;
 
+/**
+ * @deprecated Use {@see BotDetectionGuard} (E04) instead.
+ *             Retained for full backwards compatibility with `FormConfig::spamProtection()`.
+ */
 final class SpamGuard
 {
     private const DEFAULT_HONEYPOT_FIELD = '_fb_hp_website';

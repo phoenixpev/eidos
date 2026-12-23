@@ -2,7 +2,7 @@
 import type { Component, ComputedRef, InjectionKey, Slots } from 'vue';
 import { evaluateCondition } from '../../engine/evaluateCondition';
 import { createRegistry } from '../../registry/createRegistry';
-import type { FormBuilderRegistry, FormBuilderRuntime, ThemeConfig } from '../../types';
+import type { FormBuilderRegistry, FormBuilderRuntime, MapAdapter, ThemeConfig } from '../../types';
 
 export const FORM_SLOTS_KEY: InjectionKey<Slots> = Symbol('eidos:form-builder:slots');
 
@@ -24,6 +24,7 @@ export interface RegistryOverrideInput {
     display?: Record<string, Component>;
     layouts?: Record<string, Component>;
     actions?: Record<string, Component>;
+    mapAdapters?: Record<string, MapAdapter>;
     theme?: Partial<ThemeConfig>;
 }
 
@@ -37,6 +38,7 @@ export function createMergedRegistry(
         Boolean(overrides.display && Object.keys(overrides.display).length > 0) ||
         Boolean(overrides.layouts && Object.keys(overrides.layouts).length > 0) ||
         Boolean(overrides.actions && Object.keys(overrides.actions).length > 0) ||
+        Boolean(overrides.mapAdapters && Object.keys(overrides.mapAdapters).length > 0) ||
         Boolean(overrides.theme);
 
     if (!hasOverrides) {
@@ -62,6 +64,7 @@ export function createMergedRegistry(
     for (const [k, v] of parent.layouts.entries()) merged.layouts.set(k, v);
     for (const [k, v] of parent.actions.entries()) merged.actions.set(k, v);
     for (const [k, v] of parent.autosaveDrivers.entries()) merged.autosaveDrivers.set(k, v);
+    for (const [k, v] of parent.mapAdapters.entries()) merged.mapAdapters.set(k, v);
 
     if (overrides.components) {
         for (const [key, comp] of Object.entries(overrides.components)) {
@@ -91,6 +94,11 @@ export function createMergedRegistry(
     if (overrides.actions) {
         for (const [key, comp] of Object.entries(overrides.actions)) {
             merged.registerAction(key, comp);
+        }
+    }
+    if (overrides.mapAdapters) {
+        for (const [key, adapter] of Object.entries(overrides.mapAdapters)) {
+            merged.registerMapAdapter(key, adapter);
         }
     }
 
@@ -170,6 +178,7 @@ const props = defineProps<{
     display?: Record<string, Component>;
     layouts?: Record<string, Component>;
     actions?: Record<string, Component>;
+    mapAdapters?: Record<string, MapAdapter>;
     theme?: Partial<ThemeConfig>;
     baseHeadingLevel?: number;
     referenceUpdatedAt?: string | null;
@@ -186,6 +195,7 @@ const mergedRegistry = createMergedRegistry(parentRegistry, {
     display: props.display,
     layouts: props.layouts,
     actions: props.actions,
+    mapAdapters: props.mapAdapters,
     theme: props.theme,
 });
 
@@ -257,6 +267,78 @@ const runtime = useFormBuilder(() => props.schema, {
                 break;
             case 'review-status':
                 emit('review-status', args[0] as FormBuilderEvents['review-status'][0]);
+                break;
+            case 'field-revealed':
+                emit('field-revealed', args[0] as FormBuilderEvents['field-revealed'][0]);
+                break;
+            case 'field-remasked':
+                emit('field-remasked', args[0] as FormBuilderEvents['field-remasked'][0]);
+                break;
+            case 'bot-status':
+                emit('bot-status', args[0] as FormBuilderEvents['bot-status'][0]);
+                break;
+            case 'bot-challenge':
+                emit('bot-challenge', args[0] as FormBuilderEvents['bot-challenge'][0]);
+                break;
+            case 'bot-blocked':
+                emit('bot-blocked', args[0] as FormBuilderEvents['bot-blocked'][0]);
+                break;
+            case 'session-expired':
+                emit('session-expired', args[0] as FormBuilderEvents['session-expired'][0]);
+                break;
+            case 'payment-status':
+                emit('payment-status', args[0] as FormBuilderEvents['payment-status'][0]);
+                break;
+            case 'capture-state':
+                emit('capture-state', args[0] as FormBuilderEvents['capture-state'][0]);
+                break;
+            case 'capture-error':
+                emit('capture-error', args[0] as FormBuilderEvents['capture-error'][0]);
+                break;
+            case 'annotation-saved':
+                emit('annotation-saved', args[0] as FormBuilderEvents['annotation-saved'][0]);
+                break;
+            case 'upload-status':
+                emit('upload-status', args[0] as FormBuilderEvents['upload-status'][0]);
+                break;
+            case 'exclusive-cleared':
+                emit('exclusive-cleared', args[0] as FormBuilderEvents['exclusive-cleared'][0]);
+                break;
+            case 'capacity-updated':
+                emit('capacity-updated', args[0] as FormBuilderEvents['capacity-updated'][0]);
+                break;
+            case 'capacity-hold-changed':
+                emit(
+                    'capacity-hold-changed',
+                    args[0] as FormBuilderEvents['capacity-hold-changed'][0],
+                );
+                break;
+            case 'quiz-answer-checked':
+                emit(
+                    'quiz-answer-checked',
+                    args[0] as FormBuilderEvents['quiz-answer-checked'][0],
+                );
+                break;
+            case 'quiz-graded':
+                emit('quiz-graded', args[0] as FormBuilderEvents['quiz-graded'][0]);
+                break;
+            case 'timer-started':
+                emit('timer-started', args[0] as FormBuilderEvents['timer-started'][0]);
+                break;
+            case 'timer-warning':
+                emit('timer-warning', args[0] as FormBuilderEvents['timer-warning'][0]);
+                break;
+            case 'timer-extended':
+                emit('timer-extended', args[0] as FormBuilderEvents['timer-extended'][0]);
+                break;
+            case 'timer-paused':
+                emit('timer-paused', args[0] as FormBuilderEvents['timer-paused'][0]);
+                break;
+            case 'timer-resumed':
+                emit('timer-resumed', args[0] as FormBuilderEvents['timer-resumed'][0]);
+                break;
+            case 'timer-expired':
+                emit('timer-expired', args[0] as FormBuilderEvents['timer-expired'][0]);
                 break;
         }
     },

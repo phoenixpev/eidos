@@ -1395,6 +1395,7 @@ describe('Extended Modes & Core Components (2D.3)', () => {
 
             expect(visitSpy).toHaveBeenCalledTimes(1);
             expect(visitSpy.mock.calls[0]?.[1]?.headers).toEqual({
+                'X-Form-Builder': '1',
                 'X-Form-Inline-Field': 'city',
                 'X-Form-Context-Token': 'tok_inertia_ctx',
             });

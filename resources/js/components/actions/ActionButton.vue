@@ -8,6 +8,7 @@ import { cn } from '../../engine/cn';
 import { evaluateCondition } from '../../engine/evaluateCondition';
 import { toAriaKeyShortcuts } from '../../engine/shortcuts';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
+import { ENGINE_VERSION } from '../../engine/version';
 import { DATA_SLOT } from '../../registry/constants';
 import type { ActionSchema, RepeaterRowScope } from '../../types';
 import ConfirmModal from './ConfirmModal.vue';
@@ -52,6 +53,10 @@ const isFinalWizardStep = computed<boolean>(() => {
     return runtime.currentStepIndex.value >= runtime.visibleSteps.value.length - 1;
 });
 
+const isV2Engine = computed<boolean>(
+    () => runtime?.schema.value.engine?.version === ENGINE_VERSION,
+);
+
 const isVisible = computed<boolean>(() => {
     if (!parentVisible) {
         return false;
@@ -68,6 +73,22 @@ const isVisible = computed<boolean>(() => {
         }
         if (action.type === 'submit' && !isFinalWizardStep.value) {
             return false;
+        }
+    }
+    if (
+        action.type === 'resume_later' &&
+        runtime &&
+        runtime.schema.value.guestResume?.enabled !== true
+    ) {
+        return false;
+    }
+    if (isV2Engine.value && action.conditions.visible) {
+        if (runtime?.conditions) {
+            return runtime.conditions.evaluate(action.conditions.visible, true, rowScope);
+        }
+        const evalCtx = runtime?.evaluationContext?.(rowScope);
+        if (evalCtx) {
+            return evaluateCondition(action.conditions.visible, evalCtx);
         }
     }
     return evaluateCondition(
@@ -101,6 +122,9 @@ const isRuntimeLoading = computed<boolean>(() => {
     if (action.type === 'next_step') {
         return runtime.validating.value;
     }
+    if (action.type === 'resume_later') {
+        return runtime.guestResume?.status.value === 'sending';
+    }
     return false;
 });
 
@@ -127,6 +151,15 @@ const effectiveDisabled = computed<boolean>(() => {
     }
     if (isStepBoundaryDisabled.value) {
         return true;
+    }
+    if (isV2Engine.value && action.conditions.disabled) {
+        if (runtime?.conditions) {
+            return runtime.conditions.evaluate(action.conditions.disabled, false, rowScope);
+        }
+        const evalCtx = runtime?.evaluationContext?.(rowScope);
+        if (evalCtx) {
+            return evaluateCondition(action.conditions.disabled, evalCtx);
+        }
     }
     return evaluateCondition(
         action.conditions.disabled,
@@ -172,7 +205,7 @@ const buttonClasses = computed<string>(() =>
     cn(
         'inline-flex items-center justify-center gap-2 rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target',
         'motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2',
-        'disabled:cursor-not-allowed disabled:opacity-50',
+        'disabled:cursor-not-allowed disabled:opacity-50 aria-disabled:cursor-not-allowed aria-disabled:opacity-50',
         ACTION_VARIANT_CLASSES[action.variant] ?? ACTION_VARIANT_CLASSES.secondary,
     ),
 );

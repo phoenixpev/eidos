@@ -18,10 +18,13 @@ trait HasSecurity
 
     protected bool $excludeFromAutosave = false;
 
+    protected bool $excludeFromSubmissionStore = false;
+
     public function encrypted(bool $encrypted = true, bool $encryptOnModel = false): static
     {
         $this->encrypted = $encrypted;
         $this->encryptOnModel = $encrypted && $encryptOnModel;
+        $this->markExplicitPrivacyAttribute('encrypted');
 
         return $this;
     }
@@ -39,6 +42,7 @@ trait HasSecurity
     public function redacted(bool $redacted = true): static
     {
         $this->redacted = $redacted;
+        $this->markExplicitPrivacyAttribute('redacted');
 
         return $this;
     }
@@ -51,6 +55,7 @@ trait HasSecurity
     public function sensitive(bool $sensitive = true): static
     {
         $this->sensitive = $sensitive;
+        $this->markExplicitPrivacyAttribute('sensitive');
 
         return $this;
     }
@@ -63,6 +68,7 @@ trait HasSecurity
     public function excludeFromDrafts(bool $exclude = true): static
     {
         $this->excludeFromDrafts = $exclude;
+        $this->markExplicitPrivacyAttribute('excludeFromDrafts');
 
         return $this;
     }
@@ -75,6 +81,7 @@ trait HasSecurity
     public function excludeFromAutosave(bool $exclude = true): static
     {
         $this->excludeFromAutosave = $exclude;
+        $this->markExplicitPrivacyAttribute('excludeFromAutosave');
 
         return $this;
     }
@@ -82,5 +89,17 @@ trait HasSecurity
     public function isExcludedFromAutosave(): bool
     {
         return $this->excludeFromAutosave;
+    }
+
+    public function excludeFromSubmissionStore(bool $exclude = true): static
+    {
+        $this->excludeFromSubmissionStore = $exclude;
+
+        return $this;
+    }
+
+    public function isExcludedFromSubmissionStore(): bool
+    {
+        return $this->excludeFromSubmissionStore;
     }
 }

@@ -16,14 +16,17 @@ use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FieldEncryption;
+use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\PathResolver;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Symfony\Component\HttpFoundation\Response;
@@ -64,6 +67,10 @@ final class DraftController
         }
 
         [$context, $form] = $resolved;
+
+        if ($this->isResumeSessionSuperseded($request, $formKey, $context->tenantId)) {
+            return $this->resumeSessionSupersededResponse();
+        }
 
         $draftDriverName = $form->getConfig()->getDraftDriver();
         $draftIdRules = ['nullable', 'string', 'max:120'];
@@ -154,6 +161,8 @@ final class DraftController
             }
         }
 
+        $this->touchBoundResumeDraftActivity($request, $formKey, $context->tenantId, $record->id);
+
         return new JsonResponse(['draft' => $record->toApiArray($cleanValues)], $isNew ? 201 : 200);
     }
 
@@ -165,6 +174,10 @@ final class DraftController
         }
 
         [$context, $form] = $resolved;
+        if ($this->isResumeSessionSuperseded($request, $formKey, $context->tenantId)) {
+            return $this->resumeSessionSupersededResponse();
+        }
+
         if ($form->getConfig()->getDraftDriver() === 'database' && ! Str::isUuid($draftId)) {
             return $this->notFoundResponse();
         }
@@ -203,6 +216,10 @@ final class DraftController
         }
 
         [$context, $form] = $resolved;
+        if ($this->isResumeSessionSuperseded($request, $formKey, $context->tenantId)) {
+            return $this->resumeSessionSupersededResponse();
+        }
+
         if ($form->getConfig()->getDraftDriver() === 'database' && ! Str::isUuid($draftId)) {
             return $this->notFoundResponse();
         }
@@ -276,6 +293,63 @@ final class DraftController
             'error' => InvalidContextTokenException::ERROR_CODE,
             'message' => 'The form context token is invalid or has expired.',
         ], InvalidContextTokenException::STATUS_CODE);
+    }
+
+    private function isResumeSessionSuperseded(Request $request, string $formKey, int|string|null $tenantId): bool
+    {
+        if (! $request->hasSession() || ! $this->container->bound(GuestResumeService::class)) {
+            return false;
+        }
+
+        return $this->container->make(GuestResumeService::class)->isSessionSuperseded(
+            formKey: $formKey,
+            session: $request->session(),
+            tenantId: $tenantId,
+        );
+    }
+
+    private function touchBoundResumeDraftActivity(
+        Request $request,
+        string $formKey,
+        int|string|null $tenantId,
+        string $draftId,
+    ): void {
+        if (! $request->hasSession() || ! $this->container->bound(GuestResumeService::class)) {
+            return;
+        }
+
+        try {
+            $bound = $this->container->make(GuestResumeService::class)->resolveBoundResume(
+                formKey: $formKey,
+                session: $request->session(),
+                tenantId: $tenantId,
+            );
+            if ($bound === null || $bound['superseded'] || ! $bound['resume']->isActive()) {
+                return;
+            }
+
+            $table = $this->container->bound('config')
+                ? (string) $this->container->make('config')->get('form-builder.drafts.table', 'form_drafts')
+                : 'form_drafts';
+            DB::table($table)
+                ->where('id', $draftId)
+                ->update(['last_activity_at' => CarbonImmutable::now('UTC')]);
+        } catch (Throwable) {
+            // Activity timestamp updates must never fail draft persistence.
+        }
+    }
+
+    private function resumeSessionSupersededResponse(): JsonResponse
+    {
+        $translated = trans('form-builder::form-builder.resume.superseded');
+
+        return new JsonResponse([
+            'error' => FormErrorCode::ResumeSessionSuperseded->value,
+            'code' => FormErrorCode::ResumeSessionSuperseded->value,
+            'message' => is_string($translated) && $translated !== 'form-builder::form-builder.resume.superseded'
+                ? $translated
+                : 'This form session has been superseded by a newer resume link.',
+        ], Response::HTTP_CONFLICT);
     }
 
     private function notFoundResponse(): JsonResponse

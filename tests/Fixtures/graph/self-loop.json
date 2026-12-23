@@ -1,0 +1,39 @@
+{
+  "name": "self-loop",
+  "description": "Self-referencing formula edge forms a single-node cycle with severity error.",
+  "schema": {
+    "id": "graph-self-loop",
+    "version": 1,
+    "schema": [
+      {
+        "nodeType": "field",
+        "component": "calculated",
+        "name": "running_total",
+        "path": "running_total",
+        "label": "Running total",
+        "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null,
+        "formula": {
+          "expression": "running_total + 1",
+          "dependencies": { "fields": ["running_total"], "variables": [] }
+        }
+      }
+    ],
+    "computedVariables": [],
+    "serverConditions": {}
+  },
+  "expected": {
+    "nodes": [
+      { "id": "running_total", "type": "field", "label": "Running total" }
+    ],
+    "edges": [
+      { "from": "running_total", "to": "running_total", "kind": "formula" }
+    ],
+    "cycles": [
+      { "nodeIds": ["running_total"], "severity": "error" }
+    ]
+  }
+}

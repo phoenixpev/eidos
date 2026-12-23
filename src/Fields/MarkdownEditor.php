@@ -8,12 +8,15 @@ use Closure;
 use Eidos\Forms\Contracts\ProvidesFakeData;
 use Eidos\Forms\Contracts\ProvidesJsonSchema;
 use Eidos\Forms\Contracts\ProvidesLintChecks;
+use Eidos\Forms\Fields\Traits\HasModeration;
 use Eidos\Forms\Support\HtmlSanitizer;
 use InvalidArgumentException;
 use stdClass;
 
 class MarkdownEditor extends AbstractField implements ProvidesFakeData, ProvidesJsonSchema, ProvidesLintChecks
 {
+    use HasModeration;
+
     /** @var list<string> */
     private const array ALLOWED_PREVIEW_MODES = ['tab', 'split'];
 

@@ -3,7 +3,10 @@
     "version": "0.3.0",
     "description": "Vue 3 + Inertia.js v2 + Reka UI v2 + Tailwind CSS v4 frontend engine for eidos/laravel-forms.",
     "type": "module",
-    "sideEffects": false,
+    "sideEffects": [
+        "./dist/embed/loader.js",
+        "./dist/embed/loader.cjs"
+    ],
     "license": "MIT",
     "files": [
         "dist",
@@ -19,6 +22,46 @@
             "types": "./dist/dev.d.ts",
             "import": "./dist/dev.js",
             "require": "./dist/dev.cjs"
+        },
+        "./admin": {
+            "types": "./dist/admin.d.ts",
+            "import": "./dist/admin.js",
+            "require": "./dist/admin.cjs"
+        },
+        "./pages": {
+            "types": "./dist/pages.d.ts",
+            "import": "./dist/pages.js",
+            "require": "./dist/pages.cjs"
+        },
+        "./offline/sw": {
+            "types": "./dist/offline/sw.d.ts",
+            "import": "./dist/offline/sw.js",
+            "require": "./dist/offline/sw.cjs"
+        },
+        "./embed": {
+            "types": "./dist/embed/customElement.d.ts",
+            "import": "./dist/embed.js",
+            "require": "./dist/embed.cjs"
+        },
+        "./embed/loader": {
+            "types": "./dist/embed/loader.d.ts",
+            "import": "./dist/embed/loader.js",
+            "require": "./dist/embed/loader.cjs"
+        },
+        "./testing": {
+            "types": "./dist/testing/index.d.ts",
+            "import": "./dist/testing/index.js",
+            "require": "./dist/testing/index.cjs"
+        },
+        "./testing/playwright": {
+            "types": "./dist/testing/playwright/index.d.ts",
+            "import": "./dist/testing/playwright/index.js",
+            "require": "./dist/testing/playwright/index.cjs"
+        },
+        "./testing/vitest": {
+            "types": "./dist/testing/vitest/index.d.ts",
+            "import": "./dist/testing/vitest/index.js",
+            "require": "./dist/testing/vitest/index.cjs"
         },
         "./icons/lucide": {
             "types": "./dist/icons/lucide.d.ts",
@@ -60,12 +103,60 @@
             "types": "./dist/plugins/cropper.d.ts",
             "import": "./dist/plugins/cropper.js",
             "require": "./dist/plugins/cropper.cjs"
+        },
+        "./plugins/phone": {
+            "types": "./dist/plugins/phone.d.ts",
+            "import": "./dist/plugins/phone.js",
+            "require": "./dist/plugins/phone.cjs"
+        },
+        "./plugins/address": {
+            "types": "./dist/plugins/address.d.ts",
+            "import": "./dist/plugins/address.js",
+            "require": "./dist/plugins/address.cjs"
+        },
+        "./plugins/location": {
+            "types": "./dist/plugins/location.d.ts",
+            "import": "./dist/plugins/location.js",
+            "require": "./dist/plugins/location.cjs"
+        },
+        "./plugins/payment-stripe": {
+            "types": "./dist/plugins/payment-stripe.d.ts",
+            "import": "./dist/plugins/payment-stripe.js",
+            "require": "./dist/plugins/payment-stripe.cjs"
+        },
+        "./plugins/code-editor": {
+            "types": "./dist/plugins/code-editor.d.ts",
+            "import": "./dist/plugins/code-editor.js",
+            "require": "./dist/plugins/code-editor.cjs"
+        },
+        "./plugins/recurrence": {
+            "types": "./dist/plugins/recurrence.d.ts",
+            "import": "./dist/plugins/recurrence.js",
+            "require": "./dist/plugins/recurrence.cjs"
+        },
+        "./plugins/resumable": {
+            "types": "./dist/plugins/resumable.d.ts",
+            "import": "./dist/plugins/resumable.js",
+            "require": "./dist/plugins/resumable.cjs"
+        },
+        "./plugins/media-capture": {
+            "types": "./dist/plugins/media-capture.d.ts",
+            "import": "./dist/plugins/media-capture.js",
+            "require": "./dist/plugins/media-capture.cjs"
+        },
+        "./plugins/annotator": {
+            "types": "./dist/plugins/annotator.d.ts",
+            "import": "./dist/plugins/annotator.js",
+            "require": "./dist/plugins/annotator.cjs"
         }
     },
     "scripts": {
-        "build": "vite build",
+        "build": "pnpm --dir packages/form-builder-core exec vite build && vite build",
+        "engine:registry": "node scripts/engine-registry.mjs",
         "typecheck": "vue-tsc --noEmit",
-        "test": "vitest run",
+        "test": "vitest run && pnpm --dir packages/form-builder-core test",
+        "test:parity": "vitest run tests/Frontend/parity/parity.spec.ts",
+        "test:fuzz": "vitest run --config vitest.fuzz.config.mjs",
         "test:e2e": "playwright test",
         "test:e2e:ui": "playwright test --ui",
         "prepublishOnly": "pnpm exec vue-tsc --noEmit && pnpm run build"
@@ -75,18 +166,74 @@
         "tailwind-merge": "^3.0.0"
     },
     "peerDependencies": {
+        "@axe-core/playwright": "^4.0.0",
+        "@codemirror/commands": "^6.0.0",
+        "@codemirror/language": "^6.0.0",
+        "@codemirror/lint": "^6.0.0",
+        "@codemirror/state": "^6.0.0",
+        "@codemirror/view": "^6.0.0",
         "@inertiajs/vue3": ">=2.3.0 <3.0.0",
         "@lucide/vue": "^1.0.0",
+        "@playwright/test": "^1.50.0",
+        "@stripe/stripe-js": ">=2.0.0 <9.0.0",
         "@tanstack/vue-virtual": "^3.13.0",
+        "@vue/test-utils": "^2.4.0",
+        "codemirror": "^6.0.0",
+        "leaflet": "^1.9.0",
+        "libphonenumber-js": "^1.10.0",
+        "maplibre-gl": ">=3.0.0 <6.0.0",
         "reka-ui": "^2.12.0",
         "tailwindcss": "^4.0.0",
+        "vitest": ">=3.0.0 <6.0.0",
         "vue": "^3.5.0"
     },
     "peerDependenciesMeta": {
+        "@axe-core/playwright": {
+            "optional": true
+        },
+        "@playwright/test": {
+            "optional": true
+        },
+        "@vue/test-utils": {
+            "optional": true
+        },
+        "vitest": {
+            "optional": true
+        },
         "@lucide/vue": {
             "optional": true
         },
         "@tanstack/vue-virtual": {
+            "optional": true
+        },
+        "libphonenumber-js": {
+            "optional": true
+        },
+        "leaflet": {
+            "optional": true
+        },
+        "maplibre-gl": {
+            "optional": true
+        },
+        "@stripe/stripe-js": {
+            "optional": true
+        },
+        "codemirror": {
+            "optional": true
+        },
+        "@codemirror/state": {
+            "optional": true
+        },
+        "@codemirror/view": {
+            "optional": true
+        },
+        "@codemirror/commands": {
+            "optional": true
+        },
+        "@codemirror/language": {
+            "optional": true
+        },
+        "@codemirror/lint": {
             "optional": true
         }
     },

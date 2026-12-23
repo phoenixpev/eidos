@@ -1,14 +1,26 @@
 import type { ComputedRef, DeepReadonly, Ref } from 'vue';
+import type { UseBotDetection } from '../composables/useBotDetection';
+import type { UseCapacityReturn } from '../composables/useCapacity';
+import type { UseFormTimerReturn } from '../composables/useFormTimer';
+import type { UseGuestResumeReturn } from '../composables/useGuestResume';
+import type { UseQuizReturn } from '../composables/useQuiz';
+import type { ServerConditionDebugEntry } from '../composables/useServerConditions';
+import type { UseSessionRecoveryReturn } from '../composables/useSessionRecovery';
+import type { BotEndpoint } from './bot-detection';
+import type { ConditionAstV2, EvaluationContext, SchemaVariables } from './engine';
 import type { FormBuilderEvents } from './events';
 import type {
     ActionableErrorPayload,
     ActionSchema,
+    ConditionAst,
     ContainerSchema,
     DraftRecord,
     DraftSummary,
     FieldSchema,
+    FormAccessSchema,
     FormAvailabilityState,
     FormReceiptPayload,
+    FormResponseMeta,
     FormReviewsConfig,
     FormSchema,
     OptionItem,
@@ -86,6 +98,17 @@ export type FormPayloadTransformer = (
     snapshot: Record<string, unknown>,
 ) => Record<string, unknown>;
 
+export type FormSubmitInterceptor = (ctx?: unknown) => Promise<void | 'abort'>;
+
+export interface FormConditionsEvaluator {
+    evaluate: (
+        condition: ConditionAst | ConditionAstV2 | null | undefined,
+        defaultWhenNull?: boolean,
+        rowScope?: RepeaterRowScope | null,
+    ) => boolean;
+    clockVersion?: Readonly<Ref<number>>;
+}
+
 export interface StepRuntimeState {
     name: string;
     label: string;
@@ -110,6 +133,7 @@ export interface AutosaveStoredEntry {
     lastActiveStep: string | null;
     clientTabId?: string;
     values: Record<string, unknown>;
+    meta?: Record<string, unknown>;
 }
 
 export interface AutosaveSaveResult {
@@ -126,6 +150,7 @@ export interface AutosaveDriverContext {
     clientTabId: string;
     storageScope?: string | null;
     subjectKey?: string | null;
+    botClearance?: string | null;
     signal?: AbortSignal;
 }
 
@@ -152,6 +177,20 @@ export interface FormHistoryController {
     record: () => void;
     recordImmediate: () => void;
     clear: (baseline?: Record<string, unknown>) => void;
+    runBatched?: (mutation: () => void) => void;
+}
+
+export interface ServerConditionsRuntime {
+    flags: Readonly<Record<string, boolean>>;
+    pendingKeys: ComputedRef<string[]>;
+    cacheSize: ComputedRef<number>;
+    debugEntries: ComputedRef<ServerConditionDebugEntry[]>;
+    getValue: (key: string, scope?: string | null) => boolean;
+    isPending: (key: string, scope?: string | null) => boolean;
+    flush: () => Promise<void>;
+    applyServerFlags: (nextFlags: Record<string, boolean>) => void;
+    clearCache: () => void;
+    dispose: () => void;
 }
 
 export interface AutosaveDriver {
@@ -296,6 +335,13 @@ export interface FormBuilderRuntime {
     requestRevealPath: (path: string) => void;
     setPayloadTransform: (transformer: FormPayloadTransformer | null) => void;
     setSubmitGuard: (guard: (() => boolean) | null) => void;
+    registerSubmitInterceptor?: (key: string, fn: FormSubmitInterceptor) => () => void;
+    getBotClearance?: (endpoint: BotEndpoint) => Promise<string | null>;
+    conditions?: FormConditionsEvaluator;
+    capacity?: Record<string, UseCapacityReturn>;
+    getFieldCapacity?: (path: string) => UseCapacityReturn | null;
+    quiz?: UseQuizReturn | null;
+    timer?: UseFormTimerReturn | null;
     visibleSteps: ComputedRef<StepRuntimeState[]>;
     stepStates: ComputedRef<StepRuntimeState[]>;
     currentStepIndex: ComputedRef<number>;
@@ -405,4 +451,21 @@ export interface FormBuilderRuntime {
         status: ReviewCommentStatus,
     ) => Promise<ReviewCommentItem | null>;
     announceEditing?: (fieldPath: string | null) => void;
+    botDetection?: UseBotDetection;
+    sessionRecovery?: UseSessionRecoveryReturn;
+    verificationTokens?: Readonly<Ref<Record<string, string>>>;
+    setVerificationToken?: (fieldPath: string, token: string | null) => void;
+    access?: ComputedRef<FormAccessSchema | null>;
+    isFieldMasked?: (fieldPath: string) => boolean;
+    engineVersion?: number;
+    engineMismatch?: Readonly<Ref<boolean>>;
+    serverClockSkewMs?: Readonly<Ref<number>>;
+    variables?: ComputedRef<SchemaVariables>;
+    serverConditions?: ServerConditionsRuntime;
+    calculatedValues?: Readonly<Ref<Record<string, unknown>>>;
+    guestResume?: UseGuestResumeReturn;
+    applyMeta?: (meta: FormResponseMeta | null | undefined) => void;
+    applyServerTime?: (rawHeader: string | null | undefined, rttMs?: number) => void;
+    evaluationContext?: (rowScope?: RepeaterRowScope | null) => EvaluationContext;
+    lastEditableFieldPath?: ComputedRef<string | null>;
 }

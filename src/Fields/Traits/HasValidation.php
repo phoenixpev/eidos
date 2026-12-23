@@ -9,6 +9,7 @@ use Eidos\Forms\Enums\ErrorDisplayStrategy;
 use Eidos\Forms\Enums\ErrorPlacement;
 use Eidos\Forms\Enums\SoftValidationMode;
 use Eidos\Forms\Enums\ValidationMode;
+use Eidos\Forms\Logic\NativeConstraintMode;
 use Eidos\Forms\Validation\ActionableError;
 
 trait HasValidation
@@ -51,6 +52,16 @@ trait HasValidation
     protected ?ErrorDisplayStrategy $errorDisplayStrategy = null;
 
     protected ?ErrorPlacement $errorPlacement = null;
+
+    protected ?NativeConstraintMode $nativeConstraintMode = null;
+
+    /** @var array<string, string|int|float|bool> */
+    protected array $nativeConstraints = [];
+
+    /** @var list<string> */
+    protected array $nativeConstraintsExcept = [];
+
+    protected ?string $enterKeyHint = null;
 
     public function required(bool $required = true): static
     {
@@ -356,5 +367,122 @@ trait HasValidation
             'strategy' => ($this->errorDisplayStrategy ?? ErrorDisplayStrategy::First)->value,
             'placement' => ($this->errorPlacement ?? ErrorPlacement::Inline)->value,
         ];
+    }
+
+    /**
+     * Configure explicit HTML native constraint overrides, mode override, or excluded attribute names (E10 §6).
+     *
+     * @param  list<string>  $except
+     * @param  array<string, string|int|float|bool>  $attributes
+     */
+    public function nativeConstraints(
+        NativeConstraintMode|string|bool|null $mode = null,
+        ?string $type = null,
+        ?string $inputmode = null,
+        ?string $autocomplete = null,
+        ?string $enterkeyhint = null,
+        ?bool $spellcheck = null,
+        ?string $pattern = null,
+        ?int $minlength = null,
+        ?int $maxlength = null,
+        int|float|string|null $min = null,
+        int|float|string|null $max = null,
+        int|float|string|null $step = null,
+        ?string $accept = null,
+        ?bool $required = null,
+        array $except = [],
+        array $attributes = [],
+    ): static {
+        if ($mode === false) {
+            $this->nativeConstraintMode = NativeConstraintMode::Off;
+        } elseif ($mode === true) {
+            $this->nativeConstraintMode = NativeConstraintMode::Hints;
+        } elseif ($mode instanceof NativeConstraintMode) {
+            $this->nativeConstraintMode = $mode;
+        } elseif (is_string($mode)) {
+            $this->nativeConstraintMode = NativeConstraintMode::from($mode);
+        }
+
+        $named = [
+            'type' => $type,
+            'inputmode' => $inputmode,
+            'autocomplete' => $autocomplete,
+            'enterkeyhint' => $enterkeyhint,
+            'spellcheck' => $spellcheck,
+            'pattern' => $pattern,
+            'minlength' => $minlength,
+            'maxlength' => $maxlength,
+            'min' => $min,
+            'max' => $max,
+            'step' => $step,
+            'accept' => $accept,
+            'required' => $required,
+        ];
+
+        foreach ($named as $attr => $val) {
+            if ($val !== null) {
+                $this->nativeConstraints[$attr] = $val;
+            }
+        }
+        if ($enterkeyhint !== null) {
+            $this->enterKeyHint = $enterkeyhint;
+        }
+
+        foreach ($attributes as $attr => $val) {
+            $this->nativeConstraints[$attr] = $val;
+            if ($attr === 'enterkeyhint' && is_string($val)) {
+                $this->enterKeyHint = $val;
+            }
+        }
+
+        if ($except !== []) {
+            $this->nativeConstraintsExcept = array_values(array_unique([...$this->nativeConstraintsExcept, ...$except]));
+        }
+
+        return $this;
+    }
+
+    public function getNativeConstraintModeOverride(): ?NativeConstraintMode
+    {
+        return $this->nativeConstraintMode;
+    }
+
+    /**
+     * @return array<string, string|int|float|bool>
+     */
+    public function getNativeConstraints(): array
+    {
+        $constraints = $this->nativeConstraints;
+        if ($this->enterKeyHint !== null && ! isset($constraints['enterkeyhint'])) {
+            $constraints['enterkeyhint'] = $this->enterKeyHint;
+        }
+
+        return $constraints;
+    }
+
+    /**
+     * @return list<string>
+     */
+    public function getNativeConstraintsExcept(): array
+    {
+        return $this->nativeConstraintsExcept;
+    }
+
+    public function enterKeyHint(?string $hint): static
+    {
+        $normalized = $hint !== null ? trim($hint) : null;
+        $this->enterKeyHint = $normalized !== '' ? $normalized : null;
+        if ($this->enterKeyHint !== null) {
+            $this->nativeConstraints['enterkeyhint'] = $this->enterKeyHint;
+        } else {
+            unset($this->nativeConstraints['enterkeyhint']);
+        }
+
+        return $this;
+    }
+
+    public function getEnterKeyHint(): ?string
+    {
+        return $this->enterKeyHint;
     }
 }

@@ -55,8 +55,49 @@ return [
         'acknowledge_required' => 'Please acknowledge the warnings before proceeding.',
     ],
 
+    'upload' => [
+        'invalid' => 'This upload could not be found. Please upload it again.',
+        'expired' => 'This file expired. Please upload it again.',
+        'scan_pending' => 'This file is still being checked. Please wait a moment and try again.',
+        'scan_failed' => 'This file could not be checked for viruses. Please retry the check or upload again.',
+        'rejected' => 'This file was rejected and cannot be uploaded. Please choose a different file.',
+        'unscannable' => 'This file cannot be checked for viruses. Please upload a different file.',
+        'infected' => 'This file was blocked because a threat was detected.',
+        'duration_exceeded' => 'This recording exceeds the maximum allowed duration.',
+        'duration_too_short' => 'This recording is shorter than the minimum required duration.',
+        'incomplete' => 'This upload is not yet complete.',
+        'session_not_active' => 'This upload session is no longer active.',
+        'parts_missing' => 'One or more upload parts are missing.',
+        'part_size_invalid' => 'One or more upload parts have an invalid size.',
+    ],
+
+    'access' => [
+        'locked' => 'This form is currently locked.',
+        'invitation_resend_disabled' => 'Self-service invitation resend is not enabled for this form.',
+        'invitation_resent' => "If that address is on the invitation list, we've sent a new link.",
+    ],
+
+    'bot_detection' => [
+        'blocked' => 'Bot verification failed. Please try again.',
+        'challenge_required' => 'Additional verification is required to continue.',
+        'expired' => 'Your verification expired. Please try again.',
+        'token_required' => 'Please complete the security check to continue.',
+        'unavailable' => 'Verification service is temporarily unavailable. Please try again shortly.',
+        'unavailable_client' => 'Could not load the security check. Please disable blockers or try again.',
+        'disclosure' => [
+            'recaptcha' => 'This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply.',
+        ],
+    ],
+
     'errors' => [
+        'unauthenticated' => 'Your session has expired. Please sign in again.',
+        'csrf_token_mismatch' => 'Your session has expired. Please refresh and try again.',
+        'context_user_mismatch' => 'Your account changed while this form was open. Please reload before continuing.',
+        'access_locked' => 'This form is currently locked.',
+        'unknown_field' => 'The requested field could not be found.',
         'invalid_context_token' => 'The form context token is invalid or has expired.',
+        'context_token_expired' => 'The form context token has expired and can no longer be refreshed.',
+        'preview_token_read_only' => 'Preview tokens are read-only and cannot access this endpoint.',
         'invalid_tenant_context' => 'A valid tenant context is required for this form.',
         'forbidden_provider' => 'You are not allowed to query options for this field.',
         'forbidden_lookup' => 'You are not allowed to run lookups for this field.',
@@ -64,6 +105,7 @@ return [
         'draft_not_found' => 'The requested draft could not be found.',
         'record_not_found' => 'The requested record could not be found.',
         'upload_not_found' => 'The requested upload could not be found.',
+        'rescan_not_allowed' => 'This upload cannot be rescanned in its current state.',
         'optimistic_lock' => 'This record was updated by someone else. Please reload and try again.',
         'rate_limited' => 'Too many requests. Please wait a moment and try again.',
         'upload_failed' => 'The file could not be uploaded.',
@@ -128,5 +170,153 @@ return [
         'dispatch_failed' => 'The submission could not be queued for processing.',
         'form_closed' => 'This form is not currently accepting submissions.',
         'quota_exceeded' => 'This form has reached its maximum number of submissions.',
+    ],
+
+    'resume' => [
+        'link_sent' => 'If you can continue this form by email, we have sent a link to your address.',
+        'link_resent' => 'If matching saved progress exists, we have sent a fresh resume link.',
+        'superseded' => 'This form session has been superseded by a newer resume link.',
+        'unavailable' => 'Guest save-and-resume is not enabled for this form.',
+        'invalid_link' => 'This resume link is invalid, expired, or has already been used.',
+        'confirm_title' => 'Continue your saved form',
+        'confirm_button' => 'Continue to form',
+    ],
+
+    'notifications' => [
+        'unsubscribed' => 'You have been unsubscribed from reminder emails.',
+        'invalid_unsubscribe_link' => 'This unsubscribe link is invalid or has expired.',
+        'suppressed' => 'This recipient is currently suppressed and cannot receive this notification.',
+        'not_resendable' => 'This notification cannot be resent.',
+        'receipt_subject' => 'We received your submission (:reference)',
+    ],
+
+    'integrations' => [
+        'body_unavailable' => 'The stored delivery payload is no longer available.',
+        'endpoint_disabled' => 'This destination endpoint is disabled.',
+        'endpoint_config_managed' => 'This endpoint is config-managed. Rotate its secret via environment variables.',
+        'not_cancellable' => 'This delivery cannot be cancelled in its current state.',
+        'too_many' => 'A maximum of :max deliveries may be replayed in a single request.',
+        'teams_connector_retired' => 'Office 365 incoming webhook connectors are retired. Use a Microsoft Teams Workflows URL instead.',
+        'teams_payload_too_large' => 'The Teams Adaptive Card payload exceeds the maximum allowed size.',
+        'invalid_destination_config' => 'The destination configuration is invalid.',
+    ],
+
+    'logic' => [
+        'repeater_count_mismatch' => 'This section must contain exactly :expected item(s); found :actual.',
+        'server_condition_forbidden' => 'You are not allowed to evaluate one or more requested conditions.',
+        'server_condition_limit' => 'A maximum of :max condition keys may be evaluated per request.',
+        'condition_cycle' => 'A circular condition dependency was detected.',
+    ],
+
+    'validation' => [
+        'phone' => [
+            'invalid' => 'Enter a valid phone number.',
+            'country' => 'Enter a phone number from an allowed country.',
+            'type' => 'Enter a supported phone number type.',
+        ],
+        'unit' => [
+            'invalid' => 'Enter a valid numeric value and unit.',
+            'below_absolute_zero' => 'Temperature cannot be below absolute zero.',
+            'min' => 'The :attribute must be at least :min :unit.',
+            'max' => 'The :attribute must not exceed :max :unit.',
+        ],
+        'morph' => [
+            'invalid_type' => 'Select a valid type and record.',
+        ],
+        'coordinates' => [
+            'invalid' => 'Enter valid latitude and longitude coordinates.',
+            'out_of_bounds' => 'The selected location is outside the allowed area.',
+        ],
+        'payment' => [
+            'amount_invalid' => 'The payment amount could not be calculated.',
+            'not_settled' => 'Complete payment before submitting this form.',
+            'amount_mismatch' => 'The payment amount no longer matches your form total.',
+            'already_consumed' => 'This payment has already been used for another submission.',
+        ],
+        'code' => [
+            'invalid_json' => 'Enter valid JSON.',
+            'invalid_yaml' => 'Enter valid YAML.',
+            'invalid_xml' => 'Enter valid XML without DOCTYPE or ENTITY declarations.',
+        ],
+        'recurrence' => [
+            'invalid' => 'Enter a valid recurrence rule.',
+        ],
+        'annotation' => [
+            'invalid' => 'The image annotation data is invalid.',
+            'render_failed' => 'The annotated image could not be processed.',
+        ],
+        'choice' => [
+            'other_required' => 'Please specify a value for "Other".',
+            'exclusive_conflict' => 'The selected option cannot be combined with other options.',
+        ],
+    ],
+
+    'capacity' => [
+        'full' => 'This option is no longer available.',
+        'waitlist_available' => 'This option is full. You can join the waitlist instead.',
+        'hold_expired' => 'Your reservation expired. Please select again.',
+    ],
+
+    'quiz' => [
+        'no_attempts_left' => 'You have no attempts remaining for this quiz.',
+        'retry_later' => 'Please wait before starting another attempt.',
+        'already_checked' => 'This answer has already been checked.',
+        'attempt_closed' => 'This quiz attempt is closed.',
+        'forbidden_result' => 'You are not allowed to view this quiz result.',
+    ],
+
+    'timer' => [
+        'expired' => 'The time limit for this form has expired.',
+        'already_expired' => 'This timer has already expired.',
+        'locked' => 'This timed form is locked because the time limit has expired.',
+        'pause_limit' => 'You have reached the maximum number of pauses.',
+        'not_running' => 'The timer is not currently running.',
+        'not_paused' => 'The timer is not currently paused.',
+        'pause_budget_exhausted' => 'Your pause budget has been exhausted.',
+        'extensions_exhausted' => 'No further time extensions are available.',
+    ],
+
+    'signing' => [
+        'default_consent' => 'I agree to sign this document electronically and acknowledge that my electronic signature is legally binding.',
+    ],
+
+    'print' => [
+        'and' => 'and',
+        'or' => 'or',
+        'question_ref' => "':label' (question :number)",
+        'answer_if_applies' => 'Answer if this applies to you.',
+        'answer_only_if' => 'Answer only if :condition.',
+        'office_use_conditional' => 'Office use: this question may apply depending on your other answers.',
+        'not_condition' => 'not (:condition)',
+        'if_end_early' => 'If :condition, stop and proceed to the end of this form.',
+        'if_goto' => 'If :condition, go to :target.',
+        'op_equals' => ':field is :value',
+        'op_not_equals' => ':field is not :value',
+        'op_in' => ':field is one of :value',
+        'op_not_in' => ':field is not one of :value',
+        'op_gt' => ':field is greater than :value',
+        'op_gte' => ':field is at least :value',
+        'op_lt' => ':field is less than :value',
+        'op_lte' => ':field is at most :value',
+        'op_filled' => ':field is answered',
+        'op_empty' => ':field is left blank',
+        'op_is_true' => ':field is selected',
+        'op_is_false' => ':field is not selected',
+        'op_contains' => ':field includes :value',
+        'op_not_contains' => ':field does not include :value',
+        'op_starts_with' => ':field starts with :value',
+        'op_ends_with' => ':field ends with :value',
+        'op_before' => ':field is before :value',
+        'op_after' => ':field is after :value',
+        'op_on_or_before' => ':field is on or before :value',
+        'op_on_or_after' => ':field is on or after :value',
+        'op_within_last_days' => ':field is within the last :value days',
+        'op_within_next_days' => ':field is within the next :value days',
+        'op_between' => ':field is between :min and :max',
+        'op_length_eq' => ':field has length :value',
+        'op_length_gt' => ':field has length greater than :value',
+        'op_length_gte' => ':field has length at least :value',
+        'op_length_lt' => ':field has length less than :value',
+        'op_length_lte' => ':field has length at most :value',
     ],
 ];

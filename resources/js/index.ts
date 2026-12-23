@@ -16,6 +16,69 @@ export {
     type EvaluateFormulaOptions,
     type FormulaErrorCode,
 } from './engine/evaluateFormula';
+export { ENGINE_VERSION, ENGINE_LIMITS } from './engine/version';
+export {
+    evaluateConditionV2,
+    collectConditionV2Dependencies,
+    conditionHasRelativeDate,
+} from './engine/conditions';
+export {
+    evaluateFormulaV2,
+    evaluateFormulaAst,
+    parseFormula as parseFormulaV2,
+    collectFormulaDependencies as collectFormulaV2Dependencies,
+    FormulaCompileError,
+    FORMULA_FUNCTION_META,
+    listCanonicalFunctions,
+    normalizeFunctionName,
+    resolveFunctionMeta,
+    type FormulaFunctionMeta,
+    type ParseFormulaOptions,
+} from './engine/formula';
+export {
+    getEngineRegistry,
+    CONDITION_AST_OPERATORS,
+    CONDITION_LEAF_OPERATORS,
+    FORMULA_FUNCTIONS,
+    FORMULA_ERROR_CODES,
+} from './engine/engineRegistry';
+export {
+    getLocaleDataFile,
+    getSupportedLocales,
+    resolveLocaleKey,
+    getLocaleData,
+} from './engine/localeData';
+export {
+    eq,
+    isBlank,
+    isTruthy,
+    toNumber,
+    toBool,
+    trimT,
+    normalizeValue,
+    codePointLength,
+} from './engine/values';
+export {
+    roundHalfAway,
+    formatNumber,
+    formatDisplayValue,
+    canonicalNumberToString,
+    valueToCanonicalString,
+} from './engine/numbers';
+export {
+    toDate,
+    addDaysToValue,
+    diffDaysBetween,
+    diffYearsBetween,
+    formatDateValue,
+    compareTemporal,
+    isValidDateFormatPattern,
+} from './engine/dates';
+export {
+    compilePortableRegex,
+    testPortableRegex,
+    PortableRegexError,
+} from './engine/regex';
 export { interpolate, type InterpolateOptions } from './engine/interpolate';
 export * from './engine/clearHidden';
 export * from './engine/mask';
@@ -25,6 +88,12 @@ export * from './engine/urlSafety';
 export {
     FormHttpError,
     DEFAULT_FETCH_TIMEOUT_MS,
+    CONTEXT_TOKEN_HEADER,
+    FORM_BUILDER_HEADER,
+    BOT_CLEARANCE_HEADER,
+    SESSION_EXPIRES_HEADER,
+    LOCALE_HEADER,
+    SERVER_TIME_HEADER,
     PRECOGNITION_FEEDBACK_HEADER,
     MAX_PRECOGNITION_FEEDBACK_HEADER_BYTES,
     isAbortError,
@@ -32,6 +101,8 @@ export {
     getFormHeaders,
     formFetch,
     readResponseHeader,
+    parseSessionExpiresHeader,
+    readSessionExpiresHeader,
     decodePrecognitionFeedbackHeader,
     normalizePrecognitionFeedback,
     isSafeActionUrl,
@@ -39,8 +110,16 @@ export {
     type FormFetchOptions,
     type ResolvedErrorAction,
 } from './engine/http';
+export {
+    DEFAULT_VALIDATION_DEBOUNCE_MS,
+    createValidationCoalescer,
+    type ValidationCoalescer,
+    type ValidationCoalescerOptions,
+} from './engine/validationCoalescer';
 export * from './engine/shortcuts';
 export * from './engine/csvImport';
+export * from './engine/units';
+export * from './engine/calendarUnits';
 export {
     REDACTED_MASK,
     collectRedactedPaths,
@@ -85,10 +164,59 @@ export {
 export * from './composables/useFormPresence';
 export * from './composables/usePartialCapture';
 export {
+    RECOVERABLE_ERROR_CODES,
+    NON_RETRYABLE_ERROR_CODES,
+    isRecoverableSessionError,
+    parseServerTimeHeader,
+    useSessionRecovery,
+    type UseSessionRecoveryOptions,
+    type UseSessionRecoveryReturn,
+} from './composables/useSessionRecovery';
+export {
     useFormTelemetry,
     type UseFormTelemetryOptions,
     type UseFormTelemetryReturn,
 } from './composables/useFormTelemetry';
+export {
+    DEFAULT_POLL_INITIAL_MS,
+    DEFAULT_POLL_MAX_MS,
+    DEFAULT_POLL_TIMEOUT_SECONDS,
+    DEFAULT_RESCAN_NOT_ALLOWED_MESSAGE,
+    DEFAULT_SCAN_TIMEOUT_MESSAGE,
+    deriveUploadItemState,
+    isTerminalUploadStatus,
+    useUploadStatus,
+    type UseUploadStatusOptions,
+    type UseUploadStatusReturn,
+} from './composables/useUploadStatus';
+export {
+    DEFAULT_RECAPTCHA_DISCLOSURE,
+    registerBotDriver,
+    resetBotClearanceCache,
+    useBotDetection,
+    type FormSchemaWithBotDetection,
+    type UseBotDetection,
+    type UseBotDetectionOptions,
+} from './composables/useBotDetection';
+export {
+    useFormAccess,
+    type UseFormAccessOptions,
+    type UseFormAccessReturn,
+} from './composables/useFormAccess';
+export {
+    formatResendCountdown,
+    useFieldVerification,
+    type UseFieldVerificationOptions,
+    type UseFieldVerificationReturn,
+} from './composables/useFieldVerification';
+export {
+    DEFAULT_MAX_EXTENSIONS,
+    DEFAULT_REASON_MIN_LENGTH,
+    DEFAULT_REMASK_SECONDS,
+    TEN_SECOND_WARNING_THRESHOLD,
+    isMaskedValue,
+    useMaskedField,
+} from './composables/useMaskedField';
 export {
     DEFAULT_VIRTUAL_ESTIMATE_SIZE,
     DEFAULT_VIRTUAL_OVERSCAN,
@@ -101,6 +229,81 @@ export {
     type VirtualItemSlice,
     type VirtualizerLike,
 } from './composables/useVirtualOptions';
+export {
+    RESUME_SESSION_SUPERSEDED_CODE,
+    DEFAULT_RESUME_ENDPOINT,
+    DEFAULT_RESUME_RESEND_ENDPOINT,
+    getBrowserTimezone,
+    useGuestResume,
+    type UseGuestResumeOptions,
+    type GuestResumeSendOptions,
+    type GuestResumeResendOptions,
+    type UseGuestResumeReturn,
+} from './composables/useGuestResume';
+export {
+    useServerConditions,
+    type UseServerConditionsOptions,
+    type ServerConditionEvaluateRequest,
+    type ServerConditionEvaluateResponse,
+    type ServerConditionDebugEntry,
+} from './composables/useServerConditions';
+export {
+    useRepeaterCount,
+    type RepeaterShrinkBehavior,
+    type PendingRepeaterShrink,
+    type RepeaterHydrationExcess,
+    type RepeaterCountHistoryHook,
+    type RepeaterCountChangedPayload,
+    type UseRepeaterCountOptions,
+} from './composables/useRepeaterCount';
+export {
+    useTreeOptions,
+    type UseTreeOptionsOptions,
+    type ReadonlyTreeOptionItem,
+} from './composables/useTreeOptions';
+export { useCalendarUnits } from './composables/useCalendarUnits';
+export {
+    useUnitNumber,
+    type UseUnitNumberOptions,
+} from './composables/useUnitNumber';
+export {
+    useMorphToSelect,
+    type UseMorphToSelectOptions,
+} from './composables/useMorphToSelect';
+export {
+    useChoice,
+    type UseChoiceOptions,
+    type UseChoiceReturn,
+} from './composables/useChoice';
+export {
+    CAPACITY_BECAME_FULL_MESSAGE,
+    formatHoldCountdown,
+    isCapacityOptionFull,
+    useCapacity,
+    type EchoCapacityChannelLike,
+    type EchoCapacityClientLike,
+    type UseCapacityOptions,
+    type UseCapacityReturn,
+} from './composables/useCapacity';
+export {
+    formatQuizFeedbackAnnouncement,
+    formatQuizOutcomeLabel,
+    isBlankAnswer,
+    useQuiz,
+    type UseQuizOptions,
+    type UseQuizReturn,
+} from './composables/useQuiz';
+export {
+    FINAL_ASSERTIVE_THRESHOLD_SECONDS,
+    MIN_EXTENSION_PROMPT_SECONDS,
+    computeTimerVisualState,
+    formatRemainingAnnouncement,
+    formatTimerDuration,
+    getEffectivePromptSeconds,
+    useFormTimer,
+    type UseFormTimerOptions,
+    type UseFormTimerReturn,
+} from './composables/useFormTimer';
 
 // Plugin
 export { createFormBuilder, createFormBuilderContext } from './plugin';
@@ -145,6 +348,24 @@ export {
 } from './components/core/FormSpamField.vue';
 export { default as FormFieldInline } from './components/core/FormFieldInline.vue';
 export { default as FormOutlineSidebar } from './components/core/FormOutlineSidebar.vue';
+export { default as FormBotDetection } from './components/core/FormBotDetection.vue';
+export { default as FormAccessGate } from './components/core/FormAccessGate.vue';
+export { default as FormIdleWarning } from './components/core/FormIdleWarning.vue';
+export { default as FormReauthModal } from './components/core/FormReauthModal.vue';
+export {
+    default as FormSessionBanner,
+    type SessionBannerKind,
+} from './components/core/FormSessionBanner.vue';
+export { default as FormResumeLaterDialog } from './components/core/FormResumeLaterDialog.vue';
+export { default as FormResumeSupersededBanner } from './components/core/FormResumeSupersededBanner.vue';
+export { default as FormReferenceDisplay } from './components/core/FormReferenceDisplay.vue';
+export { default as FormClientOnly } from './components/core/FormClientOnly.vue';
+export { default as FormCapacityBadge } from './components/core/FormCapacityBadge.vue';
+export { default as FormQuizFeedback } from './components/core/FormQuizFeedback.vue';
+export { default as FormQuizResult } from './components/core/FormQuizResult.vue';
+export { default as FormTimer } from './components/core/FormTimer.vue';
+export { default as FormTimerStart } from './components/core/FormTimerStart.vue';
+export { default as FormTimerPause } from './components/core/FormTimerPause.vue';
 
 // Mode components
 export { default as FormFilterBar } from './components/modes/FormFilterBar.vue';
@@ -176,6 +397,7 @@ export { default as StepLayout } from './components/layouts/StepLayout.vue';
 export { default as RepeaterLayout } from './components/layouts/RepeaterLayout.vue';
 export { default as TableRepeaterLayout } from './components/layouts/TableRepeaterLayout.vue';
 export { default as BlockBuilderLayout } from './components/layouts/BlockBuilderLayout.vue';
+export { default as QuestionPoolLayout } from './components/layouts/QuestionPoolLayout.vue';
 
 // Shared field UI
 export { default as FieldWrapper } from './components/fields/shared/FieldWrapper.vue';
@@ -183,8 +405,19 @@ export {
     default as FieldReviewBadge,
     type FieldReviewBadgeProps,
 } from './components/fields/shared/FieldReviewBadge.vue';
+export {
+    default as FormUploadScanStatus,
+    type FormUploadScanDisplayState,
+    type FormUploadScanStatusProps,
+} from './components/fields/shared/FormUploadScanStatus.vue';
 export { default as OptionTemplateRenderer } from './components/fields/shared/OptionTemplateRenderer.vue';
 export { default as RemoteOptionsFooter } from './components/fields/shared/RemoteOptionsFooter.vue';
+export { default as FormFieldVerification } from './components/fields/shared/FormFieldVerification.vue';
+export {
+    default as FormMaskedValue,
+    type FormMaskedValueProps,
+} from './components/fields/shared/FormMaskedValue.vue';
+export { default as FormScale } from './components/fields/shared/FormScale.vue';
 
 // Display elements
 export { default as AlertElement } from './components/fields/display/AlertElement.vue';
@@ -215,3 +448,48 @@ export { default as DateTimePickerField } from './components/fields/DateTimePick
 export { default as DateRangePickerField } from './components/fields/DateRangePickerField.vue';
 export { default as FileUploadField } from './components/fields/FileUploadField.vue';
 export { default as ImageUploadField } from './components/fields/ImageUploadField.vue';
+export {
+    default as CalculatedField,
+    type CalculatedDisplayFormat,
+    type CalculatedFieldProps,
+} from './components/fields/CalculatedField.vue';
+export { default as TreeSelectField } from './components/fields/TreeSelectField.vue';
+export { default as DurationField } from './components/fields/DurationField.vue';
+export { default as MonthPickerField } from './components/fields/MonthPickerField.vue';
+export { default as YearPickerField } from './components/fields/YearPickerField.vue';
+export { default as WeekPickerField } from './components/fields/WeekPickerField.vue';
+export { default as UnitNumberField } from './components/fields/UnitNumberField.vue';
+export { default as MorphToSelectField } from './components/fields/MorphToSelectField.vue';
+
+// Wave 4F UX & AI composables
+export * from './composables/useAiSuggestions';
+export * from './composables/useAiExtraction';
+export * from './composables/useTaskList';
+export * from './composables/useReturnToReview';
+export * from './composables/useDownstreamWarning';
+export * from './composables/useEmbedBridge';
+export * from './composables/useBranding';
+export * from './composables/useLocale';
+export * from './composables/useConflictResolution';
+export * from './composables/useFilterPresets';
+export * from './composables/useAnalytics';
+
+// Wave 4F AI components
+export { default as FormAiSuggestion } from './components/ai/FormAiSuggestion.vue';
+export { default as FormAiReviewDialog } from './components/ai/FormAiReviewDialog.vue';
+export { default as FormAiConsentNotice } from './components/ai/FormAiConsentNotice.vue';
+
+// Wave 4F UX components
+export { default as FormTaskList } from './components/ux/FormTaskList.vue';
+export { default as FormTaskListItem } from './components/ux/FormTaskListItem.vue';
+export { default as FormTaskStatusTag } from './components/ux/FormTaskStatusTag.vue';
+export { default as FormTaskCheckAnswers } from './components/ux/FormTaskCheckAnswers.vue';
+export { default as FormTaskCompletionQuestion } from './components/ux/FormTaskCompletionQuestion.vue';
+export { default as FormReviewSummary } from './components/ux/FormReviewSummary.vue';
+export { default as FormDownstreamClearDialog } from './components/ux/FormDownstreamClearDialog.vue';
+export { default as FormBlankPrintButton } from './components/ux/FormBlankPrintButton.vue';
+export { default as FormBrandLogo } from './components/ux/FormBrandLogo.vue';
+export { default as FormLocaleSwitcher } from './components/ux/FormLocaleSwitcher.vue';
+export { default as FormConflictResolver } from './components/ux/FormConflictResolver.vue';
+export { default as FormFilterPresets } from './components/ux/FormFilterPresets.vue';
+export { default as FormLazyNode } from './components/ux/FormLazyNode.vue';

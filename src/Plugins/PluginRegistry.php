@@ -9,6 +9,7 @@ use Eidos\Forms\FormBuilderRegistry;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use InvalidArgumentException;
+use LogicException;
 use Throwable;
 
 final class PluginRegistry
@@ -24,9 +25,21 @@ final class PluginRegistry
     /** @var array<string, true> */
     private array $bootedIds = [];
 
+    private bool $frozen = false;
+
     public function __construct(?Container $container = null)
     {
         $this->container = $container ?? IlluminateContainer::getInstance();
+    }
+
+    public function freeze(): void
+    {
+        $this->frozen = true;
+    }
+
+    public function isFrozen(): bool
+    {
+        return $this->frozen;
     }
 
     /**
@@ -34,6 +47,8 @@ final class PluginRegistry
      */
     public function register(FormPluginContract|string $plugin): self
     {
+        $this->assertNotFrozen();
+
         $instance = $this->resolvePlugin($plugin);
         $id = $this->validateId($instance->id());
 
@@ -81,6 +96,8 @@ final class PluginRegistry
                     continue;
                 }
 
+                $this->assertNotFrozen();
+
                 $plugin = $this->plugins[$id];
                 $this->registeredIds[$id] = true;
                 $progress = true;
@@ -106,6 +123,8 @@ final class PluginRegistry
                 if (isset($this->bootedIds[$id])) {
                     continue;
                 }
+
+                $this->assertNotFrozen();
 
                 $plugin = $this->plugins[$id];
                 $this->bootedIds[$id] = true;
@@ -156,5 +175,12 @@ final class PluginRegistry
         }
 
         return $trimmed;
+    }
+
+    private function assertNotFrozen(): void
+    {
+        if ($this->frozen) {
+            throw new LogicException('PluginRegistry is frozen after boot and cannot be mutated.');
+        }
     }
 }

@@ -1,0 +1,3582 @@
+{
+  "format": "fb-parity/1",
+  "suite": "conditions/quantifiers",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "q-any-hit",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "gt",
+          "field": "$.price",
+          "value": 50
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-any-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "gt",
+          "field": "$.price",
+          "value": 200
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false
+    },
+    {
+      "id": "q-any-empty-arr",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {
+        "items": []
+      },
+      "expect": false
+    },
+    {
+      "id": "q-any-missing",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "q-any-null",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {
+        "items": null
+      },
+      "expect": false
+    },
+    {
+      "id": "q-any-nonlist-str",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {
+        "items": "abc"
+      },
+      "expect": false
+    },
+    {
+      "id": "q-any-nonlist-map",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {
+        "items": {
+          "a": 1
+        }
+      },
+      "expect": false
+    },
+    {
+      "id": "q-any-hidden-repeater",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "items"
+        ]
+      }
+    },
+    {
+      "id": "q-any-hidden-row-match",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "equals",
+          "field": "$.price",
+          "value": 100
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "items.2"
+        ]
+      }
+    },
+    {
+      "id": "q-any-hidden-field-only",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "equals",
+          "field": "$.price",
+          "value": 100
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "items.2.price"
+        ]
+      }
+    },
+    {
+      "id": "q-any-index-0",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "and",
+          "rules": [
+            {
+              "op": "equals",
+              "field": "$index",
+              "value": 0
+            },
+            {
+              "op": "equals",
+              "field": "$.role",
+              "value": "lead"
+            }
+          ]
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-any-index-1-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "and",
+          "rules": [
+            {
+              "op": "equals",
+              "field": "$index",
+              "value": 1
+            },
+            {
+              "op": "equals",
+              "field": "$.role",
+              "value": "lead"
+            }
+          ]
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false
+    },
+    {
+      "id": "q-any-parent-valueField",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "gt",
+          "field": "$.price",
+          "valueField": "../threshold"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-any-root-ref",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "gt",
+          "field": "$.price",
+          "valueField": "threshold"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-any-contains-tag",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "contains",
+          "field": "$.tags",
+          "value": "d"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-any-compound-where",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "and",
+          "rules": [
+            {
+              "op": "equals",
+              "field": "$.role",
+              "value": "member"
+            },
+            {
+              "op": "is_false",
+              "field": "$.active"
+            }
+          ]
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-any-or-where",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "or",
+          "rules": [
+            {
+              "op": "equals",
+              "field": "$.qty",
+              "value": 99
+            },
+            {
+              "op": "equals",
+              "field": "$.qty",
+              "value": 5
+            }
+          ]
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-any-not-where",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "not",
+          "rule": {
+            "op": "is_true",
+            "field": "$.active"
+          }
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-all-true",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "gte",
+          "field": "$.price",
+          "value": 10
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-all-false",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "gt",
+          "field": "$.qty",
+          "value": 0
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false
+    },
+    {
+      "id": "q-all-vacuous-empty",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": false
+        }
+      },
+      "state": {
+        "items": []
+      },
+      "expect": true
+    },
+    {
+      "id": "q-all-vacuous-obj",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": false
+        }
+      },
+      "state": {
+        "items": {}
+      },
+      "expect": true
+    },
+    {
+      "id": "q-all-vacuous-missing",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": false
+        }
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "q-all-vacuous-null",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": false
+        }
+      },
+      "state": {
+        "items": null
+      },
+      "expect": true
+    },
+    {
+      "id": "q-all-vacuous-nonlist",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": false
+        }
+      },
+      "state": {
+        "items": 42
+      },
+      "expect": true
+    },
+    {
+      "id": "q-all-vacuous-hidden-rep",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": false
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "items"
+        ]
+      }
+    },
+    {
+      "id": "q-all-hidden-row-null",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "empty",
+          "field": "$.price"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "price": 10
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "items.0"
+        ]
+      }
+    },
+    {
+      "id": "q-all-index-lt-3",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "lt",
+          "field": "$index",
+          "value": 3
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-all-index-lt-2-false",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "lt",
+          "field": "$index",
+          "value": 2
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false
+    },
+    {
+      "id": "q-all-filled",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "filled",
+          "field": "$.role"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-all-parent-cmp-false",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "lt",
+          "field": "$.price",
+          "valueField": "../threshold"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false
+    },
+    {
+      "id": "q-all-parent-cmp-true",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "lte",
+          "field": "$.price",
+          "valueField": "../threshold"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "price": 10
+          },
+          {
+            "price": 50
+          }
+        ],
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-all-single-row-true",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "equals",
+          "field": "$.role",
+          "value": "lead"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "role": "lead"
+          }
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "q-all-single-row-false",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "equals",
+          "field": "$.role",
+          "value": "lead"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "role": "member"
+          }
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "q-none-true",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "gt",
+          "field": "$.price",
+          "value": 100
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-none-false",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "equals",
+          "field": "$.role",
+          "value": "member"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false
+    },
+    {
+      "id": "q-none-vacuous-empty",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {
+        "items": []
+      },
+      "expect": true
+    },
+    {
+      "id": "q-none-vacuous-missing",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "q-none-vacuous-null",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {
+        "items": null
+      },
+      "expect": true
+    },
+    {
+      "id": "q-none-vacuous-nonlist",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {
+        "items": "x"
+      },
+      "expect": true
+    },
+    {
+      "id": "q-none-vacuous-hidden",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "items"
+        ]
+      }
+    },
+    {
+      "id": "q-none-hidden-row-masks",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "equals",
+          "field": "$.role",
+          "value": "member"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "items.1"
+        ]
+      }
+    },
+    {
+      "id": "q-none-index-gte-3",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "gte",
+          "field": "$index",
+          "value": 3
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-none-contains",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "contains",
+          "field": "$.tags",
+          "value": "z"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-none-contains-false",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "contains",
+          "field": "$.tags",
+          "value": "b"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false
+    },
+    {
+      "id": "q-none-parent-ref",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "gt",
+          "field": "$.price",
+          "valueField": "../max_price"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "price": 20
+          },
+          {
+            "price": 30
+          }
+        ],
+        "max_price": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-all-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "equals",
+        "value": 3
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-all-neq",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "not_equals",
+        "value": 2
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-all-gt",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "gt",
+        "value": 2
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-all-gte",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "gte",
+        "value": 3
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-all-lt",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "lt",
+        "value": 4
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-all-lte",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "lte",
+        "value": 3
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-all-between-in",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "between",
+        "value": [
+          2,
+          4
+        ]
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-all-between-out",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "between",
+        "value": [
+          4,
+          6
+        ]
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false
+    },
+    {
+      "id": "q-count-all-between-open-hi",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "between",
+        "value": [
+          3,
+          null
+        ]
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-all-between-open-lo",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "between",
+        "value": [
+          null,
+          3
+        ]
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-all-between-inverted",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "between",
+        "value": [
+          4,
+          1
+        ]
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false
+    },
+    {
+      "id": "q-count-all-empty-0",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "equals",
+        "value": 0
+      },
+      "state": {
+        "items": []
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-all-missing-0",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "equals",
+        "value": 0
+      },
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "q-count-all-hidden-0",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "equals",
+        "value": 0
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "items"
+        ]
+      }
+    },
+    {
+      "id": "q-count-where-eq",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "equals",
+        "value": 2,
+        "where": {
+          "op": "equals",
+          "field": "$.role",
+          "value": "lead"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-where-neq",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "not_equals",
+        "value": 2,
+        "where": {
+          "op": "equals",
+          "field": "$.role",
+          "value": "lead"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false
+    },
+    {
+      "id": "q-count-where-gte",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "gte",
+        "value": 2,
+        "where": {
+          "op": "is_true",
+          "field": "$.active"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-where-gt-false",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "gt",
+        "value": 2,
+        "where": {
+          "op": "is_true",
+          "field": "$.active"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false
+    },
+    {
+      "id": "q-count-where-lt",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "lt",
+        "value": 2,
+        "where": {
+          "op": "equals",
+          "field": "$.role",
+          "value": "member"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-where-lte",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "lte",
+        "value": 1,
+        "where": {
+          "op": "gt",
+          "field": "$.price",
+          "value": 50
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-where-between",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "between",
+        "value": [
+          1,
+          2
+        ],
+        "where": {
+          "op": "is_true",
+          "field": "$.active"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-where-hidden-row",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "equals",
+        "value": 1,
+        "where": {
+          "op": "equals",
+          "field": "$.role",
+          "value": "lead"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "items.0"
+        ]
+      }
+    },
+    {
+      "id": "q-count-where-valueField-hit",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "gte",
+        "valueField": "min_count",
+        "where": {
+          "op": "is_true",
+          "field": "$.active"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-count-where-valueField-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "gt",
+        "valueField": "min_count",
+        "where": {
+          "op": "is_true",
+          "field": "$.active"
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false
+    },
+    {
+      "id": "q-count-valueField-hidden",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "gte",
+        "valueField": "min_count"
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "min_count"
+        ]
+      }
+    },
+    {
+      "id": "q-count-where-index",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "equals",
+        "value": 2,
+        "where": {
+          "op": "gte",
+          "field": "$index",
+          "value": 1
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "qty": 2,
+            "price": 10,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "qty": 0,
+            "price": 25,
+            "role": "member",
+            "active": false,
+            "tags": [
+              "c"
+            ]
+          },
+          {
+            "qty": 5,
+            "price": 100,
+            "role": "lead",
+            "active": true,
+            "tags": [
+              "b",
+              "d"
+            ]
+          }
+        ],
+        "min_count": 2,
+        "threshold": 50
+      },
+      "expect": true
+    },
+    {
+      "id": "q-nested-any-any-hit",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "orders",
+        "where": {
+          "op": "any",
+          "field": "$.lines",
+          "where": {
+            "op": "gt",
+            "field": "$.qty",
+            "value": 10
+          }
+        }
+      },
+      "state": {
+        "orders": [
+          {
+            "tax": 1,
+            "lines": [
+              {
+                "qty": 2
+              },
+              {
+                "qty": 5
+              }
+            ]
+          },
+          {
+            "tax": 2,
+            "lines": [
+              {
+                "qty": 12
+              }
+            ]
+          }
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "q-nested-any-any-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "orders",
+        "where": {
+          "op": "any",
+          "field": "$.lines",
+          "where": {
+            "op": "gt",
+            "field": "$.qty",
+            "value": 20
+          }
+        }
+      },
+      "state": {
+        "orders": [
+          {
+            "tax": 1,
+            "lines": [
+              {
+                "qty": 2
+              },
+              {
+                "qty": 12
+              }
+            ]
+          }
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "q-nested-all-none",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "orders",
+        "where": {
+          "op": "none",
+          "field": "$.lines",
+          "where": {
+            "op": "lte",
+            "field": "$.qty",
+            "value": 0
+          }
+        }
+      },
+      "state": {
+        "orders": [
+          {
+            "lines": [
+              {
+                "qty": 1
+              },
+              {
+                "qty": 2
+              }
+            ]
+          },
+          {
+            "lines": []
+          }
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "q-nested-count-parent",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "orders",
+        "where": {
+          "op": "any",
+          "field": "$.lines",
+          "where": {
+            "op": "gt",
+            "field": "$.qty",
+            "valueField": "../min_qty"
+          }
+        }
+      },
+      "state": {
+        "orders": [
+          {
+            "min_qty": 5,
+            "lines": [
+              {
+                "qty": 3
+              },
+              {
+                "qty": 4
+              }
+            ]
+          },
+          {
+            "min_qty": 2,
+            "lines": [
+              {
+                "qty": 3
+              }
+            ]
+          }
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "q-nested-parent-index",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "orders",
+        "where": {
+          "op": "and",
+          "rules": [
+            {
+              "op": "equals",
+              "field": "$index",
+              "value": 1
+            },
+            {
+              "op": "count",
+              "field": "$.lines",
+              "cmp": "equals",
+              "value": 2
+            }
+          ]
+        }
+      },
+      "state": {
+        "orders": [
+          {
+            "lines": [
+              {
+                "qty": 1
+              }
+            ]
+          },
+          {
+            "lines": [
+              {
+                "qty": 2
+              },
+              {
+                "qty": 3
+              }
+            ]
+          }
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "q-nested-child-index",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "orders",
+        "where": {
+          "op": "any",
+          "field": "$.lines",
+          "where": {
+            "op": "and",
+            "rules": [
+              {
+                "op": "equals",
+                "field": "$index",
+                "value": 1
+              },
+              {
+                "op": "equals",
+                "field": "$.sku",
+                "value": "B"
+              }
+            ]
+          }
+        }
+      },
+      "state": {
+        "orders": [
+          {
+            "lines": [
+              {
+                "sku": "A"
+              },
+              {
+                "sku": "B"
+              }
+            ]
+          }
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "q-nested-hidden-inner",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "orders",
+        "where": {
+          "op": "any",
+          "field": "$.lines",
+          "where": {
+            "op": "gt",
+            "field": "$.qty",
+            "value": 0
+          }
+        }
+      },
+      "state": {
+        "orders": [
+          {
+            "lines": [
+              {
+                "qty": 5
+              }
+            ]
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "orders.0.lines"
+        ]
+      }
+    },
+    {
+      "id": "q-nested-hidden-outer-row",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "orders",
+        "cmp": "equals",
+        "value": 1,
+        "where": {
+          "op": "any",
+          "field": "$.lines",
+          "where": {
+            "op": "gt",
+            "field": "$.qty",
+            "value": 0
+          }
+        }
+      },
+      "state": {
+        "orders": [
+          {
+            "lines": [
+              {
+                "qty": 5
+              }
+            ]
+          },
+          {
+            "lines": [
+              {
+                "qty": 2
+              }
+            ]
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "orders.0"
+        ]
+      }
+    },
+    {
+      "id": "q-large-100-rows",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "equals",
+        "value": 50,
+        "where": {
+          "op": "equals",
+          "field": "$.even",
+          "value": true
+        }
+      },
+      "state": {
+        "items": [
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          },
+          {
+            "even": true
+          },
+          {
+            "even": false
+          }
+        ]
+      },
+      "expect": true
+    }
+  ]
+}

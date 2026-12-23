@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Http\Controllers;
 
+use Carbon\CarbonImmutable;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
@@ -42,7 +43,20 @@ final class ValidateFormController
 
         $result = $form->validateRequest($request, isSubmit: false);
 
-        return PrecognitionResponse::make($request, $result, formId: $form->id());
+        $response = PrecognitionResponse::make($request, $result, formId: $form->id());
+        if (! $response->headers->has('X-Form-Server-Time')) {
+            $response->headers->set('X-Form-Server-Time', CarbonImmutable::now('UTC')->format('Y-m-d\TH:i:s.v\Z'));
+        }
+
+        if ($response instanceof JsonResponse && isset($result['meta']) && $result['meta'] !== []) {
+            $payload = $response->getData(true);
+            if (is_array($payload)) {
+                $payload['meta'] = $result['meta'];
+                $response->setData($payload);
+            }
+        }
+
+        return $response;
     }
 
     private function resolveForm(Request $request): ?AbstractForm

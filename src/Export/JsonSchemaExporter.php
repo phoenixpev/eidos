@@ -1219,28 +1219,31 @@ final class JsonSchemaExporter
     private function buildSingleOptionSchema(AbstractOptionField $field, array $mappedSchema): array
     {
         $schema = $mappedSchema;
+        $sentinel = $field->getAllowOther()['sentinel'] ?? null;
 
         if ($field->getOptionProvider() !== null) {
             unset($schema['enum']);
-            $schema['type'] = ['string', 'integer'];
+            $optionSchema = ['type' => ['string', 'integer']];
             $schema['x-remote-options'] = true;
-
-            return $schema;
+        } else {
+            $values = $this->extractOptionValues($field);
+            if ($values !== []) {
+                $optionSchema = [
+                    'type' => $this->inferOptionScalarType($values),
+                    'enum' => $values,
+                ];
+            } else {
+                $optionSchema = ['type' => $schema['type'] ?? ['string', 'integer']];
+            }
         }
 
-        $values = $this->extractOptionValues($field);
-        if ($values !== []) {
-            $schema['type'] = $this->inferOptionScalarType($values);
-            $schema['enum'] = $values;
+        if ($sentinel !== null) {
+            unset($schema['type'], $schema['enum']);
 
-            return $schema;
+            return [...$schema, ...$this->wrapWithAllowOther($optionSchema, $sentinel)];
         }
 
-        if (! isset($schema['type'])) {
-            $schema['type'] = ['string', 'integer'];
-        }
-
-        return $schema;
+        return [...$schema, ...$optionSchema];
     }
 
     /**
@@ -1252,61 +1255,60 @@ final class JsonSchemaExporter
         $schema = $mappedSchema;
         $isRemote = $field->getOptionProvider() !== null;
         $values = $isRemote ? [] : $this->extractOptionValues($field);
+        $sentinel = $field->getAllowOther()['sentinel'] ?? null;
 
         if ($field->isMultiple()) {
             $schema['type'] = 'array';
             if ($isRemote) {
-                $schema['items'] = ['type' => ['string', 'integer']];
+                $itemSchema = ['type' => ['string', 'integer']];
                 $schema['x-remote-options'] = true;
-
-                return $schema;
-            }
-
-            if ($values !== [] && ! $field->allowsCustom()) {
-                $schema['items'] = [
+            } elseif ($values !== [] && ! $field->allowsCustom()) {
+                $itemSchema = [
                     'type' => $this->inferOptionScalarType($values),
                     'enum' => $values,
                 ];
-
-                return $schema;
+            } else {
+                $itemType = $values !== []
+                    ? $this->inferOptionScalarType($values)
+                    : ['string', 'integer'];
+                $itemSchema = [
+                    'type' => $field->allowsCustom() ? $this->includeStringType($itemType) : $itemType,
+                ];
             }
 
-            $itemType = $values !== []
-                ? $this->inferOptionScalarType($values)
-                : ['string', 'integer'];
-            $schema['items'] = [
-                'type' => $field->allowsCustom() ? $this->includeStringType($itemType) : $itemType,
-            ];
+            $schema['items'] = $sentinel !== null
+                ? $this->wrapWithAllowOther($itemSchema, $sentinel)
+                : $itemSchema;
 
             return $schema;
         }
 
         if ($isRemote) {
             unset($schema['enum']);
-            $schema['type'] = ['string', 'integer'];
+            $optionSchema = ['type' => ['string', 'integer']];
             $schema['x-remote-options'] = true;
-
-            return $schema;
-        }
-
-        if ($values !== []) {
+        } elseif ($values !== []) {
             $scalarType = $this->inferOptionScalarType($values);
             if ($field->allowsCustom()) {
-                $schema['type'] = $this->includeStringType($scalarType);
                 unset($schema['enum']);
+                $optionSchema = ['type' => $this->includeStringType($scalarType)];
             } else {
-                $schema['type'] = $scalarType;
-                $schema['enum'] = $values;
+                $optionSchema = [
+                    'type' => $scalarType,
+                    'enum' => $values,
+                ];
             }
-
-            return $schema;
+        } else {
+            $optionSchema = ['type' => $schema['type'] ?? 'string'];
         }
 
-        if (! isset($schema['type'])) {
-            $schema['type'] = 'string';
+        if ($sentinel !== null) {
+            unset($schema['type'], $schema['enum']);
+
+            return [...$schema, ...$this->wrapWithAllowOther($optionSchema, $sentinel)];
         }
 
-        return $schema;
+        return [...$schema, ...$optionSchema];
     }
 
     /**
@@ -1318,27 +1320,54 @@ final class JsonSchemaExporter
         $schema = $mappedSchema;
         $schema['type'] = 'array';
         $schema['uniqueItems'] = true;
+        $sentinel = $field->getAllowOther()['sentinel'] ?? null;
 
         if ($field->getOptionProvider() !== null) {
-            $schema['items'] = ['type' => ['string', 'integer']];
+            $itemSchema = ['type' => ['string', 'integer']];
             $schema['x-remote-options'] = true;
-
-            return $schema;
+        } else {
+            $values = $this->extractOptionValues($field);
+            $itemSchema = $values !== []
+                ? [
+                    'type' => $this->inferOptionScalarType($values),
+                    'enum' => $values,
+                ]
+                : ['type' => ['string', 'integer']];
         }
 
-        $values = $this->extractOptionValues($field);
-        if ($values !== []) {
-            $schema['items'] = [
-                'type' => $this->inferOptionScalarType($values),
-                'enum' => $values,
-            ];
-
-            return $schema;
-        }
-
-        $schema['items'] = ['type' => ['string', 'integer']];
+        $schema['items'] = $sentinel !== null
+            ? $this->wrapWithAllowOther($itemSchema, $sentinel)
+            : $itemSchema;
 
         return $schema;
+    }
+
+    /**
+     * @param  array<string, mixed>  $optionSchema
+     * @return array{oneOf: list<array<string, mixed>>}
+     */
+    private function wrapWithAllowOther(array $optionSchema, string $sentinel): array
+    {
+        $enum = $optionSchema['enum'] ?? null;
+        if (! is_array($enum) || in_array($sentinel, $enum, true)) {
+            $optionSchema['not'] = ['const' => $sentinel];
+        }
+
+        return [
+            'oneOf' => [
+                $optionSchema,
+                ['const' => $sentinel],
+                [
+                    'type' => 'object',
+                    'additionalProperties' => false,
+                    'required' => ['value'],
+                    'properties' => [
+                        'value' => ['const' => $sentinel],
+                        'other' => ['type' => 'string'],
+                    ],
+                ],
+            ],
+        ];
     }
 
     /**

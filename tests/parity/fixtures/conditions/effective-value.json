@@ -1,0 +1,1273 @@
+{
+  "format": "fb-parity/1",
+  "suite": "conditions/effective-value",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "eff-hidden-equals-null",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "secret",
+        "value": null
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-equals-orig-false",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "secret",
+        "value": "top-secret"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-not-equals-orig",
+      "kind": "condition",
+      "ast": {
+        "op": "not_equals",
+        "field": "secret",
+        "value": "top-secret"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-filled-false",
+      "kind": "condition",
+      "ast": {
+        "op": "filled",
+        "field": "secret"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-empty-true",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "secret"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-gt-false",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "amount",
+        "value": 0
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "amount"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-is-true-false",
+      "kind": "condition",
+      "ast": {
+        "op": "is_true",
+        "field": "flag"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "flag"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-is-false-false",
+      "kind": "condition",
+      "ast": {
+        "op": "is_false",
+        "field": "flag"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "flag"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-length-eq-0",
+      "kind": "condition",
+      "ast": {
+        "op": "length_eq",
+        "field": "secret",
+        "value": 0
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-contains-false",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "secret",
+        "value": "top"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-regex-false",
+      "kind": "condition",
+      "ast": {
+        "op": "regex",
+        "field": "secret",
+        "value": ".*"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-between-false",
+      "kind": "condition",
+      "ast": {
+        "op": "between",
+        "field": "amount",
+        "value": [
+          0,
+          1000
+        ]
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "amount"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-in-null",
+      "kind": "condition",
+      "ast": {
+        "op": "in",
+        "field": "secret",
+        "value": [
+          null
+        ]
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-parent-child-null",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "section.child"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "section"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-parent-deep-null",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "section.nested.leaf"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "section"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-mid-parent-deep",
+      "kind": "condition",
+      "ast": {
+        "op": "empty",
+        "field": "section.nested.leaf"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "section.nested"
+        ]
+      }
+    },
+    {
+      "id": "eff-visible-sibling",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "section.child",
+        "value": "visible-value"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "section.nested"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-valueField-null",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "secret",
+        "valueField": "limit"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "secret",
+          "limit"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-valueField-only",
+      "kind": "condition",
+      "ast": {
+        "op": "gt",
+        "field": "amount",
+        "valueField": "limit"
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "limit"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-repeater-any",
+      "kind": "condition",
+      "ast": {
+        "op": "any",
+        "field": "items",
+        "where": {
+          "op": "gt",
+          "field": "$.qty",
+          "value": 0
+        }
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": false,
+      "env": {
+        "hidden": [
+          "items"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-repeater-all",
+      "kind": "condition",
+      "ast": {
+        "op": "all",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": false
+        }
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "items"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-repeater-none",
+      "kind": "condition",
+      "ast": {
+        "op": "none",
+        "field": "items",
+        "where": {
+          "op": "const",
+          "value": true
+        }
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "items"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-repeater-count",
+      "kind": "condition",
+      "ast": {
+        "op": "count",
+        "field": "items",
+        "cmp": "equals",
+        "value": 0
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "items"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-row-masks-child",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "items.0.qty",
+        "value": null
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "items.0"
+        ]
+      }
+    },
+    {
+      "id": "eff-hidden-row-keeps-sibling",
+      "kind": "condition",
+      "ast": {
+        "op": "equals",
+        "field": "items.1.qty",
+        "value": 5
+      },
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": true,
+      "env": {
+        "hidden": [
+          "items.0"
+        ]
+      }
+    },
+    {
+      "id": "eff-form-hidden-add-null",
+      "kind": "formula",
+      "expression": "amount + 10",
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": null,
+      "env": {
+        "hidden": [
+          "amount"
+        ]
+      }
+    },
+    {
+      "id": "eff-form-hidden-coalesce",
+      "kind": "formula",
+      "expression": "coalesce(secret, 'fallback')",
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": "fallback",
+      "env": {
+        "hidden": [
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "eff-form-hidden-iif",
+      "kind": "formula",
+      "expression": "iif(filled_flag, amount, 0)",
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ],
+        "filled_flag": true
+      },
+      "expect": null,
+      "env": {
+        "hidden": [
+          "amount"
+        ]
+      }
+    },
+    {
+      "id": "eff-form-hidden-parent-sum",
+      "kind": "formula",
+      "expression": "sum(items.*.price)",
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": 0,
+      "env": {
+        "hidden": [
+          "items"
+        ]
+      }
+    },
+    {
+      "id": "eff-form-hidden-row-sum",
+      "kind": "formula",
+      "expression": "sum(items.*.price)",
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": 50,
+      "env": {
+        "hidden": [
+          "items.0"
+        ]
+      }
+    },
+    {
+      "id": "eff-form-hidden-row-avg",
+      "kind": "formula",
+      "expression": "avg(items.*.price)",
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": 50,
+      "env": {
+        "hidden": [
+          "items.0"
+        ]
+      }
+    },
+    {
+      "id": "eff-form-hidden-cell-sum",
+      "kind": "formula",
+      "expression": "sum(items.*.price)",
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": 20,
+      "env": {
+        "hidden": [
+          "items.1.price"
+        ]
+      }
+    },
+    {
+      "id": "eff-form-hidden-row-countfilled",
+      "kind": "formula",
+      "expression": "countFilled(items.*.price)",
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": 1,
+      "env": {
+        "hidden": [
+          "items.0"
+        ]
+      }
+    },
+    {
+      "id": "eff-form-hidden-concat",
+      "kind": "formula",
+      "expression": "concat('v:', secret)",
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": "v:",
+      "env": {
+        "hidden": [
+          "secret"
+        ]
+      }
+    },
+    {
+      "id": "eff-form-hidden-len",
+      "kind": "formula",
+      "expression": "len(secret)",
+      "state": {
+        "secret": "top-secret",
+        "amount": 500,
+        "flag": true,
+        "limit": 100,
+        "section": {
+          "child": "visible-value",
+          "nested": {
+            "leaf": 42
+          }
+        },
+        "items": [
+          {
+            "qty": 10,
+            "price": 20
+          },
+          {
+            "qty": 5,
+            "price": 50
+          }
+        ]
+      },
+      "expect": 0,
+      "env": {
+        "hidden": [
+          "secret"
+        ]
+      }
+    }
+  ]
+}

@@ -18,6 +18,8 @@ class Summary extends AbstractDisplayElement
 
     protected ?string $emptyMessage = null;
 
+    protected bool $changeLinks = false;
+
     public function getComponent(): string
     {
         return 'summary';
@@ -57,17 +59,35 @@ class Summary extends AbstractDisplayElement
         return $this;
     }
 
+    public function changeLinks(bool $enabled = true): static
+    {
+        $this->changeLinks = $enabled;
+
+        return $this;
+    }
+
+    public function isChangeLinksEnabled(): bool
+    {
+        return $this->changeLinks;
+    }
+
     /**
      * @param  array<string, mixed>  $context
      * @return array<string, mixed>
      */
     protected function getComponentProps(array $context = []): array
     {
-        return [
+        $props = [
             'title' => $this->title,
             'includeFields' => $this->includeFields,
             'excludeFields' => $this->excludeFields,
             'emptyMessage' => $this->emptyMessage,
         ];
+
+        if ($this->changeLinks) {
+            $props['changeLinks'] = true;
+        }
+
+        return $props;
     }
 }

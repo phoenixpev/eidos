@@ -1,0 +1,399 @@
+{
+  "format": "fb-parity/1",
+  "suite": "formulas/strings-unicode",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "ustr-trim-tab-lf-cr",
+      "kind": "formula",
+      "expression": "trim('\\t\\n  ok  \\n\\t')",
+      "state": {},
+      "expect": "ok"
+    },
+    {
+      "id": "ustr-trim-nel",
+      "kind": "formula",
+      "expression": "trim('\\u0085x\\u0085')",
+      "state": {},
+      "expect": "x"
+    },
+    {
+      "id": "ustr-trim-nbsp",
+      "kind": "formula",
+      "expression": "trim('\\u00A0x\\u00A0')",
+      "state": {},
+      "expect": "x"
+    },
+    {
+      "id": "ustr-trim-ogham",
+      "kind": "formula",
+      "expression": "trim('\\u1680x\\u1680')",
+      "state": {},
+      "expect": "x"
+    },
+    {
+      "id": "ustr-trim-en-em-space",
+      "kind": "formula",
+      "expression": "trim('\\u2000\\u2003x\\u2009\\u200A')",
+      "state": {},
+      "expect": "x"
+    },
+    {
+      "id": "ustr-trim-zwsp",
+      "kind": "formula",
+      "expression": "trim('\\u200Bx\\u200B')",
+      "state": {},
+      "expect": "x"
+    },
+    {
+      "id": "ustr-trim-lrm",
+      "kind": "formula",
+      "expression": "trim('\\u200Ex\\u200E')",
+      "state": {},
+      "expect": "x"
+    },
+    {
+      "id": "ustr-trim-ls-ps",
+      "kind": "formula",
+      "expression": "trim('\\u2028x\\u2029')",
+      "state": {},
+      "expect": "x"
+    },
+    {
+      "id": "ustr-trim-nnbsp",
+      "kind": "formula",
+      "expression": "trim('\\u202Fx\\u202F')",
+      "state": {},
+      "expect": "x"
+    },
+    {
+      "id": "ustr-trim-mmsp",
+      "kind": "formula",
+      "expression": "trim('\\u205Fx\\u205F')",
+      "state": {},
+      "expect": "x"
+    },
+    {
+      "id": "ustr-trim-ideographic",
+      "kind": "formula",
+      "expression": "trim('\\u3000x\\u3000')",
+      "state": {},
+      "expect": "x"
+    },
+    {
+      "id": "ustr-trim-bom",
+      "kind": "formula",
+      "expression": "trim('\\uFEFFx\\uFEFF')",
+      "state": {},
+      "expect": "x"
+    },
+    {
+      "id": "ustr-trim-all-t-empty",
+      "kind": "formula",
+      "expression": "trim('\\u00A0\\u200B\\u202F\\uFEFF')",
+      "state": {},
+      "expect": ""
+    },
+    {
+      "id": "ustr-trim-non-t-zwj",
+      "kind": "formula",
+      "expression": "trim('\\u200Dx\\u200D')",
+      "state": {},
+      "expect": "‍x‍"
+    },
+    {
+      "id": "ustr-trim-non-t-rlm",
+      "kind": "formula",
+      "expression": "trim('\\u200Fx\\u200F')",
+      "state": {},
+      "expect": "‏x‏"
+    },
+    {
+      "id": "ustr-trim-interior-preserved",
+      "kind": "formula",
+      "expression": "trim('  a\\u00A0b  ')",
+      "state": {},
+      "expect": "a b"
+    },
+    {
+      "id": "ustr-upper-fr",
+      "kind": "formula",
+      "expression": "upper('crème brûlée')",
+      "state": {},
+      "expect": "CRÈME BRÛLÉE"
+    },
+    {
+      "id": "ustr-lower-fr",
+      "kind": "formula",
+      "expression": "lower('CRÈME BRÛLÉE')",
+      "state": {},
+      "expect": "crème brûlée"
+    },
+    {
+      "id": "ustr-upper-de",
+      "kind": "formula",
+      "expression": "upper('müller')",
+      "state": {},
+      "expect": "MÜLLER"
+    },
+    {
+      "id": "ustr-lower-de",
+      "kind": "formula",
+      "expression": "lower('MÜLLER')",
+      "state": {},
+      "expect": "müller"
+    },
+    {
+      "id": "ustr-upper-es",
+      "kind": "formula",
+      "expression": "upper('niño')",
+      "state": {},
+      "expect": "NIÑO"
+    },
+    {
+      "id": "ustr-lower-es",
+      "kind": "formula",
+      "expression": "lower('NIÑO')",
+      "state": {},
+      "expect": "niño"
+    },
+    {
+      "id": "ustr-upper-pl",
+      "kind": "formula",
+      "expression": "upper('łódź')",
+      "state": {},
+      "expect": "ŁÓDŹ"
+    },
+    {
+      "id": "ustr-lower-pl",
+      "kind": "formula",
+      "expression": "lower('ŁÓDŹ')",
+      "state": {},
+      "expect": "łódź"
+    },
+    {
+      "id": "ustr-upper-cyrillic",
+      "kind": "formula",
+      "expression": "upper('привет')",
+      "state": {},
+      "expect": "ПРИВЕТ"
+    },
+    {
+      "id": "ustr-lower-cyrillic",
+      "kind": "formula",
+      "expression": "lower('ПРИВЕТ')",
+      "state": {},
+      "expect": "привет"
+    },
+    {
+      "id": "ustr-upper-cjk-unchanged",
+      "kind": "formula",
+      "expression": "upper('日本語')",
+      "state": {},
+      "expect": "日本語"
+    },
+    {
+      "id": "ustr-lower-emoji-unchanged",
+      "kind": "formula",
+      "expression": "lower('😀🚀')",
+      "state": {},
+      "expect": "😀🚀"
+    },
+    {
+      "id": "ustr-substr-start-0",
+      "kind": "formula",
+      "expression": "substr('hello', 0, 2)",
+      "state": {},
+      "expect": "he"
+    },
+    {
+      "id": "ustr-substr-start-beyond",
+      "kind": "formula",
+      "expression": "substr('hello', 10, 2)",
+      "state": {},
+      "expect": ""
+    },
+    {
+      "id": "ustr-substr-start-neg-clamp",
+      "kind": "formula",
+      "expression": "substr('abc', -10, 2)",
+      "state": {},
+      "expect": "ab"
+    },
+    {
+      "id": "ustr-substr-len-0",
+      "kind": "formula",
+      "expression": "substr('abcdef', 1, 0)",
+      "state": {},
+      "expect": ""
+    },
+    {
+      "id": "ustr-substr-len-neg",
+      "kind": "formula",
+      "expression": "substr('abcdef', 1, -2)",
+      "state": {},
+      "expect": "bcd"
+    },
+    {
+      "id": "ustr-substr-both-neg",
+      "kind": "formula",
+      "expression": "substr('abcdef', -4, -1)",
+      "state": {},
+      "expect": "cde"
+    },
+    {
+      "id": "ustr-substr-len-neg-empty",
+      "kind": "formula",
+      "expression": "substr('abcdef', 4, -3)",
+      "state": {},
+      "expect": ""
+    },
+    {
+      "id": "ustr-substr-omitted-len",
+      "kind": "formula",
+      "expression": "substr('abcdef', 3)",
+      "state": {},
+      "expect": "def"
+    },
+    {
+      "id": "ustr-substr-neg-omitted",
+      "kind": "formula",
+      "expression": "substr('abcdef', -2)",
+      "state": {},
+      "expect": "ef"
+    },
+    {
+      "id": "ustr-substr-trunc-float",
+      "kind": "formula",
+      "expression": "substr('abcdef', 1.9, 2.9)",
+      "state": {},
+      "expect": "bc"
+    },
+    {
+      "id": "ustr-substr-emoji-seq",
+      "kind": "formula",
+      "expression": "substr('A😀B🚀C', 1, 3)",
+      "state": {},
+      "expect": "😀B🚀"
+    },
+    {
+      "id": "ustr-substr-emoji-neg",
+      "kind": "formula",
+      "expression": "substr('A😀B🚀C', -2, 2)",
+      "state": {},
+      "expect": "🚀C"
+    },
+    {
+      "id": "ustr-substr-combining",
+      "kind": "formula",
+      "expression": "substr('cafe\\u0301!', 3, 2)",
+      "state": {},
+      "expect": "é"
+    },
+    {
+      "id": "ustr-substr-cjk",
+      "kind": "formula",
+      "expression": "substr('こんにちは世界', 2, 3)",
+      "state": {},
+      "expect": "にちは"
+    },
+    {
+      "id": "ustr-substr-empty",
+      "kind": "formula",
+      "expression": "substr('', 0, 5)",
+      "state": {},
+      "expect": ""
+    },
+    {
+      "id": "ustr-substr-num-input",
+      "kind": "formula",
+      "expression": "substr(12345, 1, 3)",
+      "state": {},
+      "expect": "234"
+    },
+    {
+      "id": "ustr-len-emoji-one",
+      "kind": "formula",
+      "expression": "len('😀')",
+      "state": {},
+      "expect": 1
+    },
+    {
+      "id": "ustr-len-zwj-family",
+      "kind": "formula",
+      "expression": "len('👨\\u200D👩\\u200D👧\\u200D👦')",
+      "state": {},
+      "expect": 7
+    },
+    {
+      "id": "ustr-len-flag",
+      "kind": "formula",
+      "expression": "len('🇯🇵')",
+      "state": {},
+      "expect": 2
+    },
+    {
+      "id": "ustr-len-combining",
+      "kind": "formula",
+      "expression": "len('e\\u0301')",
+      "state": {},
+      "expect": 2
+    },
+    {
+      "id": "ustr-len-cjk",
+      "kind": "formula",
+      "expression": "len('中文')",
+      "state": {},
+      "expect": 2
+    },
+    {
+      "id": "ustr-len-empty-lit",
+      "kind": "formula",
+      "expression": "len('')",
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "ustr-len-num-sci",
+      "kind": "formula",
+      "expression": "len(1e21)",
+      "state": {},
+      "expect": 5
+    },
+    {
+      "id": "ustr-len-num-neg-dec",
+      "kind": "formula",
+      "expression": "len(-3.14)",
+      "state": {},
+      "expect": 5
+    },
+    {
+      "id": "ustr-concat-emoji",
+      "kind": "formula",
+      "expression": "concat('Hi ', '👋', '!')",
+      "state": {},
+      "expect": "Hi 👋!"
+    },
+    {
+      "id": "ustr-concat-cjk-num",
+      "kind": "formula",
+      "expression": "concat('合計: ', 1200, '円')",
+      "state": {},
+      "expect": "合計: 1200円"
+    },
+    {
+      "id": "ustr-concat-quotes",
+      "kind": "formula",
+      "expression": "concat('it\\'s', ' ', \"\\\"ok\\\"\")",
+      "state": {},
+      "expect": "it's \"ok\""
+    },
+    {
+      "id": "ustr-concat-zero-bool",
+      "kind": "formula",
+      "expression": "concat(0, '-', false, '-', -0)",
+      "state": {},
+      "expect": "0-false-0"
+    }
+  ]
+}

@@ -270,7 +270,10 @@ final class TelemetryController
                 'required',
                 'string',
                 Rule::enum(TelemetryEventType::class),
-                Rule::notIn([TelemetryEventType::FormSubmitted->value]),
+                Rule::notIn([
+                    TelemetryEventType::FormSubmitted->value,
+                    TelemetryEventType::SubmitSucceeded->value,
+                ]),
             ],
             'step_name' => ['nullable', 'string', 'max:'.TelemetryEvent::MAX_STEP_NAME_LENGTH, 'regex:'.self::SAFE_IDENTIFIER_REGEX],
             'field_path' => ['nullable', 'string', 'max:'.TelemetryEvent::MAX_FIELD_PATH_LENGTH, 'regex:'.self::SAFE_IDENTIFIER_REGEX],
@@ -285,7 +288,7 @@ final class TelemetryController
     private function eventMessages(): array
     {
         return [
-            'event_type.not_in' => 'The form_submitted telemetry event is recorded server-side and cannot be submitted by clients.',
+            'event_type.not_in' => 'Server-side submission telemetry events cannot be submitted by clients.',
         ];
     }
 

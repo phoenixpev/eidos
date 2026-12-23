@@ -149,7 +149,7 @@ const effectiveField = computed<FieldSchema>(() => {
     // label/hint/tooltip/prefix/suffix stay raw so FieldWrapper interpolates them
     // strictly once with zero risk of double-interpolation template injection.
     const placeholder =
-        eff.placeholder !== null
+        eff.placeholder != null
             ? runtime.interpolate(eff.placeholder, effectiveRowScope.value)
             : null;
     return {
@@ -248,6 +248,7 @@ const overrideSlotScope = computed<Record<string, unknown>>(() => ({
     readonly: fieldCtrl.effective.value.readonly,
     required: fieldCtrl.effective.value.required,
     loading: fieldLoading.value,
+    nativeAttrs: fieldCtrl.nativeAttrs.value,
     update: handleUpdate,
     'onUpdate:modelValue': handleUpdate,
     onFocus: handleFocus,
@@ -263,6 +264,7 @@ const overrideSlotScope = computed<Record<string, unknown>>(() => ({
             v-if="fieldOverrideSlot"
             :data-slot="DATA_SLOT.fieldWrapper"
             :data-form-field="fieldCtrl.path.value"
+            :data-form-component="resolvedField.component"
             :data-state="fieldCtrl.hasError.value ? 'invalid' : fieldCtrl.dirty.value ? 'dirty' : undefined"
         >
             <SlotOutlet :fn="fieldOverrideSlot" :scope="overrideSlotScope" />
@@ -279,6 +281,7 @@ const overrideSlotScope = computed<Record<string, unknown>>(() => ({
             :readonly="fieldCtrl.effective.value.readonly"
             :required="fieldCtrl.effective.value.required"
             :loading="fieldLoading"
+            :native-attrs="fieldCtrl.nativeAttrs.value"
             @update:model-value="handleUpdate"
             @focus="handleFocus"
             @blur="handleBlur"
@@ -298,6 +301,7 @@ const overrideSlotScope = computed<Record<string, unknown>>(() => ({
             v-else
             :data-slot="DATA_SLOT.fieldWrapper"
             :data-form-field="fieldCtrl.path.value"
+            :data-form-component="resolvedField.component"
             role="note"
             class="rounded-[var(--radius-fb-input)] border border-fb-warning/40 bg-fb-surface-muted px-3 py-2 text-xs text-fb-muted"
         >

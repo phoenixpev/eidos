@@ -29,6 +29,7 @@ import {
     type CSSProperties,
 } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
+import { useChoice } from '../../composables/useChoice';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import {
     DEFAULT_VIRTUAL_ESTIMATE_SIZE,
@@ -41,23 +42,35 @@ import { isSafeKey, resolveFieldModelPath } from '../../engine/path';
 import { DENSITY_CLASSES, THEME_PRESET_CLASSES } from '../../engine/theme';
 import { EMPTY_SELECT_SENTINEL } from '../../registry/constants';
 import type {
+    ChoiceOtherSpec,
     CreateOptionFormConfig,
     FieldComponentProps,
+    OptionCapacity,
     OptionItem,
+    OtherOptionValue,
     PostSubmitBehavior,
 } from '../../types';
+import FormCapacityBadge from '../core/FormCapacityBadge.vue';
 import FormModal, {
     FORM_MODAL_DEPTH_KEY,
     MAX_MODAL_NESTING_DEPTH,
 } from '../core/FormModal.vue';
+import FormQuizFeedback from '../core/FormQuizFeedback.vue';
 import FieldWrapper from './shared/FieldWrapper.vue';
-import OptionTemplateRenderer from './shared/OptionTemplateRenderer.vue';
+import OptionTemplateRenderer, {
+    appendAllowOtherOption,
+    extractSingleOtherText,
+    extractSingleScalar,
+    resolveAllowOtherConfig,
+} from './shared/OptionTemplateRenderer.vue';
 import RemoteOptionsFooter from './shared/RemoteOptionsFooter.vue';
 
-const props = defineProps<FieldComponentProps<string | number | null>>();
+type SelectModelValue = string | number | OtherOptionValue | null;
+
+const props = defineProps<FieldComponentProps<SelectModelValue>>();
 
 const emit = defineEmits<{
-    'update:modelValue': [value: string | number | null];
+    'update:modelValue': [value: SelectModelValue];
     blur: [event: FocusEvent];
     focus: [event: FocusEvent];
 }>();
@@ -77,6 +90,9 @@ const triggerRef = useTemplateRef<HTMLButtonElement>('triggerEl');
 const listboxRef = useTemplateRef<HTMLElement>('listboxEl');
 const footerContainerRef = useTemplateRef<HTMLElement>('footerContainerEl');
 const createButtonContainerRef = useTemplateRef<HTMLElement>('createButtonContainerEl');
+const otherInputRef = useTemplateRef<HTMLInputElement>('otherInputEl');
+const otherRevealAnnouncement = shallowRef('');
+let focusOtherOnClose = false;
 let focusRafId: number | null = null;
 let isUnmounted = false;
 
@@ -131,6 +147,79 @@ const effectiveFieldState = computed(() =>
     runtime ? runtime.getFieldState(props.field, rowScope.value) : null,
 );
 
+const fieldModelPath = computed<string>(() =>
+    resolveFieldModelPath(props.field.path, rowScope.value),
+);
+const capacityController = computed(
+    () => runtime?.getFieldCapacity?.(fieldModelPath.value) ?? runtime?.getFieldCapacity?.(props.field.path) ?? null,
+);
+const capacityWhenFull = computed<'disable' | 'waitlist' | 'hide' | null>(
+    () => props.field.capacity?.whenFull ?? null,
+);
+const quizController = computed(() => runtime?.quiz ?? null);
+const quizResult = computed(() => {
+    const quiz = quizController.value;
+    if (!quiz) {
+        return null;
+    }
+    return quiz.results.value[fieldModelPath.value] ?? quiz.results.value[props.field.path] ?? null;
+});
+const isQuizLocked = computed<boolean>(() => quizResult.value !== null);
+
+const companionOtherSpec = computed<ChoiceOtherSpec | null>(
+    () => props.field.other ?? null,
+);
+const allowOtherConfig = computed(() =>
+    companionOtherSpec.value ? null : resolveAllowOtherConfig(props.field.props),
+);
+const selectedScalarValue = computed<string | number | null>(() =>
+    extractSingleScalar(props.modelValue),
+);
+const choice = useChoice(props.field.path, {
+    fieldPath: () => fieldModelPath.value,
+    field: () => props.field,
+    value: () => selectedScalarValue.value,
+    multiple: false,
+    onUpdateValue: (next) => {
+        emit('update:modelValue', next as SelectModelValue);
+    },
+});
+const isOtherSelected = computed<boolean>(() => {
+    if (companionOtherSpec.value) {
+        return choice.isOtherSelected.value;
+    }
+    return (
+        allowOtherConfig.value !== null &&
+        selectedScalarValue.value === allowOtherConfig.value.sentinel
+    );
+});
+const otherText = computed<string>(() => {
+    if (companionOtherSpec.value) {
+        return choice.otherText.value;
+    }
+    return allowOtherConfig.value
+        ? extractSingleOtherText(props.modelValue, allowOtherConfig.value.sentinel)
+        : '';
+});
+const otherInputId = computed(() => `${props.id}-other`);
+const activeOtherLabel = computed<string>(() =>
+    companionOtherSpec.value
+        ? companionOtherSpec.value.inputLabel
+        : `Specify ${allowOtherConfig.value?.label ?? 'Other'}`,
+);
+const activeOtherPlaceholder = computed<string | undefined>(() =>
+    companionOtherSpec.value
+        ? (companionOtherSpec.value.placeholder ?? undefined)
+        : allowOtherConfig.value?.placeholder,
+);
+const activeOtherMaxLength = computed<number | undefined>(() =>
+    companionOtherSpec.value?.maxLength,
+);
+
+function isOptionSelected(value: string | number): boolean {
+    return selectedScalarValue.value === value;
+}
+
 const remote = useRemoteOptions({
     path: () => props.field.path,
     remote: () => props.field.remote,
@@ -139,7 +228,7 @@ const remote = useRemoteOptions({
     rowScope: () => rowScope.value,
     visible: () => effectiveFieldState.value?.visible ?? true,
     fetchAllowed: () => effectiveFieldState.value?.fetchAllowed ?? true,
-    currentValue: () => props.modelValue,
+    currentValue: () => selectedScalarValue.value,
     onClearValue: () => {
         emit('update:modelValue', null);
     },
@@ -148,18 +237,75 @@ const remote = useRemoteOptions({
     },
 });
 
-const sourceOptions = computed<OptionItem[]>(() =>
-    isRemote.value
+const sourceOptions = computed<OptionItem[]>(() => {
+    const base = isRemote.value
         ? remote.optionsWithPinned.value
         : mergeUniqueOptions(
               localCreatedOptions.value,
               effectiveFieldState.value?.options ?? props.field.options,
-          ),
-);
+          );
+    let withOther = appendAllowOtherOption(base, allowOtherConfig.value);
+    if (
+        companionOtherSpec.value &&
+        !withOther.some((opt) => String(opt.value) === String(companionOtherSpec.value?.value))
+    ) {
+        withOther = [
+            ...withOther,
+            {
+                value: companionOtherSpec.value.value,
+                label: companionOtherSpec.value.label,
+                isOther: true,
+            },
+        ];
+    }
+    if (capacityWhenFull.value === 'hide') {
+        return withOther.filter((opt) => {
+            if (isOptionSelected(opt.value)) {
+                return true;
+            }
+            const cap =
+                capacityController.value?.getOptionCapacity(opt.value) ??
+                props.field.capacity?.options?.[String(opt.value)] ??
+                props.field.capacity?.snapshots?.[String(opt.value)] ??
+                opt.capacity ??
+                null;
+            return cap?.state !== 'full';
+        });
+    }
+    return withOther;
+});
+
+function getOptionCapacity(value: string | number): OptionCapacity | null {
+    const ctrl = capacityController.value;
+    if (ctrl) {
+        return ctrl.getOptionCapacity(value);
+    }
+    const key = String(value);
+    const spec = props.field.capacity;
+    if (spec) {
+        const fromOpts = spec.options?.[key];
+        if (fromOpts) {
+            return fromOpts;
+        }
+        const fromSnaps = spec.snapshots?.[key];
+        if (fromSnaps) {
+            return fromSnaps;
+        }
+    }
+    return sourceOptions.value.find((opt) => String(opt.value) === key)?.capacity ?? null;
+}
+
+function isOptionCapacityDisabled(opt: OptionItem): boolean {
+    if (opt.disabled) {
+        return true;
+    }
+    const cap = getOptionCapacity(opt.value);
+    return capacityWhenFull.value === 'disable' && cap?.state === 'full';
+}
 
 const allOptions = computed<OptionItem[]>(() => {
     if (isRemote.value) {
-        return remote.optionsWithPinned.value;
+        return sourceOptions.value;
     }
     const base = sourceOptions.value;
     const term = localSearch.value.trim().toLowerCase();
@@ -220,7 +366,7 @@ const valueByItemKey = computed(() => {
 });
 
 const selectModelValue = computed<string | undefined>(() => {
-    const val = props.modelValue;
+    const val = selectedScalarValue.value;
     if (val === null || val === undefined) {
         return undefined;
     }
@@ -231,7 +377,7 @@ const selectModelValue = computed<string | undefined>(() => {
 });
 
 const isControlDisabled = computed(
-    () => props.disabled || props.readonly || remote.isWaiting.value,
+    () => props.disabled || props.readonly || remote.isWaiting.value || isQuizLocked.value,
 );
 const canCreateOption = computed<boolean>(
     () =>
@@ -302,7 +448,11 @@ function handleCreateModalOpenChange(nextOpen: boolean): void {
 function applyCreatedOption(option: OptionItem): void {
     if (isRemote.value) {
         remote.injectOption(option);
-        remote.pinSelected([option]);
+        remote.pinSelected(
+            allowOtherConfig.value && option.value === allowOtherConfig.value.sentinel
+                ? []
+                : [option],
+        );
     } else {
         localCreatedOptions.value = mergeUniqueOptions([option], localCreatedOptions.value);
     }
@@ -352,7 +502,7 @@ const effectivePlaceholder = computed(() => {
 });
 
 const selectedOption = computed<OptionItem | null>(() => {
-    const val = props.modelValue;
+    const val = selectedScalarValue.value;
     if (val === null || val === undefined) {
         return null;
     }
@@ -363,9 +513,9 @@ const canClear = computed(
     () =>
         isClearable.value &&
         !isControlDisabled.value &&
-        props.modelValue !== null &&
-        props.modelValue !== undefined &&
-        (props.modelValue !== '' || hasExplicitEmptyOption.value),
+        selectedScalarValue.value !== null &&
+        selectedScalarValue.value !== undefined &&
+        (selectedScalarValue.value !== '' || hasExplicitEmptyOption.value),
 );
 
 function mapFromSelectValue(raw: unknown): string | number | null {
@@ -382,24 +532,79 @@ function mapFromSelectValue(raw: unknown): string | number | null {
     return null;
 }
 
-function handleSelectUpdate(raw: unknown): void {
-    const mapped = mapFromSelectValue(raw);
-    emit('update:modelValue', mapped);
+function emitSelectedScalar(mapped: string | number | null): void {
+    if (mapped === null) {
+        focusOtherOnClose = false;
+        emit('update:modelValue', null);
+        if (isRemote.value) {
+            remote.pinSelected([]);
+        }
+        return;
+    }
+    if (companionOtherSpec.value) {
+        focusOtherOnClose = false;
+        choice.select(mapped);
+        if (isRemote.value) {
+            const isCompanionOther =
+                String(mapped) === String(companionOtherSpec.value.value);
+            const matched = isCompanionOther
+                ? undefined
+                : sourceOptions.value.find((opt) => opt.value === mapped);
+            remote.pinSelected(matched ? [matched] : []);
+        }
+        return;
+    }
+    const isOther =
+        allowOtherConfig.value !== null && mapped === allowOtherConfig.value.sentinel;
+    focusOtherOnClose = isOther && !isNative.value;
+    if (isOther && allowOtherConfig.value) {
+        emit('update:modelValue', {
+            value: allowOtherConfig.value.sentinel,
+            other: otherText.value,
+        });
+    } else {
+        emit('update:modelValue', mapped);
+    }
     if (isRemote.value) {
-        const matched = sourceOptions.value.find((opt) => opt.value === mapped);
+        const matched = isOther
+            ? undefined
+            : sourceOptions.value.find((opt) => opt.value === mapped);
         remote.pinSelected(matched ? [matched] : []);
     }
+}
+
+function handleSelectUpdate(raw: unknown): void {
+    emitSelectedScalar(mapFromSelectValue(raw));
 }
 
 function handleNativeChange(event: Event): void {
     const target = event.target as HTMLSelectElement;
     const raw = target.value;
     if (raw === '') {
-        emit('update:modelValue', hasExplicitEmptyOption.value ? '' : null);
+        emitSelectedScalar(hasExplicitEmptyOption.value ? '' : null);
         return;
     }
     const matched = sourceOptions.value.find((opt) => String(opt.value) === raw);
-    emit('update:modelValue', matched ? matched.value : raw);
+    emitSelectedScalar(matched ? matched.value : raw);
+}
+
+function handleOtherTextInput(event: Event): void {
+    if (isControlDisabled.value) {
+        return;
+    }
+    const target = event.target as HTMLInputElement;
+    if (companionOtherSpec.value) {
+        choice.setOtherText(target.value);
+        return;
+    }
+    const cfg = allowOtherConfig.value;
+    if (!cfg) {
+        return;
+    }
+    emit('update:modelValue', {
+        value: cfg.sentinel,
+        other: target.value,
+    });
 }
 
 function handleClear(): void {
@@ -407,6 +612,7 @@ function handleClear(): void {
     if (isRemote.value) {
         remote.pinSelected([]);
     }
+    restoreTriggerFocus();
 }
 
 interface IndexedOptionEntry {
@@ -621,9 +827,9 @@ function findLastEnabledIndex(): number {
 function findPreferredIndex(): number {
     const selectedIdx = flatDisplayOptions.value.findIndex(
         (opt) =>
-            props.modelValue !== null &&
-            props.modelValue !== undefined &&
-            opt.value === props.modelValue &&
+            selectedScalarValue.value !== null &&
+            selectedScalarValue.value !== undefined &&
+            opt.value === selectedScalarValue.value &&
             !opt.disabled,
     );
     return selectedIdx >= 0 ? selectedIdx : findFirstEnabledIndex();
@@ -727,12 +933,12 @@ function focusCreateButton(): void {
 }
 
 function selectPopoverOption(opt: OptionItem): void {
-    if (isControlDisabled.value || opt.disabled) {
+    if (isControlDisabled.value || isOptionCapacityDisabled(opt)) {
         return;
     }
     handleSelectUpdate(toItemValue(opt.value));
     open.value = false;
-    if (!isSearchable.value) {
+    if (!isSearchable.value && !focusOtherOnClose) {
         void nextTick(() => {
             if (isUnmounted) {
                 return;
@@ -841,6 +1047,20 @@ function handlePopoverOpenAutoFocus(event: Event): void {
     }
 }
 
+function handleCloseAutoFocus(event: Event): void {
+    if (!focusOtherOnClose) {
+        return;
+    }
+    focusOtherOnClose = false;
+    event.preventDefault();
+    void nextTick(() => {
+        if (isUnmounted || !isOtherSelected.value) {
+            return;
+        }
+        otherInputRef.value?.focus();
+    });
+}
+
 async function handleLoadMore(): Promise<void> {
     if (isSearchable.value) {
         await remote.loadMore();
@@ -921,6 +1141,7 @@ watch(
 watch(open, (isOpen) => {
     cancelFocusRaf();
     if (isOpen) {
+        focusOtherOnClose = false;
         if (isRemote.value && !remote.isWaiting.value && !remote.hasLoaded.value) {
             void remote.fetchOptions({ targetPage: 1 });
         }
@@ -957,14 +1178,25 @@ watch(open, (isOpen) => {
     }
 });
 
-watch(
-    () => props.modelValue,
-    (next) => {
-        if (isRemote.value) {
-            remote.syncSelectedFromValues(next);
-        }
-    },
-);
+watch(isOtherSelected, (selected, wasSelected) => {
+    if (!allowOtherConfig.value || !isNative.value) {
+        otherRevealAnnouncement.value = '';
+        return;
+    }
+    if (selected && !wasSelected) {
+        otherRevealAnnouncement.value = `Specify ${allowOtherConfig.value.label} input is now available below.`;
+    } else if (!selected) {
+        otherRevealAnnouncement.value = '';
+    }
+});
+
+watch(selectedScalarValue, (next) => {
+    if (isRemote.value) {
+        remote.syncSelectedFromValues(
+            allowOtherConfig.value && next === allowOtherConfig.value.sentinel ? null : next,
+        );
+    }
+});
 </script>
 
 <template>
@@ -983,7 +1215,7 @@ watch(
                 <select
                     :id="id"
                     :name="field.path"
-                    :value="props.modelValue === null || props.modelValue === undefined ? '' : String(props.modelValue)"
+                    :value="selectedScalarValue === null || selectedScalarValue === undefined ? '' : String(selectedScalarValue)"
                     :disabled="isControlDisabled"
                     :required="required"
                     :aria-describedby="describedBy"
@@ -1000,7 +1232,7 @@ watch(
                         v-for="opt in sourceOptions"
                         :key="toItemValue(opt.value)"
                         :value="String(opt.value)"
-                        :disabled="opt.disabled"
+                        :disabled="isOptionCapacityDisabled(opt)"
                     >
                         {{ opt.label }}
                     </option>
@@ -1028,6 +1260,16 @@ watch(
                     </svg>
                     <span>{{ createButtonLabel }}</span>
                 </button>
+                <span
+                    v-if="allowOtherConfig"
+                    data-slot="other-status"
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
+                    {{ otherRevealAnnouncement }}
+                </span>
             </div>
 
             <div v-else-if="usePopover" :class="selectShellClasses">
@@ -1111,6 +1353,7 @@ watch(
                             class="border-fb-border bg-fb-surface text-fb-foreground w-[var(--reka-popover-trigger-width)] min-w-56 overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
                             :style="{ zIndex: 48 + Math.max(0, modalDepth - 1) * 10 }"
                             @open-auto-focus="handlePopoverOpenAutoFocus"
+                            @close-auto-focus="handleCloseAutoFocus"
                         >
                             <div v-if="isSearchable" class="border-fb-border border-b p-2">
                                 <input
@@ -1171,14 +1414,14 @@ watch(
                                             :aria-setsize="flatDisplayOptions.length"
                                             :aria-posinset="entry.row.index + 1"
                                             :tabindex="isSearchable ? -1 : entry.row.index === activeIndex ? 0 : -1"
-                                            :aria-selected="props.modelValue === entry.row.option.value"
-                                            :disabled="entry.row.option.disabled"
+                                            :aria-selected="isOptionSelected(entry.row.option.value)"
+                                            :disabled="isOptionCapacityDisabled(entry.row.option)"
                                             :style="virtualRowStyle(entry.vItem.start)"
                                             :class="
                                                 cn(
                                                     'fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] py-1.5 ps-2.5 pe-8 text-start text-sm outline-none select-none disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2',
                                                     entry.row.index === activeIndex && 'bg-fb-surface-muted',
-                                                    props.modelValue === entry.row.option.value && 'text-fb-primary',
+                                                    isOptionSelected(entry.row.option.value) && 'text-fb-primary',
                                                 )
                                             "
                                             @mouseenter="!entry.row.option.disabled && (activeIndex = entry.row.index)"
@@ -1189,17 +1432,22 @@ watch(
                                                 <slot
                                                     name="option"
                                                     :option="entry.row.option"
-                                                    :selected="props.modelValue === entry.row.option.value"
+                                                    :selected="isOptionSelected(entry.row.option.value)"
                                                 >
                                                     <OptionTemplateRenderer
                                                         :option="entry.row.option"
                                                         :template="optionTemplate"
-                                                        :selected="props.modelValue === entry.row.option.value"
+                                                        :selected="isOptionSelected(entry.row.option.value)"
                                                     />
                                                 </slot>
                                             </span>
+                                            <FormCapacityBadge
+                                                v-if="getOptionCapacity(entry.row.option.value)"
+                                                :capacity="getOptionCapacity(entry.row.option.value)!"
+                                                :compact="true"
+                                            />
                                             <span
-                                                v-if="props.modelValue === entry.row.option.value"
+                                                v-if="isOptionSelected(entry.row.option.value)"
                                                 aria-hidden="true"
                                                 class="text-fb-primary absolute end-2 inline-flex items-center"
                                             >
@@ -1243,16 +1491,16 @@ watch(
                                             type="button"
                                             role="option"
                                             :tabindex="isSearchable ? -1 : entry.index === activeIndex ? 0 : -1"
-                                            :aria-selected="props.modelValue === entry.option.value"
-                                            :disabled="entry.option.disabled"
+                                            :aria-selected="isOptionSelected(entry.option.value)"
+                                            :disabled="isOptionCapacityDisabled(entry.option)"
                                             :class="
                                                 cn(
                                                     'fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring relative flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] py-1.5 ps-2.5 pe-8 text-start text-sm outline-none select-none disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2',
                                                     entry.index === activeIndex && 'bg-fb-surface-muted',
-                                                    props.modelValue === entry.option.value && 'text-fb-primary',
+                                                    isOptionSelected(entry.option.value) && 'text-fb-primary',
                                                 )
                                             "
-                                            @mouseenter="!entry.option.disabled && (activeIndex = entry.index)"
+                                            @mouseenter="!isOptionCapacityDisabled(entry.option) && (activeIndex = entry.index)"
                                             @mousedown="isSearchable && $event.preventDefault()"
                                             @click="selectPopoverOption(entry.option)"
                                         >
@@ -1260,17 +1508,22 @@ watch(
                                                 <slot
                                                     name="option"
                                                     :option="entry.option"
-                                                    :selected="props.modelValue === entry.option.value"
+                                                    :selected="isOptionSelected(entry.option.value)"
                                                 >
                                                     <OptionTemplateRenderer
                                                         :option="entry.option"
                                                         :template="optionTemplate"
-                                                        :selected="props.modelValue === entry.option.value"
+                                                        :selected="isOptionSelected(entry.option.value)"
                                                     />
                                                 </slot>
                                             </span>
+                                            <FormCapacityBadge
+                                                v-if="getOptionCapacity(entry.option.value)"
+                                                :capacity="getOptionCapacity(entry.option.value)!"
+                                                :compact="true"
+                                            />
                                             <span
-                                                v-if="props.modelValue === entry.option.value"
+                                                v-if="isOptionSelected(entry.option.value)"
                                                 aria-hidden="true"
                                                 class="text-fb-primary absolute end-2 inline-flex items-center"
                                             >
@@ -1297,16 +1550,16 @@ watch(
                                             type="button"
                                             role="option"
                                             :tabindex="isSearchable ? -1 : entry.index === activeIndex ? 0 : -1"
-                                            :aria-selected="props.modelValue === entry.option.value"
-                                            :disabled="entry.option.disabled"
+                                            :aria-selected="isOptionSelected(entry.option.value)"
+                                            :disabled="isOptionCapacityDisabled(entry.option)"
                                             :class="
                                                 cn(
                                                     'fb-touch-target hover:bg-fb-surface-muted focus-visible:ring-fb-ring relative flex w-full cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] py-1.5 ps-2.5 pe-8 text-start text-sm outline-none select-none disabled:pointer-events-none disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2',
                                                     entry.index === activeIndex && 'bg-fb-surface-muted',
-                                                    props.modelValue === entry.option.value && 'text-fb-primary',
+                                                    isOptionSelected(entry.option.value) && 'text-fb-primary',
                                                 )
                                             "
-                                            @mouseenter="!entry.option.disabled && (activeIndex = entry.index)"
+                                            @mouseenter="!isOptionCapacityDisabled(entry.option) && (activeIndex = entry.index)"
                                             @mousedown="isSearchable && $event.preventDefault()"
                                             @click="selectPopoverOption(entry.option)"
                                         >
@@ -1314,17 +1567,22 @@ watch(
                                                 <slot
                                                     name="option"
                                                     :option="entry.option"
-                                                    :selected="props.modelValue === entry.option.value"
+                                                    :selected="isOptionSelected(entry.option.value)"
                                                 >
                                                     <OptionTemplateRenderer
                                                         :option="entry.option"
                                                         :template="optionTemplate"
-                                                        :selected="props.modelValue === entry.option.value"
+                                                        :selected="isOptionSelected(entry.option.value)"
                                                     />
                                                 </slot>
                                             </span>
+                                            <FormCapacityBadge
+                                                v-if="getOptionCapacity(entry.option.value)"
+                                                :capacity="getOptionCapacity(entry.option.value)!"
+                                                :compact="true"
+                                            />
                                             <span
-                                                v-if="props.modelValue === entry.option.value"
+                                                v-if="isOptionSelected(entry.option.value)"
                                                 aria-hidden="true"
                                                 class="text-fb-primary absolute end-2 inline-flex items-center"
                                             >
@@ -1500,6 +1758,7 @@ watch(
                             :side-offset="4"
                             class="border-fb-border bg-fb-surface text-fb-foreground max-h-80 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-[var(--radius-fb-card)] border shadow-md"
                             :style="{ zIndex: 48 + Math.max(0, modalDepth - 1) * 10 }"
+                            @close-auto-focus="handleCloseAutoFocus"
                         >
                             <SelectViewport class="max-h-60 overflow-y-auto p-1">
                                 <SelectGroup
@@ -1513,11 +1772,11 @@ watch(
                                         {{ group.label }}
                                     </SelectLabel>
 
-                                    <SelectItem
+                                        <SelectItem
                                         v-for="opt in group.items"
                                         :key="toItemValue(opt.value)"
                                         :value="toItemValue(opt.value)"
-                                        :disabled="opt.disabled"
+                                        :disabled="isOptionCapacityDisabled(opt)"
                                         :text-value="opt.label"
                                         class="fb-touch-target data-[highlighted]:bg-fb-surface-muted data-[state=checked]:text-fb-primary relative flex cursor-pointer items-center gap-2 rounded-[var(--radius-fb-input)] py-1.5 ps-2.5 pe-8 text-sm outline-none select-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50"
                                     >
@@ -1525,15 +1784,20 @@ watch(
                                             <slot
                                                 name="option"
                                                 :option="opt"
-                                                :selected="props.modelValue === opt.value"
+                                                :selected="isOptionSelected(opt.value)"
                                             >
                                                 <OptionTemplateRenderer
                                                     :option="opt"
                                                     :template="optionTemplate"
-                                                    :selected="props.modelValue === opt.value"
+                                                    :selected="isOptionSelected(opt.value)"
                                                 />
                                             </slot>
                                         </SelectItemText>
+                                        <FormCapacityBadge
+                                            v-if="getOptionCapacity(opt.value)"
+                                            :capacity="getOptionCapacity(opt.value)!"
+                                            :compact="true"
+                                        />
                                         <SelectItemIndicator
                                             aria-hidden="true"
                                             class="text-fb-primary absolute end-2 inline-flex items-center"
@@ -1586,6 +1850,80 @@ watch(
                     </svg>
                 </button>
             </div>
+
+            <div
+                v-if="(companionOtherSpec || allowOtherConfig) && isOtherSelected"
+                class="mt-2 space-y-1"
+            >
+                <label
+                    :for="otherInputId"
+                    class="text-fb-foreground block text-start text-xs font-medium"
+                >
+                    {{ activeOtherLabel }}
+                </label>
+                <input
+                    :id="otherInputId"
+                    ref="otherInputEl"
+                    type="text"
+                    data-slot="other-input"
+                    :value="otherText"
+                    :placeholder="activeOtherPlaceholder"
+                    :maxlength="activeOtherMaxLength"
+                    :disabled="disabled || remote.isWaiting.value || isQuizLocked"
+                    :readonly="readonly"
+                    :aria-describedby="describedBy"
+                    :aria-invalid="invalid"
+                    :class="
+                        cn(
+                            'border-fb-border bg-fb-surface text-fb-foreground placeholder:text-fb-muted focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-3 py-1.5 text-sm transition-colors motion-safe:duration-150 focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-60',
+                            invalid && 'border-fb-danger focus-visible:ring-fb-danger',
+                            readonly && 'bg-fb-surface-muted/60',
+                        )
+                    "
+                    @input="handleOtherTextInput"
+                    @blur="emit('blur', $event)"
+                    @focus="emit('focus', $event)"
+                />
+            </div>
+
+            <p
+                v-if="capacityController?.warningMessage.value"
+                data-slot="capacity-warning"
+                role="alert"
+                class="text-fb-warning mt-2 text-start text-xs font-medium"
+            >
+                {{ capacityController.warningMessage.value }}
+            </p>
+
+            <span
+                v-if="props.field.capacity || capacityController"
+                data-slot="capacity-hold-status"
+                class="sr-only"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+            >
+                {{ capacityController?.holdAnnouncement.value ?? '' }}
+            </span>
+
+            <span
+                v-if="companionOtherSpec"
+                data-slot="choice-status"
+                class="sr-only"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+            >
+                {{ choice.liveAnnouncement.value }}
+            </span>
+
+            <FormQuizFeedback
+                v-if="quizResult"
+                class="mt-2"
+                :result="quizResult"
+                :max-points="props.field.quiz?.points ?? null"
+                :show-points="quizController?.spec.value?.showPoints ?? true"
+            />
 
             <FormModal
                 v-if="canCreateOption && createConfig && createModalOpen"

@@ -1,0 +1,727 @@
+{
+  "format": "fb-parity/1",
+  "suite": "conditions/strings",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "str-contains-sub",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "a",
+        "value": "world"
+      },
+      "state": {
+        "a": "hello world"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-contains-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "a",
+        "value": "planet"
+      },
+      "state": {
+        "a": "hello world"
+      },
+      "expect": false
+    },
+    {
+      "id": "str-contains-case-sens",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "a",
+        "value": "WORLD"
+      },
+      "state": {
+        "a": "hello world"
+      },
+      "expect": false
+    },
+    {
+      "id": "str-contains-ci",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "a",
+        "value": "WORLD",
+        "ci": true
+      },
+      "state": {
+        "a": "hello world"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-contains-ci-utf8",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "a",
+        "value": "über",
+        "ci": true
+      },
+      "state": {
+        "a": "Darüber hinaus"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-contains-emoji",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "a",
+        "value": "🚀"
+      },
+      "state": {
+        "a": "launch 🚀 now"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-contains-empty-needle",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "a",
+        "value": ""
+      },
+      "state": {
+        "a": "abc"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-contains-null-field",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "a",
+        "value": "a"
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "str-contains-null-needle",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "a",
+        "value": null
+      },
+      "state": {
+        "a": "abc"
+      },
+      "expect": false
+    },
+    {
+      "id": "str-contains-list-hit",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "tags",
+        "value": "urgent"
+      },
+      "state": {
+        "tags": [
+          "low",
+          "urgent"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "str-contains-list-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "tags",
+        "value": "high"
+      },
+      "state": {
+        "tags": [
+          "low",
+          "urgent"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "str-contains-list-ci",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "tags",
+        "value": "URGENT",
+        "ci": true
+      },
+      "state": {
+        "tags": [
+          "urgent"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "str-contains-list-num-coerce",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "tags",
+        "value": 2
+      },
+      "state": {
+        "tags": [
+          "1",
+          "2",
+          "3"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "str-contains-list-bool-coerce",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "tags",
+        "value": true
+      },
+      "state": {
+        "tags": [
+          "yes"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "str-contains-list-null-item",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "tags",
+        "value": null
+      },
+      "state": {
+        "tags": [
+          "a",
+          ""
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "str-contains-field",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "a",
+        "valueField": "b"
+      },
+      "state": {
+        "a": "foobar",
+        "b": "oba"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-contains-field-ci",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "a",
+        "valueField": "b",
+        "ci": true
+      },
+      "state": {
+        "a": "FooBar",
+        "b": "OBA"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-contains-email-domain",
+      "kind": "condition",
+      "ast": {
+        "op": "contains",
+        "field": "email",
+        "value": "@example.com"
+      },
+      "state": {
+        "email": "user@example.com"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-not-contains-sub",
+      "kind": "condition",
+      "ast": {
+        "op": "not_contains",
+        "field": "a",
+        "value": "xyz"
+      },
+      "state": {
+        "a": "abcdef"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-not-contains-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "not_contains",
+        "field": "a",
+        "value": "cde"
+      },
+      "state": {
+        "a": "abcdef"
+      },
+      "expect": false
+    },
+    {
+      "id": "str-not-contains-case-sens",
+      "kind": "condition",
+      "ast": {
+        "op": "not_contains",
+        "field": "a",
+        "value": "CDE"
+      },
+      "state": {
+        "a": "abcdef"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-not-contains-ci",
+      "kind": "condition",
+      "ast": {
+        "op": "not_contains",
+        "field": "a",
+        "value": "CDE",
+        "ci": true
+      },
+      "state": {
+        "a": "abcdef"
+      },
+      "expect": false
+    },
+    {
+      "id": "str-not-contains-list-hit",
+      "kind": "condition",
+      "ast": {
+        "op": "not_contains",
+        "field": "tags",
+        "value": "spam"
+      },
+      "state": {
+        "tags": [
+          "ham",
+          "inbox"
+        ]
+      },
+      "expect": true
+    },
+    {
+      "id": "str-not-contains-list-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "not_contains",
+        "field": "tags",
+        "value": "ham"
+      },
+      "state": {
+        "tags": [
+          "ham",
+          "inbox"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "str-not-contains-list-ci",
+      "kind": "condition",
+      "ast": {
+        "op": "not_contains",
+        "field": "tags",
+        "value": "HAM",
+        "ci": true
+      },
+      "state": {
+        "tags": [
+          "ham"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "str-not-contains-null",
+      "kind": "condition",
+      "ast": {
+        "op": "not_contains",
+        "field": "a",
+        "value": "a"
+      },
+      "state": {
+        "a": null
+      },
+      "expect": true
+    },
+    {
+      "id": "str-not-contains-empty-list",
+      "kind": "condition",
+      "ast": {
+        "op": "not_contains",
+        "field": "tags",
+        "value": "a"
+      },
+      "state": {
+        "tags": []
+      },
+      "expect": true
+    },
+    {
+      "id": "str-not-contains-field",
+      "kind": "condition",
+      "ast": {
+        "op": "not_contains",
+        "field": "a",
+        "valueField": "b"
+      },
+      "state": {
+        "a": "hello",
+        "b": "world"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-starts-hit",
+      "kind": "condition",
+      "ast": {
+        "op": "starts_with",
+        "field": "a",
+        "value": "pre"
+      },
+      "state": {
+        "a": "prefix"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-starts-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "starts_with",
+        "field": "a",
+        "value": "fix"
+      },
+      "state": {
+        "a": "prefix"
+      },
+      "expect": false
+    },
+    {
+      "id": "str-starts-case-sens",
+      "kind": "condition",
+      "ast": {
+        "op": "starts_with",
+        "field": "a",
+        "value": "PRE"
+      },
+      "state": {
+        "a": "prefix"
+      },
+      "expect": false
+    },
+    {
+      "id": "str-starts-ci",
+      "kind": "condition",
+      "ast": {
+        "op": "starts_with",
+        "field": "a",
+        "value": "PRE",
+        "ci": true
+      },
+      "state": {
+        "a": "prefix"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-starts-ci-utf8",
+      "kind": "condition",
+      "ast": {
+        "op": "starts_with",
+        "field": "a",
+        "value": "ång",
+        "ci": true
+      },
+      "state": {
+        "a": "ÅNGSTRÖM"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-starts-emoji",
+      "kind": "condition",
+      "ast": {
+        "op": "starts_with",
+        "field": "a",
+        "value": "🎉"
+      },
+      "state": {
+        "a": "🎉party"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-starts-cjk",
+      "kind": "condition",
+      "ast": {
+        "op": "starts_with",
+        "field": "a",
+        "value": "日本"
+      },
+      "state": {
+        "a": "日本語テスト"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-starts-null",
+      "kind": "condition",
+      "ast": {
+        "op": "starts_with",
+        "field": "a",
+        "value": "a"
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "str-starts-empty-needle",
+      "kind": "condition",
+      "ast": {
+        "op": "starts_with",
+        "field": "a",
+        "value": ""
+      },
+      "state": {
+        "a": "abc"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-starts-list-false",
+      "kind": "condition",
+      "ast": {
+        "op": "starts_with",
+        "field": "a",
+        "value": "x"
+      },
+      "state": {
+        "a": [
+          "xyz"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "str-starts-field",
+      "kind": "condition",
+      "ast": {
+        "op": "starts_with",
+        "field": "a",
+        "valueField": "b"
+      },
+      "state": {
+        "a": "GB-1234",
+        "b": "GB-"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-starts-longer-needle",
+      "kind": "condition",
+      "ast": {
+        "op": "starts_with",
+        "field": "a",
+        "value": "abcd"
+      },
+      "state": {
+        "a": "abc"
+      },
+      "expect": false
+    },
+    {
+      "id": "str-ends-hit",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "a",
+        "value": ".pdf"
+      },
+      "state": {
+        "a": "report.pdf"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-ends-miss",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "a",
+        "value": ".doc"
+      },
+      "state": {
+        "a": "report.pdf"
+      },
+      "expect": false
+    },
+    {
+      "id": "str-ends-case-sens",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "a",
+        "value": ".PDF"
+      },
+      "state": {
+        "a": "report.pdf"
+      },
+      "expect": false
+    },
+    {
+      "id": "str-ends-ci",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "a",
+        "value": ".PDF",
+        "ci": true
+      },
+      "state": {
+        "a": "report.pdf"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-ends-ci-utf8",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "a",
+        "value": "fé",
+        "ci": true
+      },
+      "state": {
+        "a": "CAFÉ"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-ends-emoji",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "a",
+        "value": "✅"
+      },
+      "state": {
+        "a": "done✅"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-ends-cjk",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "a",
+        "value": "テスト"
+      },
+      "state": {
+        "a": "日本語テスト"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-ends-null",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "a",
+        "value": "a"
+      },
+      "state": {
+        "a": null
+      },
+      "expect": false
+    },
+    {
+      "id": "str-ends-empty-needle",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "a",
+        "value": ""
+      },
+      "state": {
+        "a": "abc"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-ends-list-false",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "a",
+        "value": "z"
+      },
+      "state": {
+        "a": [
+          "xyz"
+        ]
+      },
+      "expect": false
+    },
+    {
+      "id": "str-ends-field",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "a",
+        "valueField": "b"
+      },
+      "state": {
+        "a": "ops@example.test",
+        "b": "@example.test"
+      },
+      "expect": true
+    },
+    {
+      "id": "str-ends-longer-needle",
+      "kind": "condition",
+      "ast": {
+        "op": "ends_with",
+        "field": "a",
+        "value": "abcd"
+      },
+      "state": {
+        "a": "bcd"
+      },
+      "expect": false
+    }
+  ]
+}

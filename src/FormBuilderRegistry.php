@@ -6,8 +6,13 @@ namespace Eidos\Forms;
 
 use Closure;
 use DateTimeInterface;
+use Eidos\Forms\Access\InvitationManager;
 use Eidos\Forms\Actions\AbstractAction;
+use Eidos\Forms\Address\AddressProviderManager;
+use Eidos\Forms\Ai\AiAccessGate;
+use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
+use Eidos\Forms\Capacity\CapacityManager;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\ContainerContract;
@@ -16,26 +21,55 @@ use Eidos\Forms\Contracts\DraftDriverContract;
 use Eidos\Forms\Contracts\FormPluginContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
+use Eidos\Forms\Destinations\Connections\ConnectionManager;
+use Eidos\Forms\Destinations\DeliveryResponseClassifier;
+use Eidos\Forms\Destinations\DeliveryService;
+use Eidos\Forms\Destinations\DestinationDispatcher;
+use Eidos\Forms\Destinations\DestinationRegistry;
+use Eidos\Forms\DevTools\Preview\PreviewRegistry;
 use Eidos\Forms\Drivers\Autosave\AutosaveManager;
+use Eidos\Forms\Drivers\BotDetection\BotDetectionManager;
 use Eidos\Forms\Drivers\Destination\DestinationManager;
 use Eidos\Forms\Drivers\Draft\DraftManager;
 use Eidos\Forms\Drivers\Draft\DraftRecord;
+use Eidos\Forms\Drivers\Moderation\ModerationManager;
 use Eidos\Forms\Drivers\Pdf\PdfManager;
 use Eidos\Forms\Drivers\Schema\SchemaManager;
+use Eidos\Forms\Drivers\Sms\SmsManager;
 use Eidos\Forms\Drivers\Spam\SpamManager;
 use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
+use Eidos\Forms\Duplicates\DuplicateDetectionService;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
+use Eidos\Forms\Exceptions\RegistryFrozenException;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Geocode\GeocoderManager;
+use Eidos\Forms\Logic\ContextVariableResolver;
+use Eidos\Forms\Logic\FunctionRegistry;
+use Eidos\Forms\Logic\ServerConditionEvaluator;
+use Eidos\Forms\Media\TranscoderManager;
+use Eidos\Forms\Moderation\ModerationService;
+use Eidos\Forms\Notifications\Models\FormNotificationSuppression;
+use Eidos\Forms\Notifications\NotificationDispatcher;
+use Eidos\Forms\Notifications\SuppressionList;
+use Eidos\Forms\Payments\PaymentManager;
 use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Plugins\PluginRegistry;
+use Eidos\Forms\Privacy\PrivacyManager;
+use Eidos\Forms\Resume\GuestResumeService;
+use Eidos\Forms\Scanning\FileScannerManager;
+use Eidos\Forms\Submissions\SubmissionIndexer;
+use Eidos\Forms\Submissions\SubmissionQuery;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Testing\TestableForm;
+use Eidos\Forms\Uploads\ResumableUploadManager;
+use Eidos\Forms\Verification\VerificationManager;
+use Eidos\Forms\Verification\VerificationService;
 use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
@@ -86,6 +120,42 @@ final class FormBuilderRegistry
     /** @var array<string, Closure> */
     private array $mediaAdapters = [];
 
+    /** @var array<string, Closure> */
+    private array $fileScanners = [];
+
+    /** @var array<string, Closure> */
+    private array $botDetectors = [];
+
+    /** @var array<string, Closure> */
+    private array $smsDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $verificationChannels = [];
+
+    /** @var array<string, Closure> */
+    private array $moderators = [];
+
+    /** @var array<string, Closure> */
+    private array $connectionProviders = [];
+
+    /** @var array<string, Closure> */
+    private array $paymentDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $addressProviders = [];
+
+    /** @var array<string, Closure> */
+    private array $geocoders = [];
+
+    /** @var array<string, Closure> */
+    private array $resumableUploadDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $transcoders = [];
+
+    /** @var array<string, Closure> */
+    private array $capacityDrivers = [];
+
     private ?PluginRegistry $fallbackPluginRegistry = null;
 
     private ?Closure $tenantResolver = null;
@@ -94,10 +164,33 @@ final class FormBuilderRegistry
 
     private ?Closure $presenceChannelAuthorizer = null;
 
+    private ?Closure $notificationRecipientFilter = null;
+
+    private ?Closure $mailerResolver = null;
+
+    private ?Closure $deliveryResponseClassifier = null;
+
+    /** @var (Closure(?string, AbstractForm): bool)|null */
+    private ?Closure $aiEnableCallback = null;
+
+    private bool $frozen = false;
+
     public function __construct(?Container $container = null)
     {
         $this->container = $container ?? IlluminateContainer::getInstance();
         $this->seedConfiguredForms();
+    }
+
+    public function freeze(): self
+    {
+        $this->frozen = true;
+
+        return $this;
+    }
+
+    public function isFrozen(): bool
+    {
+        return $this->frozen;
     }
 
     /**
@@ -105,6 +198,8 @@ final class FormBuilderRegistry
      */
     public function register(string $formClass, ?string $key = null): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if (! class_exists($formClass) || ! is_subclass_of($formClass, AbstractForm::class)) {
             throw new \InvalidArgumentException("Form class [{$formClass}] must extend ".AbstractForm::class.'.');
         }
@@ -160,6 +255,8 @@ final class FormBuilderRegistry
      */
     public function registerField(string $alias, string $class): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($alias === '') {
             throw new \InvalidArgumentException('Field alias cannot be empty.');
         }
@@ -186,6 +283,8 @@ final class FormBuilderRegistry
      */
     public function registerLayout(string $alias, string $class): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($alias === '') {
             throw new \InvalidArgumentException('Layout alias cannot be empty.');
         }
@@ -212,6 +311,8 @@ final class FormBuilderRegistry
      */
     public function registerAction(string $alias, string $class): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($alias === '') {
             throw new \InvalidArgumentException('Action alias cannot be empty.');
         }
@@ -238,6 +339,8 @@ final class FormBuilderRegistry
      */
     public function registerOptionProvider(string $alias, string $class): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($alias === '') {
             throw new \InvalidArgumentException('Option provider alias cannot be empty.');
         }
@@ -261,6 +364,8 @@ final class FormBuilderRegistry
 
     public function registerDraftDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Draft driver name cannot be empty.');
         }
@@ -277,6 +382,8 @@ final class FormBuilderRegistry
 
     public function registerAutosaveDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Autosave driver name cannot be empty.');
         }
@@ -293,6 +400,8 @@ final class FormBuilderRegistry
 
     public function registerDestinationDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Destination driver name cannot be empty.');
         }
@@ -336,13 +445,7 @@ final class FormBuilderRegistry
      */
     public function plugin(FormPluginContract|string $plugin): self
     {
-        $plugins = $this->pluginRegistry();
-        $plugins->register($plugin);
-
-        if ($this->container instanceof Application && $this->container->isBooted()) {
-            $plugins->registerAll($this);
-            $plugins->bootAll($this);
-        }
+        $this->pluginRegistry()->register($plugin);
 
         return $this;
     }
@@ -374,6 +477,8 @@ final class FormBuilderRegistry
 
     public function registerSchemaDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Schema driver name cannot be empty.');
         }
@@ -390,6 +495,8 @@ final class FormBuilderRegistry
 
     public function registerSpamDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Spam driver name cannot be empty.');
         }
@@ -406,6 +513,8 @@ final class FormBuilderRegistry
 
     public function registerPdfDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('PDF driver name cannot be empty.');
         }
@@ -422,6 +531,8 @@ final class FormBuilderRegistry
 
     public function registerTelemetryDriver(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Telemetry driver name cannot be empty.');
         }
@@ -438,6 +549,8 @@ final class FormBuilderRegistry
 
     public function registerMediaAdapter(string $name, Closure $callback): self
     {
+        $this->assertNotFrozen(__METHOD__);
+
         if ($name === '') {
             throw new \InvalidArgumentException('Media adapter name cannot be empty.');
         }
@@ -446,6 +559,96 @@ final class FormBuilderRegistry
 
         if ($this->container->resolved(MediaAdapterManager::class)) {
             $manager = $this->container->make(MediaAdapterManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerFileScanner(string $name, Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        if ($name === '') {
+            throw new \InvalidArgumentException('File scanner name cannot be empty.');
+        }
+
+        $this->fileScanners[$name] = $callback;
+
+        if ($this->container->resolved(FileScannerManager::class)) {
+            $manager = $this->container->make(FileScannerManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerBotDetector(string $name, Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        if ($name === '') {
+            throw new \InvalidArgumentException('Bot detector name cannot be empty.');
+        }
+
+        $this->botDetectors[$name] = $callback;
+
+        if ($this->container->resolved(BotDetectionManager::class)) {
+            $manager = $this->container->make(BotDetectionManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerSmsDriver(string $name, Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        if ($name === '') {
+            throw new \InvalidArgumentException('SMS driver name cannot be empty.');
+        }
+
+        $this->smsDrivers[$name] = $callback;
+
+        if ($this->container->resolved(SmsManager::class)) {
+            $manager = $this->container->make(SmsManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerVerificationChannel(string $name, Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        if ($name === '') {
+            throw new \InvalidArgumentException('Verification channel name cannot be empty.');
+        }
+
+        $this->verificationChannels[$name] = $callback;
+
+        if ($this->container->resolved(VerificationManager::class)) {
+            $manager = $this->container->make(VerificationManager::class);
+            $manager->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    public function registerModerator(string $name, Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        if ($name === '') {
+            throw new \InvalidArgumentException('Moderator name cannot be empty.');
+        }
+
+        $this->moderators[$name] = $callback;
+
+        if ($this->container->resolved(ModerationManager::class)) {
+            $manager = $this->container->make(ModerationManager::class);
             $manager->extend($name, $callback);
         }
 
@@ -492,9 +695,264 @@ final class FormBuilderRegistry
         return $this->mediaAdapters;
     }
 
+    /**
+     * @return array<string, Closure>
+     */
+    public function getFileScanners(): array
+    {
+        return $this->fileScanners;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getBotDetectors(): array
+    {
+        return $this->botDetectors;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getSmsDrivers(): array
+    {
+        return $this->smsDrivers;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getVerificationChannels(): array
+    {
+        return $this->verificationChannels;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getModerators(): array
+    {
+        return $this->moderators;
+    }
+
     public function mediaAdapterManager(): MediaAdapterManager
     {
         return $this->container->make(MediaAdapterManager::class);
+    }
+
+    public function fileScannerManager(): FileScannerManager
+    {
+        return $this->container->make(FileScannerManager::class);
+    }
+
+    public function registerPaymentDriver(string $name, Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        if ($name === '') {
+            throw new \InvalidArgumentException('Payment driver name cannot be empty.');
+        }
+
+        $this->paymentDrivers[$name] = $callback;
+
+        if ($this->container->resolved(PaymentManager::class)) {
+            $this->container->make(PaymentManager::class)->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getPaymentDrivers(): array
+    {
+        return $this->paymentDrivers;
+    }
+
+    public function paymentManager(): PaymentManager
+    {
+        return $this->container->make(PaymentManager::class);
+    }
+
+    public function registerAddressProvider(string $name, Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        if ($name === '') {
+            throw new \InvalidArgumentException('Address provider name cannot be empty.');
+        }
+
+        $this->addressProviders[$name] = $callback;
+
+        if ($this->container->resolved(AddressProviderManager::class)) {
+            $this->container->make(AddressProviderManager::class)->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getAddressProviders(): array
+    {
+        return $this->addressProviders;
+    }
+
+    public function addressProviderManager(): AddressProviderManager
+    {
+        return $this->container->make(AddressProviderManager::class);
+    }
+
+    public function registerGeocoder(string $name, Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        if ($name === '') {
+            throw new \InvalidArgumentException('Geocoder name cannot be empty.');
+        }
+
+        $this->geocoders[$name] = $callback;
+
+        if ($this->container->resolved(GeocoderManager::class)) {
+            $this->container->make(GeocoderManager::class)->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getGeocoders(): array
+    {
+        return $this->geocoders;
+    }
+
+    public function geocoderManager(): GeocoderManager
+    {
+        return $this->container->make(GeocoderManager::class);
+    }
+
+    public function registerResumableUploadDriver(string $name, Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        if ($name === '') {
+            throw new \InvalidArgumentException('Resumable upload driver name cannot be empty.');
+        }
+
+        $this->resumableUploadDrivers[$name] = $callback;
+
+        if ($this->container->resolved(ResumableUploadManager::class)) {
+            $this->container->make(ResumableUploadManager::class)->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getResumableUploadDrivers(): array
+    {
+        return $this->resumableUploadDrivers;
+    }
+
+    public function resumableUploadManager(): ResumableUploadManager
+    {
+        return $this->container->make(ResumableUploadManager::class);
+    }
+
+    public function registerTranscoder(string $name, Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        if ($name === '') {
+            throw new \InvalidArgumentException('Transcoder name cannot be empty.');
+        }
+
+        $this->transcoders[$name] = $callback;
+
+        if ($this->container->resolved(TranscoderManager::class)) {
+            $this->container->make(TranscoderManager::class)->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getTranscoders(): array
+    {
+        return $this->transcoders;
+    }
+
+    public function transcoderManager(): TranscoderManager
+    {
+        return $this->container->make(TranscoderManager::class);
+    }
+
+    public function registerCapacityDriver(string $name, Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        if ($name === '') {
+            throw new \InvalidArgumentException('Capacity driver name cannot be empty.');
+        }
+
+        $this->capacityDrivers[$name] = $callback;
+
+        if ($this->container->resolved(CapacityManager::class)) {
+            $this->container->make(CapacityManager::class)->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getCapacityDrivers(): array
+    {
+        return $this->capacityDrivers;
+    }
+
+    public function capacityManager(): CapacityManager
+    {
+        return $this->container->make(CapacityManager::class);
+    }
+
+    public function submissions(string|AbstractForm $form, int|string|null $tenantId = null): SubmissionQuery
+    {
+        $resolvedForm = null;
+        if ($form instanceof AbstractForm) {
+            $resolvedForm = $form;
+            $formKey = $form->id();
+        } elseif ($this->hasForm($form)) {
+            $resolvedForm = $this->resolve($form);
+            $formKey = $form;
+        } elseif (class_exists($form) && is_subclass_of($form, AbstractForm::class)) {
+            $instance = $this->container->make($form);
+            $resolvedForm = $instance;
+            $formKey = $instance->id();
+        } else {
+            $formKey = $form;
+        }
+
+        $resolvedTenantId = $tenantId ?? $this->resolveTenantId($this->resolveCurrentRequest());
+        $indexer = $this->container->bound(SubmissionIndexer::class)
+            ? $this->container->make(SubmissionIndexer::class)
+            : null;
+
+        return new SubmissionQuery(
+            formKey: $formKey,
+            form: $resolvedForm,
+            tenantId: $resolvedTenantId,
+            indexer: $indexer,
+        );
     }
 
     public function schemaManager(): SchemaManager
@@ -505,6 +963,61 @@ final class FormBuilderRegistry
     public function spamManager(): SpamManager
     {
         return $this->container->make(SpamManager::class);
+    }
+
+    public function botDetectionManager(): BotDetectionManager
+    {
+        return $this->container->make(BotDetectionManager::class);
+    }
+
+    public function botDetectionGuard(): BotDetectionGuard
+    {
+        return $this->container->make(BotDetectionGuard::class);
+    }
+
+    public function invitationManager(): InvitationManager
+    {
+        return $this->container->make(InvitationManager::class);
+    }
+
+    public function smsManager(): SmsManager
+    {
+        return $this->container->make(SmsManager::class);
+    }
+
+    public function verificationManager(): VerificationManager
+    {
+        return $this->container->make(VerificationManager::class);
+    }
+
+    public function verificationService(): VerificationService
+    {
+        return $this->container->make(VerificationService::class);
+    }
+
+    public function fakeVerification(): VerificationService
+    {
+        return $this->verificationService()->fake();
+    }
+
+    public function moderationManager(): ModerationManager
+    {
+        return $this->container->make(ModerationManager::class);
+    }
+
+    public function moderationService(): ModerationService
+    {
+        return $this->container->make(ModerationService::class);
+    }
+
+    public function duplicateDetectionService(): DuplicateDetectionService
+    {
+        return $this->container->make(DuplicateDetectionService::class);
+    }
+
+    public function privacyManager(): PrivacyManager
+    {
+        return $this->container->make(PrivacyManager::class);
     }
 
     public function pdfManager(): PdfManager
@@ -554,6 +1067,174 @@ final class FormBuilderRegistry
         $driver = $this->destinationManager()->driver($name);
 
         return $driver;
+    }
+
+    public function registerConnectionProvider(string $driver, Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        if (trim($driver) === '') {
+            throw new \InvalidArgumentException('Connection provider driver name cannot be empty.');
+        }
+
+        $this->connectionProviders[$driver] = $callback;
+
+        if ($this->container->resolved(ConnectionManager::class)) {
+            $this->container->make(ConnectionManager::class)->extend($driver, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getConnectionProviders(): array
+    {
+        return $this->connectionProviders;
+    }
+
+    public function classifyDeliveryResponseUsing(?Closure $callback): self
+    {
+        $this->deliveryResponseClassifier = $callback;
+
+        if ($this->container->resolved(DeliveryResponseClassifier::class)) {
+            $this->container->forgetInstance(DeliveryResponseClassifier::class);
+        }
+        if ($this->container->resolved(DeliveryService::class)) {
+            $this->container->forgetInstance(DeliveryService::class);
+        }
+        if ($this->container->resolved(DestinationDispatcher::class)) {
+            $this->container->forgetInstance(DestinationDispatcher::class);
+        }
+
+        return $this;
+    }
+
+    public function getDeliveryResponseClassifier(): ?Closure
+    {
+        return $this->deliveryResponseClassifier;
+    }
+
+    public function notificationRecipientsUsing(?Closure $callback): self
+    {
+        $this->notificationRecipientFilter = $callback;
+
+        if ($this->container->resolved(NotificationDispatcher::class)) {
+            $this->container->make(NotificationDispatcher::class)->setRecipientFilter($callback);
+        }
+
+        return $this;
+    }
+
+    public function getNotificationRecipientFilter(): ?Closure
+    {
+        return $this->notificationRecipientFilter;
+    }
+
+    public function mailerUsing(?Closure $callback): self
+    {
+        $this->mailerResolver = $callback;
+
+        if ($this->container->resolved(NotificationDispatcher::class)) {
+            $this->container->make(NotificationDispatcher::class)->setMailerResolver($callback);
+        }
+
+        return $this;
+    }
+
+    public function getMailerResolver(): ?Closure
+    {
+        return $this->mailerResolver;
+    }
+
+    public function suppress(
+        string $email,
+        string $reason,
+        string $scope = FormNotificationSuppression::SCOPE_ALL,
+        int|string|null $tenantId = null,
+    ): FormNotificationSuppression {
+        $resolvedTenant = $tenantId !== null
+            ? TenantContext::normalize($tenantId)
+            : $this->resolveTenantContext()->resolveNormalized($this->resolveCurrentRequest(), enforceStrict: false);
+
+        return $this->suppressionList()->suppress(
+            email: $email,
+            reason: $reason,
+            scope: $scope,
+            tenantId: $resolvedTenant,
+        );
+    }
+
+    /**
+     * Execute a callback under a temporary tenant identifier override, always restoring the prior resolver.
+     *
+     * @template TReturn
+     *
+     * @param  Closure(): TReturn  $callback
+     * @return TReturn
+     */
+    public function withinTenant(int|string|null $tenantId, Closure $callback): mixed
+    {
+        $normalized = TenantContext::normalize($tenantId);
+        $previous = $this->tenantResolver;
+        $this->tenantResolver = static fn (?Request $request = null): ?string => $normalized;
+
+        try {
+            return $callback();
+        } finally {
+            $this->tenantResolver = $previous;
+        }
+    }
+
+    public function destinationRegistry(): DestinationRegistry
+    {
+        return $this->container->make(DestinationRegistry::class);
+    }
+
+    public function destinationDispatcher(): DestinationDispatcher
+    {
+        return $this->container->make(DestinationDispatcher::class);
+    }
+
+    public function connectionManager(): ConnectionManager
+    {
+        return $this->container->make(ConnectionManager::class);
+    }
+
+    public function deliveryService(): DeliveryService
+    {
+        return $this->container->make(DeliveryService::class);
+    }
+
+    public function guestResumeService(): GuestResumeService
+    {
+        return $this->container->make(GuestResumeService::class);
+    }
+
+    public function notificationDispatcher(): NotificationDispatcher
+    {
+        return $this->container->make(NotificationDispatcher::class);
+    }
+
+    public function suppressionList(): SuppressionList
+    {
+        return $this->container->make(SuppressionList::class);
+    }
+
+    public function contextVariableResolver(): ContextVariableResolver
+    {
+        return $this->container->make(ContextVariableResolver::class);
+    }
+
+    public function serverConditionEvaluator(): ServerConditionEvaluator
+    {
+        return $this->container->make(ServerConditionEvaluator::class);
+    }
+
+    public function functionRegistry(): FunctionRegistry
+    {
+        return $this->container->make(FunctionRegistry::class);
     }
 
     public function resolveTenantUsing(?Closure $callback): self
@@ -807,6 +1488,73 @@ final class FormBuilderRegistry
         }
 
         return new TestableForm($formClass);
+    }
+
+    /**
+     * @param  array<string, Closure|Authenticatable|null>  $personas
+     */
+    public function previewPersonas(array $personas): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        $this->container->make(PreviewRegistry::class)->registerPersonas($personas);
+
+        return $this;
+    }
+
+    /**
+     * @param  Closure(string): ?Authenticatable  $resolver
+     */
+    public function resolvePreviewSubjectUsing(Closure $resolver): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        $this->container->make(PreviewRegistry::class)->resolveSubjectUsing($resolver);
+
+        return $this;
+    }
+
+    /**
+     * @param  Closure(string, int): array{data: list<array{id: string, label: string, description?: string}>, has_more: bool}  $searcher
+     */
+    public function searchPreviewSubjectsUsing(Closure $searcher): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        $this->container->make(PreviewRegistry::class)->searchSubjectsUsing($searcher);
+
+        return $this;
+    }
+
+    /**
+     * @param  Closure(?string, AbstractForm): bool  $callback
+     */
+    public function enableAiUsing(Closure $callback): self
+    {
+        $this->assertNotFrozen(__METHOD__);
+
+        $this->aiEnableCallback = $callback;
+
+        if ($this->container->resolved(AiAccessGate::class)) {
+            $this->container->make(AiAccessGate::class)->enableAiUsing($callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return (Closure(?string, AbstractForm): bool)|null
+     */
+    public function getAiEnableCallback(): ?Closure
+    {
+        return $this->aiEnableCallback;
+    }
+
+    private function assertNotFrozen(string $operation): void
+    {
+        if ($this->frozen) {
+            throw RegistryFrozenException::forMutation($operation);
+        }
     }
 
     private function seedConfiguredForms(): void

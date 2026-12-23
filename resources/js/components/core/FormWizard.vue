@@ -287,6 +287,7 @@ function handleNextClick(): void {
                     <button
                         type="button"
                         :data-form-step="step.name"
+                        :data-form-step-state="idx === currentIndex ? 'current' : step.status"
                         :data-state="step.status"
                         :aria-current="idx === currentIndex ? 'step' : undefined"
                         :disabled="isStepButtonDisabled(idx)"

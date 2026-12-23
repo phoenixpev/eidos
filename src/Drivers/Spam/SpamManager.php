@@ -5,8 +5,13 @@ declare(strict_types=1);
 namespace Eidos\Forms\Drivers\Spam;
 
 use Eidos\Forms\Contracts\SpamDriverContract;
+use Eidos\Forms\Drivers\BotDetection\BotDetectionManager;
 use Illuminate\Support\Manager;
 
+/**
+ * @deprecated Use {@see BotDetectionManager} (E04) instead.
+ *             Retained for full backwards compatibility with `config('form-builder.spam.*')`.
+ */
 final class SpamManager extends Manager
 {
     public function getDefaultDriver(): string

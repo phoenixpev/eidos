@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { FormRenderer, type FormSchema } from '@eidos/laravel-forms';
+import { FormBlankPrintButton, FormRenderer, type FormSchema } from '@eidos/laravel-forms';
 import { Head, Link } from '@inertiajs/vue3';
 import { computed, shallowRef, watch } from 'vue';
 import DemoLayout from '../Layouts/DemoLayout.vue';
@@ -71,6 +71,11 @@ function handleStepChange(payload: { from: string | null; to: string; index: num
                         {{ mode.label }}
                     </Link>
                 </div>
+
+                <FormBlankPrintButton
+                    :url="props.form.print?.blankUrl"
+                    :label="props.form.print?.label"
+                />
 
                 <p
                     v-if="currentStepLabel"

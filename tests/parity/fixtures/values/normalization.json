@@ -1,0 +1,394 @@
+{
+  "format": "fb-parity/1",
+  "suite": "values/normalization",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "norm-t-tab",
+      "kind": "normalize",
+      "input": "\tabc\t",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-lf",
+      "kind": "normalize",
+      "input": "\nabc\n",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-vt",
+      "kind": "normalize",
+      "input": "\u000babc\u000b",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-ff",
+      "kind": "normalize",
+      "input": "\fabc\f",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-cr",
+      "kind": "normalize",
+      "input": "\rabc\r",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-space",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-nel",
+      "kind": "normalize",
+      "input": "abc",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-nbsp",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-ogham",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-en_quad",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-em_quad",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-en_space",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-em_space",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-three_per_em",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-four_per_em",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-six_per_em",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-figure_space",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-punct_space",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-thin_space",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-hair_space",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-zwsp",
+      "kind": "normalize",
+      "input": "​abc​",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-lrm",
+      "kind": "normalize",
+      "input": "‎abc‎",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-ls",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-ps",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-nnbsp",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-mmsp",
+      "kind": "normalize",
+      "input": " abc ",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-ideographic",
+      "kind": "normalize",
+      "input": "　abc　",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-bom",
+      "kind": "normalize",
+      "input": "﻿abc﻿",
+      "state": {},
+      "expect": "abc"
+    },
+    {
+      "id": "norm-t-all-only-null",
+      "kind": "normalize",
+      "input": "\t\n\u000b\f\r              ​‎    　﻿",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "norm-empty-str",
+      "kind": "normalize",
+      "input": "",
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "norm-interior-ws-preserved",
+      "kind": "normalize",
+      "input": "  hello world  ",
+      "state": {},
+      "expect": "hello world"
+    },
+    {
+      "id": "norm-non-t-zwj-preserved",
+      "kind": "normalize",
+      "input": "‍a‍",
+      "state": {},
+      "expect": "‍a‍"
+    },
+    {
+      "id": "norm-non-t-rlm-preserved",
+      "kind": "normalize",
+      "input": "‏a‏",
+      "state": {},
+      "expect": "‏a‏"
+    },
+    {
+      "id": "norm-non-t-nul-preserved",
+      "kind": "normalize",
+      "input": "\u0000a\u0000",
+      "state": {},
+      "expect": "\u0000a\u0000"
+    },
+    {
+      "id": "norm-non-t-bel-preserved",
+      "kind": "normalize",
+      "input": "\u0007a",
+      "state": {},
+      "expect": "\u0007a"
+    },
+    {
+      "id": "norm-non-t-mongolian-preserved",
+      "kind": "normalize",
+      "input": "᠎a᠎",
+      "state": {},
+      "expect": "᠎a᠎"
+    },
+    {
+      "id": "norm-null",
+      "kind": "normalize",
+      "input": null,
+      "state": {},
+      "expect": null
+    },
+    {
+      "id": "norm-bool-true",
+      "kind": "normalize",
+      "input": true,
+      "state": {},
+      "expect": true
+    },
+    {
+      "id": "norm-bool-false",
+      "kind": "normalize",
+      "input": false,
+      "state": {},
+      "expect": false
+    },
+    {
+      "id": "norm-zero",
+      "kind": "normalize",
+      "input": 0,
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "norm-neg-zero",
+      "kind": "normalize",
+      "input": 0,
+      "state": {},
+      "expect": 0
+    },
+    {
+      "id": "norm-int",
+      "kind": "normalize",
+      "input": 42,
+      "state": {},
+      "expect": 42
+    },
+    {
+      "id": "norm-float",
+      "kind": "normalize",
+      "input": 3.14159,
+      "state": {},
+      "expect": 3.14159
+    },
+    {
+      "id": "norm-empty-array",
+      "kind": "normalize",
+      "input": [],
+      "state": {},
+      "expect": []
+    },
+    {
+      "id": "norm-empty-object-to-array",
+      "kind": "normalize",
+      "input": {},
+      "state": {},
+      "expect": []
+    },
+    {
+      "id": "norm-nested-array",
+      "kind": "normalize",
+      "input": [
+        "  x  ",
+        "   ",
+        "​",
+        0,
+        0,
+        false,
+        {}
+      ],
+      "state": {},
+      "expect": [
+        "x",
+        null,
+        null,
+        0,
+        0,
+        false,
+        []
+      ]
+    },
+    {
+      "id": "norm-nested-map",
+      "kind": "normalize",
+      "input": {
+        "a": " hi ",
+        "b": "﻿",
+        "c": {
+          "d": " ok\t",
+          "e": {}
+        }
+      },
+      "state": {},
+      "expect": {
+        "a": "hi",
+        "b": null,
+        "c": {
+          "d": "ok",
+          "e": []
+        }
+      }
+    },
+    {
+      "id": "norm-emoji-untrimmed",
+      "kind": "normalize",
+      "input": "  😀👨‍👩‍👧‍👦  ",
+      "state": {},
+      "expect": "😀👨‍👩‍👧‍👦"
+    },
+    {
+      "id": "norm-zero-str",
+      "kind": "normalize",
+      "input": " 0 ",
+      "state": {},
+      "expect": "0"
+    },
+    {
+      "id": "norm-numeric-str-stays-str",
+      "kind": "normalize",
+      "input": " 123 ",
+      "state": {},
+      "expect": "123"
+    },
+    {
+      "id": "norm-bool-str-stays-str",
+      "kind": "normalize",
+      "input": " true ",
+      "state": {},
+      "expect": "true"
+    }
+  ]
+}

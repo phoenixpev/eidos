@@ -1,17 +1,36 @@
 <script setup lang="ts">
-import { computed, provide } from 'vue';
+import { computed, provide, type InjectionKey } from 'vue';
 import { useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
 import { collectFieldNodes } from '../../engine/path';
 import { resolveGapClass, resolveGridColsClass } from '../../engine/theme';
-import type { FormAvailabilityState, FormSchema } from '../../types';
+import type {
+    FieldRemaskedEventPayload,
+    FieldRevealedEventPayload,
+    FormAvailabilityState,
+    FormSchema,
+} from '../../types';
 import FormComparisonView from '../modes/FormComparisonView.vue';
 import FormClosedView from './FormClosedView.vue';
 import FormNode from './FormNode.vue';
 import FormProvider, { FORM_VIEW_MODE_KEY } from './FormProvider.vue';
 
+interface ViewMaskedEventBridge {
+    onRevealed: (payload: FieldRevealedEventPayload) => void;
+    onRemasked: (payload: FieldRemaskedEventPayload) => void;
+}
+
+const VIEW_MASKED_EVENTS_KEY: InjectionKey<ViewMaskedEventBridge> = Symbol.for(
+    'eidos:form-builder:view-masked-events',
+);
+
 const props = defineProps<{
     schema?: FormSchema;
+}>();
+
+const emit = defineEmits<{
+    'field-revealed': [payload: FieldRevealedEventPayload];
+    'field-remasked': [payload: FieldRemaskedEventPayload];
 }>();
 
 const existingRuntime = useOptionalFormRuntime();
@@ -20,6 +39,15 @@ provide(
     FORM_VIEW_MODE_KEY,
     computed(() => true),
 );
+
+provide(VIEW_MASKED_EVENTS_KEY, {
+    onRevealed: (payload) => {
+        emit('field-revealed', payload);
+    },
+    onRemasked: (payload) => {
+        emit('field-remasked', payload);
+    },
+});
 
 const activeSchema = computed<FormSchema | null>(
     () => props.schema ?? existingRuntime?.schema.value ?? null,

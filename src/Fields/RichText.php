@@ -9,12 +9,15 @@ use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\ProvidesFakeData;
 use Eidos\Forms\Contracts\ProvidesJsonSchema;
 use Eidos\Forms\Contracts\ProvidesLintChecks;
+use Eidos\Forms\Fields\Traits\HasModeration;
 use Eidos\Forms\Support\HtmlSanitizer;
 use InvalidArgumentException;
 use stdClass;
 
 class RichText extends AbstractField implements ProvidesFakeData, ProvidesJsonSchema, ProvidesLintChecks
 {
+    use HasModeration;
+
     /** @var list<string> */
     protected array $toolbar = [
         'bold',
