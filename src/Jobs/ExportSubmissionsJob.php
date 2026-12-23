@@ -188,7 +188,7 @@ final class ExportSubmissionsJob implements ShouldQueue
                 $container->make(Dispatcher::class)->dispatch(new SubmissionExportCompleted($export));
             }
 
-            if ($requester !== null && method_exists($requester, 'notify')) {
+            if (method_exists($requester, 'notify')) {
                 $downloadUrl = $this->buildDownloadUrl($export, $expiresAt, $container);
                 $requester->notify(new SubmissionExportReady(
                     exportId: $export->id,

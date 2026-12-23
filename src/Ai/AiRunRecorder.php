@@ -183,6 +183,6 @@ final class AiRunRecorder
     private function isLoggingEnabled(): bool
     {
         return $this->config?->get('form-builder.ai.enabled', false) === true
-            && $this->config?->get('form-builder.ai.log.enabled', true) === true;
+            && $this->config->get('form-builder.ai.log.enabled', true) === true;
     }
 }
