@@ -238,11 +238,24 @@ describe('analytics collector privacy & dashboard suppression', () => {
         // Unsafe export URL suppressed
         expect(wrapper.find('a[href^="javascript:"]').exists()).toBe(false);
 
-        const suppressedMarkers = wrapper.findAll('[title="Not enough data"]');
-        expect(suppressedMarkers.length).toBeGreaterThanOrEqual(11);
-        for (const marker of suppressedMarkers) {
-            expect(marker.text()).toContain('—');
-            expect(marker.text()).toContain('Not enough data');
+        // Suppressed cells render an aria-hidden dash + .sr-only label with legend (no title/aria-label/tabindex="0")
+        expect(wrapper.find('[title="Not enough data"]').exists()).toBe(false);
+        expect(wrapper.find('[aria-label="Not enough data"]').exists()).toBe(false);
+        expect(wrapper.find('span[tabindex="0"]').exists()).toBe(false);
+        expect(wrapper.text()).toContain('indicates suppressed data');
+
+        const suppressedSrLabels = wrapper
+            .findAll('span.sr-only')
+            .filter((el) => el.text() === 'Not enough data');
+        expect(suppressedSrLabels).toHaveLength(12);
+        for (const srLabel of suppressedSrLabels) {
+            const cellSpan = srLabel.element.parentElement;
+            expect(cellSpan).not.toBeNull();
+            expect(cellSpan?.hasAttribute('title')).toBe(false);
+            expect(cellSpan?.hasAttribute('aria-label')).toBe(false);
+            expect(cellSpan?.hasAttribute('tabindex')).toBe(false);
+            expect(cellSpan?.textContent).toContain('—');
+            expect(cellSpan?.querySelector('span[aria-hidden="true"]')?.textContent).toBe('—');
         }
 
         // Unsuppressed row renders real metrics
