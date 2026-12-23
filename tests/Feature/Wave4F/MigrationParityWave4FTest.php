@@ -77,27 +77,52 @@ function w4fNewWave4FMigrations(): array
     ];
 }
 
-it('preserves all 41 pre-existing stubs and keeps total stub count at 55', function (): void {
+/**
+ * @return list<array{demo: string, stub: string, indexes: list<array{table: string, name: string}>}>
+ */
+function w4fAdditiveIndexMigrations(): array
+{
+    return [
+        [
+            'demo' => '2026_12_23_000051_add_wave4f_performance_indexes.php',
+            'stub' => 'add_wave4f_performance_indexes.php.stub',
+            'indexes' => [
+                ['table' => 'form_signing_signers', 'name' => 'fb_ss_status_notified_idx'],
+                ['table' => 'form_ai_runs', 'name' => 'fb_ai_runs_created_at_idx'],
+                ['table' => 'form_idempotency_records', 'name' => 'fb_idem_token_tenant_form_idx'],
+            ],
+        ],
+    ];
+}
+
+it('preserves all 41 pre-existing stubs and keeps total stub count at 56', function (): void {
     $stubsDir = __DIR__.'/../../../database/migrations';
     $preExisting = w4fPreExistingStubs();
     $newMigrations = w4fNewWave4FMigrations();
+    $indexMigrations = w4fAdditiveIndexMigrations();
 
     expect($preExisting)->toHaveCount(41)
-        ->and($newMigrations)->toHaveCount(14);
+        ->and($newMigrations)->toHaveCount(14)
+        ->and($indexMigrations)->toHaveCount(1);
 
     foreach ($preExisting as $stub) {
         expect(is_file($stubsDir.'/'.$stub))->toBeTrue("Missing pre-existing stub [{$stub}].");
     }
 
     $allFiles = glob($stubsDir.'/*.stub');
-    expect($allFiles)->toBeArray()->toHaveCount(55);
+    expect($allFiles)->toBeArray()->toHaveCount(56);
 });
 
-it('matches all 14 Wave 4F stubs byte-for-byte with demo/database/migrations and forbids tenant_scope', function (): void {
+it('matches all 14 Wave 4F stubs and the additive 000051 index stub byte-for-byte with demo/database/migrations and forbids tenant_scope', function (): void {
     $stubsDir = __DIR__.'/../../../database/migrations';
     $demoDir = __DIR__.'/../../../demo/database/migrations';
 
-    foreach (w4fNewWave4FMigrations() as $entry) {
+    $entries = [
+        ...w4fNewWave4FMigrations(),
+        ...w4fAdditiveIndexMigrations(),
+    ];
+
+    foreach ($entries as $entry) {
         $stubPath = $stubsDir.'/'.$entry['stub'];
         $demoPath = $demoDir.'/'.$entry['demo'];
 
@@ -149,5 +174,68 @@ it('supports SQLite up(), down(), and re-up() reversibility across all 14 Wave 4
 
         expect(Schema::hasTable($entry['table']))->toBeTrue("Table [{$entry['table']}] missing after re-up().");
         expect(Schema::hasColumn($entry['table'], 'tenant_scope'))->toBeFalse();
+    }
+});
+
+it('supports SQLite up(), down(), and re-up() reversibility for the additive 000051 Wave 4F performance indexes migration', function (): void {
+    $stubsDir = __DIR__.'/../../../database/migrations';
+
+    $prerequisites = [
+        ['table' => 'form_signing_envelopes', 'stub' => 'create_form_signing_envelopes_table.php.stub'],
+        ['table' => 'form_signing_signers', 'stub' => 'create_form_signing_signers_table.php.stub'],
+        ['table' => 'form_ai_runs', 'stub' => 'create_form_ai_runs_table.php.stub'],
+        ['table' => 'form_idempotency_records', 'stub' => 'create_form_idempotency_records_table.php.stub'],
+    ];
+
+    foreach ($prerequisites as $prereq) {
+        if (! Schema::hasTable($prereq['table'])) {
+            $migration = require $stubsDir.'/'.$prereq['stub'];
+            $migration->up();
+        }
+    }
+
+    foreach (w4fAdditiveIndexMigrations() as $entry) {
+        $stubPath = $stubsDir.'/'.$entry['stub'];
+        $expectedIndexes = $entry['indexes'];
+
+        // Ensure clean slate if a prior test left any additive index in place.
+        $hasAnyIndex = false;
+        foreach ($expectedIndexes as $index) {
+            if (Schema::hasIndex($index['table'], $index['name'])) {
+                $hasAnyIndex = true;
+                break;
+            }
+        }
+        if ($hasAnyIndex) {
+            $cleanup = require $stubPath;
+            $cleanup->down();
+        }
+
+        // 1. up() creates all 3 additive indexes.
+        $instance = require $stubPath;
+        $instance->up();
+
+        foreach ($expectedIndexes as $index) {
+            expect(Schema::hasIndex($index['table'], $index['name']))
+                ->toBeTrue("Index [{$index['name']}] on [{$index['table']}] missing after up().");
+        }
+
+        // 2. down() drops all 3 additive indexes.
+        $instance = require $stubPath;
+        $instance->down();
+
+        foreach ($expectedIndexes as $index) {
+            expect(Schema::hasIndex($index['table'], $index['name']))
+                ->toBeFalse("Index [{$index['name']}] on [{$index['table']}] still exists after down().");
+        }
+
+        // 3. re-up() recreates all 3 additive indexes.
+        $instance = require $stubPath;
+        $instance->up();
+
+        foreach ($expectedIndexes as $index) {
+            expect(Schema::hasIndex($index['table'], $index['name']))
+                ->toBeTrue("Index [{$index['name']}] on [{$index['table']}] missing after re-up().");
+        }
     }
 });
