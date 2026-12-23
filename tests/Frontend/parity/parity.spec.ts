@@ -14,8 +14,10 @@ import {
     parseFormula,
 } from '@/engine/formula';
 import { canonicalNumberToString } from '@/engine/numbers';
+import { convertUnitByKey, getUnitDefinition } from '@/engine/units';
 import { normalizeValue } from '@/engine/values';
 import { ENGINE_VERSION } from '@/engine/version';
+import { summarizeRecurrence } from '@/plugins/recurrence';
 import type {
     ContextScalar,
     ContextValue,
@@ -299,6 +301,42 @@ function runSingleCase(entry: LoadedParityEntry): string | null {
 
     if (caseData.kind === 'canonical_number') {
         const actual = canonicalNumberToString(caseData.input);
+        if (actual !== caseData.expect) {
+            return `${label} expected ${JSON.stringify(caseData.expect)}, got ${JSON.stringify(actual)}${tzSuffix}`;
+        }
+        return null;
+    }
+
+    if (caseData.kind === 'unit_convert') {
+        if (caseData.dimension !== undefined) {
+            const fromDef = getUnitDefinition(caseData.from);
+            const toDef = getUnitDefinition(caseData.to);
+            if (fromDef === null || fromDef.dimension !== caseData.dimension) {
+                return `${label} unit [${caseData.from}] does not belong to dimension [${caseData.dimension}]${tzSuffix}`;
+            }
+            if (toDef === null || toDef.dimension !== caseData.dimension) {
+                return `${label} unit [${caseData.to}] does not belong to dimension [${caseData.dimension}]${tzSuffix}`;
+            }
+        }
+        const outcome = convertUnitByKey(caseData.value, caseData.from, caseData.to, {
+            precision: caseData.precision,
+        });
+        if (!outcome.ok) {
+            return `${label} unexpected error [${outcome.reason}]${tzSuffix}`;
+        }
+        const tolerance = caseData.tolerance ?? 1e-9;
+        if (Math.abs(outcome.value - caseData.expect) > tolerance) {
+            return `${label} expected ${JSON.stringify(caseData.expect)}, got ${JSON.stringify(outcome.value)}${tzSuffix}`;
+        }
+        return null;
+    }
+
+    if (caseData.kind === 'recurrence_summary') {
+        const actual = summarizeRecurrence(caseData.rrule, {
+            allDay: caseData.allDay ?? false,
+            tzid: caseData.tzid ?? null,
+            exdatesCount: caseData.exdatesCount ?? 0,
+        });
         if (actual !== caseData.expect) {
             return `${label} expected ${JSON.stringify(caseData.expect)}, got ${JSON.stringify(actual)}${tzSuffix}`;
         }

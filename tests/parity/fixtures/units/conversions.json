@@ -1,0 +1,726 @@
+{
+  "format": "fb-parity/1",
+  "suite": "units/conversions",
+  "engineVersion": 2,
+  "cases": [
+    {
+      "id": "unit-len-km-to-m",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 1,
+      "from": "km",
+      "to": "m",
+      "expect": 1000
+    },
+    {
+      "id": "unit-len-cm-to-m",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 250,
+      "from": "cm",
+      "to": "m",
+      "expect": 2.5
+    },
+    {
+      "id": "unit-len-mm-to-cm",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 1500,
+      "from": "mm",
+      "to": "cm",
+      "expect": 150
+    },
+    {
+      "id": "unit-len-in-to-cm",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 1,
+      "from": "in",
+      "to": "cm",
+      "expect": 2.54
+    },
+    {
+      "id": "unit-len-ft-to-cm",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 1,
+      "from": "ft",
+      "to": "cm",
+      "expect": 30.48
+    },
+    {
+      "id": "unit-len-yd-to-m",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 1,
+      "from": "yd",
+      "to": "m",
+      "expect": 0.9144
+    },
+    {
+      "id": "unit-len-mi-to-km",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 1,
+      "from": "mi",
+      "to": "km",
+      "expect": 1.609344
+    },
+    {
+      "id": "unit-len-zero-m-to-ft",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 0,
+      "from": "m",
+      "to": "ft",
+      "expect": 0
+    },
+    {
+      "id": "unit-len-identity-m",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 10,
+      "from": "m",
+      "to": "m",
+      "expect": 10
+    },
+    {
+      "id": "unit-len-km-to-mi-p4",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 5,
+      "from": "km",
+      "to": "mi",
+      "precision": 4,
+      "expect": 3.1069
+    },
+    {
+      "id": "unit-mass-kg-to-g",
+      "kind": "unit_convert",
+      "dimension": "mass",
+      "value": 1,
+      "from": "kg",
+      "to": "g",
+      "expect": 1000
+    },
+    {
+      "id": "unit-mass-mg-to-g",
+      "kind": "unit_convert",
+      "dimension": "mass",
+      "value": 500,
+      "from": "mg",
+      "to": "g",
+      "expect": 0.5
+    },
+    {
+      "id": "unit-mass-t-to-kg",
+      "kind": "unit_convert",
+      "dimension": "mass",
+      "value": 2.5,
+      "from": "t",
+      "to": "kg",
+      "expect": 2500
+    },
+    {
+      "id": "unit-mass-lb-to-g",
+      "kind": "unit_convert",
+      "dimension": "mass",
+      "value": 1,
+      "from": "lb",
+      "to": "g",
+      "expect": 453.59237
+    },
+    {
+      "id": "unit-mass-oz-to-lb",
+      "kind": "unit_convert",
+      "dimension": "mass",
+      "value": 16,
+      "from": "oz",
+      "to": "lb",
+      "expect": 1
+    },
+    {
+      "id": "unit-mass-st-to-lb",
+      "kind": "unit_convert",
+      "dimension": "mass",
+      "value": 1,
+      "from": "st",
+      "to": "lb",
+      "expect": 14
+    },
+    {
+      "id": "unit-mass-kg-to-lb-p2",
+      "kind": "unit_convert",
+      "dimension": "mass",
+      "value": 100,
+      "from": "kg",
+      "to": "lb",
+      "precision": 2,
+      "expect": 220.46
+    },
+    {
+      "id": "unit-vol-l-to-ml",
+      "kind": "unit_convert",
+      "dimension": "volume",
+      "value": 1,
+      "from": "l",
+      "to": "ml",
+      "expect": 1000
+    },
+    {
+      "id": "unit-vol-cl-to-l",
+      "kind": "unit_convert",
+      "dimension": "volume",
+      "value": 25,
+      "from": "cl",
+      "to": "l",
+      "expect": 0.25
+    },
+    {
+      "id": "unit-vol-m3-to-l",
+      "kind": "unit_convert",
+      "dimension": "volume",
+      "value": 1,
+      "from": "m3",
+      "to": "l",
+      "expect": 1000
+    },
+    {
+      "id": "unit-vol-gal-to-l",
+      "kind": "unit_convert",
+      "dimension": "volume",
+      "value": 1,
+      "from": "gal",
+      "to": "l",
+      "expect": 3.785411784
+    },
+    {
+      "id": "unit-vol-imp-gal-to-l",
+      "kind": "unit_convert",
+      "dimension": "volume",
+      "value": 1,
+      "from": "imp_gal",
+      "to": "l",
+      "expect": 4.54609
+    },
+    {
+      "id": "unit-vol-imp-gal-to-imp-pt",
+      "kind": "unit_convert",
+      "dimension": "volume",
+      "value": 1,
+      "from": "imp_gal",
+      "to": "imp_pt",
+      "expect": 8
+    },
+    {
+      "id": "unit-vol-tsp-to-tbsp",
+      "kind": "unit_convert",
+      "dimension": "volume",
+      "value": 3,
+      "from": "tsp",
+      "to": "tbsp",
+      "expect": 1
+    },
+    {
+      "id": "unit-vol-tbsp-to-fl-oz",
+      "kind": "unit_convert",
+      "dimension": "volume",
+      "value": 2,
+      "from": "tbsp",
+      "to": "fl_oz",
+      "expect": 1
+    },
+    {
+      "id": "unit-vol-qt-to-gal",
+      "kind": "unit_convert",
+      "dimension": "volume",
+      "value": 2,
+      "from": "qt",
+      "to": "gal",
+      "precision": 1,
+      "expect": 0.5
+    },
+    {
+      "id": "unit-vol-pt-to-qt",
+      "kind": "unit_convert",
+      "dimension": "volume",
+      "value": 2,
+      "from": "pt",
+      "to": "qt",
+      "precision": 1,
+      "expect": 1
+    },
+    {
+      "id": "unit-vol-cup-to-ml-p2",
+      "kind": "unit_convert",
+      "dimension": "volume",
+      "value": 1,
+      "from": "cup",
+      "to": "ml",
+      "precision": 2,
+      "expect": 236.59
+    },
+    {
+      "id": "unit-temp-0c-to-k",
+      "kind": "unit_convert",
+      "dimension": "temperature",
+      "value": 0,
+      "from": "C",
+      "to": "K",
+      "expect": 273.15
+    },
+    {
+      "id": "unit-temp-100c-to-k",
+      "kind": "unit_convert",
+      "dimension": "temperature",
+      "value": 100,
+      "from": "C",
+      "to": "K",
+      "expect": 373.15
+    },
+    {
+      "id": "unit-temp-212f-to-c",
+      "kind": "unit_convert",
+      "dimension": "temperature",
+      "value": 212,
+      "from": "F",
+      "to": "C",
+      "expect": 100
+    },
+    {
+      "id": "unit-temp-32f-to-c",
+      "kind": "unit_convert",
+      "dimension": "temperature",
+      "value": 32,
+      "from": "F",
+      "to": "C",
+      "expect": 0
+    },
+    {
+      "id": "unit-temp-neg40c-to-f",
+      "kind": "unit_convert",
+      "dimension": "temperature",
+      "value": -40,
+      "from": "C",
+      "to": "F",
+      "expect": -40
+    },
+    {
+      "id": "unit-temp-abszero-f-to-k",
+      "kind": "unit_convert",
+      "dimension": "temperature",
+      "value": -459.67,
+      "from": "F",
+      "to": "K",
+      "expect": 0
+    },
+    {
+      "id": "unit-temp-abszero-f-to-k-p2",
+      "kind": "unit_convert",
+      "dimension": "temperature",
+      "value": -459.67,
+      "from": "F",
+      "to": "K",
+      "precision": 2,
+      "expect": 0
+    },
+    {
+      "id": "unit-temp-37c-to-f-p1",
+      "kind": "unit_convert",
+      "dimension": "temperature",
+      "value": 37,
+      "from": "C",
+      "to": "F",
+      "precision": 1,
+      "expect": 98.6
+    },
+    {
+      "id": "unit-temp-300k-to-c-p2",
+      "kind": "unit_convert",
+      "dimension": "temperature",
+      "value": 300,
+      "from": "K",
+      "to": "C",
+      "precision": 2,
+      "expect": 26.85
+    },
+    {
+      "id": "unit-area-m2-to-cm2",
+      "kind": "unit_convert",
+      "dimension": "area",
+      "value": 1,
+      "from": "m2",
+      "to": "cm2",
+      "expect": 10000
+    },
+    {
+      "id": "unit-area-cm2-to-mm2",
+      "kind": "unit_convert",
+      "dimension": "area",
+      "value": 1,
+      "from": "cm2",
+      "to": "mm2",
+      "expect": 100
+    },
+    {
+      "id": "unit-area-ha-to-m2",
+      "kind": "unit_convert",
+      "dimension": "area",
+      "value": 1,
+      "from": "ha",
+      "to": "m2",
+      "expect": 10000
+    },
+    {
+      "id": "unit-area-km2-to-ha",
+      "kind": "unit_convert",
+      "dimension": "area",
+      "value": 1,
+      "from": "km2",
+      "to": "ha",
+      "expect": 100
+    },
+    {
+      "id": "unit-area-ac-to-m2",
+      "kind": "unit_convert",
+      "dimension": "area",
+      "value": 1,
+      "from": "ac",
+      "to": "m2",
+      "expect": 4046.8564224
+    },
+    {
+      "id": "unit-area-mi2-to-ac",
+      "kind": "unit_convert",
+      "dimension": "area",
+      "value": 1,
+      "from": "mi2",
+      "to": "ac",
+      "expect": 640
+    },
+    {
+      "id": "unit-area-yd2-to-ft2",
+      "kind": "unit_convert",
+      "dimension": "area",
+      "value": 1,
+      "from": "yd2",
+      "to": "ft2",
+      "expect": 9
+    },
+    {
+      "id": "unit-area-ft2-to-in2",
+      "kind": "unit_convert",
+      "dimension": "area",
+      "value": 1,
+      "from": "ft2",
+      "to": "in2",
+      "expect": 144
+    },
+    {
+      "id": "unit-area-ac-to-ha-p4",
+      "kind": "unit_convert",
+      "dimension": "area",
+      "value": 2.5,
+      "from": "ac",
+      "to": "ha",
+      "precision": 4,
+      "expect": 1.0117
+    },
+    {
+      "id": "unit-speed-ms-to-kmh",
+      "kind": "unit_convert",
+      "dimension": "speed",
+      "value": 1,
+      "from": "m/s",
+      "to": "km/h",
+      "expect": 3.6
+    },
+    {
+      "id": "unit-speed-kmh-to-ms",
+      "kind": "unit_convert",
+      "dimension": "speed",
+      "value": 36,
+      "from": "km/h",
+      "to": "m/s",
+      "expect": 10
+    },
+    {
+      "id": "unit-speed-mph-to-kmh-p5",
+      "kind": "unit_convert",
+      "dimension": "speed",
+      "value": 1,
+      "from": "mph",
+      "to": "km/h",
+      "precision": 5,
+      "expect": 1.60934
+    },
+    {
+      "id": "unit-speed-fts-to-ms",
+      "kind": "unit_convert",
+      "dimension": "speed",
+      "value": 1,
+      "from": "ft/s",
+      "to": "m/s",
+      "expect": 0.3048
+    },
+    {
+      "id": "unit-speed-kn-to-kmh-p3",
+      "kind": "unit_convert",
+      "dimension": "speed",
+      "value": 1,
+      "from": "kn",
+      "to": "km/h",
+      "precision": 3,
+      "expect": 1.852
+    },
+    {
+      "id": "unit-speed-mph-to-fts",
+      "kind": "unit_convert",
+      "dimension": "speed",
+      "value": 60,
+      "from": "mph",
+      "to": "ft/s",
+      "expect": 88
+    },
+    {
+      "id": "unit-data-8b-to-B",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 8,
+      "from": "b",
+      "to": "B",
+      "expect": 1
+    },
+    {
+      "id": "unit-data-1B-to-b",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1,
+      "from": "B",
+      "to": "b",
+      "expect": 8
+    },
+    {
+      "id": "unit-data-B-to-KB",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1000,
+      "from": "B",
+      "to": "KB",
+      "expect": 1
+    },
+    {
+      "id": "unit-data-B-to-KiB",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1024,
+      "from": "B",
+      "to": "KiB",
+      "expect": 1
+    },
+    {
+      "id": "unit-data-MB-to-KB",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1,
+      "from": "MB",
+      "to": "KB",
+      "expect": 1000
+    },
+    {
+      "id": "unit-data-GB-to-MB",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1,
+      "from": "GB",
+      "to": "MB",
+      "expect": 1000
+    },
+    {
+      "id": "unit-data-TB-to-GB",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1,
+      "from": "TB",
+      "to": "GB",
+      "expect": 1000
+    },
+    {
+      "id": "unit-data-MiB-to-KiB",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1,
+      "from": "MiB",
+      "to": "KiB",
+      "expect": 1024
+    },
+    {
+      "id": "unit-data-GiB-to-MiB",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1,
+      "from": "GiB",
+      "to": "MiB",
+      "expect": 1024
+    },
+    {
+      "id": "unit-data-TiB-to-GiB",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1,
+      "from": "TiB",
+      "to": "GiB",
+      "expect": 1024
+    },
+    {
+      "id": "unit-data-KiB-to-b",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1,
+      "from": "KiB",
+      "to": "b",
+      "expect": 8192
+    },
+    {
+      "id": "unit-data-MB-to-b",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1,
+      "from": "MB",
+      "to": "b",
+      "expect": 8000000
+    },
+    {
+      "id": "unit-data-MiB-to-MB-p6",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1,
+      "from": "MiB",
+      "to": "MB",
+      "precision": 6,
+      "expect": 1.048576
+    },
+    {
+      "id": "unit-data-GiB-to-GB-p3",
+      "kind": "unit_convert",
+      "dimension": "data",
+      "value": 1,
+      "from": "GiB",
+      "to": "GB",
+      "precision": 3,
+      "expect": 1.074
+    },
+    {
+      "id": "unit-time-ms-to-s",
+      "kind": "unit_convert",
+      "dimension": "time",
+      "value": 1000,
+      "from": "ms",
+      "to": "s",
+      "expect": 1
+    },
+    {
+      "id": "unit-time-min-to-s",
+      "kind": "unit_convert",
+      "dimension": "time",
+      "value": 1,
+      "from": "min",
+      "to": "s",
+      "expect": 60
+    },
+    {
+      "id": "unit-time-h-to-min",
+      "kind": "unit_convert",
+      "dimension": "time",
+      "value": 1,
+      "from": "h",
+      "to": "min",
+      "expect": 60
+    },
+    {
+      "id": "unit-time-h-to-s",
+      "kind": "unit_convert",
+      "dimension": "time",
+      "value": 1,
+      "from": "h",
+      "to": "s",
+      "expect": 3600
+    },
+    {
+      "id": "unit-time-d-to-h",
+      "kind": "unit_convert",
+      "dimension": "time",
+      "value": 1,
+      "from": "d",
+      "to": "h",
+      "expect": 24
+    },
+    {
+      "id": "unit-time-wk-to-d",
+      "kind": "unit_convert",
+      "dimension": "time",
+      "value": 1,
+      "from": "wk",
+      "to": "d",
+      "expect": 7
+    },
+    {
+      "id": "unit-time-2wk-to-h",
+      "kind": "unit_convert",
+      "dimension": "time",
+      "value": 2,
+      "from": "wk",
+      "to": "h",
+      "expect": 336
+    },
+    {
+      "id": "unit-time-90min-to-h",
+      "kind": "unit_convert",
+      "dimension": "time",
+      "value": 90,
+      "from": "min",
+      "to": "h",
+      "expect": 1.5
+    },
+    {
+      "id": "unit-round-half-up-1005",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 1.005,
+      "from": "m",
+      "to": "m",
+      "precision": 2,
+      "expect": 1.01
+    },
+    {
+      "id": "unit-round-half-up-25",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 2.5,
+      "from": "m",
+      "to": "m",
+      "precision": 0,
+      "expect": 3
+    },
+    {
+      "id": "unit-round-half-away-neg25",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": -2.5,
+      "from": "m",
+      "to": "m",
+      "precision": 0,
+      "expect": -3
+    },
+    {
+      "id": "unit-round-half-up-0125",
+      "kind": "unit_convert",
+      "dimension": "length",
+      "value": 0.125,
+      "from": "m",
+      "to": "m",
+      "precision": 2,
+      "expect": 0.13
+    }
+  ]
+}
