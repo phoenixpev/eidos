@@ -27,6 +27,7 @@ use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Session\Store;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 final class GeocodeController
@@ -81,7 +82,14 @@ final class GeocodeController
                 ->forward((string) $validator->validated()['query'], $geoContext);
         } catch (FormBuilderException $exception) {
             return new JsonResponse($exception->toArray(), $exception->statusCode);
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            Log::error('Geocoder forward lookup failed.', [
+                'form_key' => $context->formId,
+                'field_path' => $normalizedField,
+                'tenant_id' => $context->tenantId,
+                'exception_class' => $exception::class,
+            ]);
+
             return $this->geocoderUnavailableResponse();
         }
 
@@ -146,7 +154,14 @@ final class GeocodeController
                 ->reverse((float) $validated['lat'], (float) $validated['lng'], $geoContext);
         } catch (FormBuilderException $exception) {
             return new JsonResponse($exception->toArray(), $exception->statusCode);
-        } catch (Throwable) {
+        } catch (Throwable $exception) {
+            Log::error('Geocoder reverse lookup failed.', [
+                'form_key' => $context->formId,
+                'field_path' => $normalizedField,
+                'tenant_id' => $context->tenantId,
+                'exception_class' => $exception::class,
+            ]);
+
             return $this->geocoderUnavailableResponse();
         }
 

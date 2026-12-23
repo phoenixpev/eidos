@@ -9,12 +9,15 @@ use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Support\FormErrorCode;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use SensitiveParameter;
 
 final class GoogleGeocoder implements GeocoderContract
 {
     private const string GEOCODE_URL = 'https://maps.googleapis.com/maps/api/geocode/json';
 
     public function __construct(
+        #[SensitiveParameter]
         private readonly string $apiKey,
         private readonly int $timeoutSeconds = 4,
     ) {}
@@ -51,7 +54,14 @@ final class GoogleGeocoder implements GeocoderContract
 
         try {
             $response = Http::timeout($this->timeoutSeconds)->get(self::GEOCODE_URL, $params);
-        } catch (ConnectionException) {
+        } catch (ConnectionException $exception) {
+            Log::warning('Geocoder request failed.', [
+                'provider' => 'google',
+                'operation' => 'forward',
+                'http_status' => null,
+                'error_class' => $exception::class,
+            ]);
+
             throw new FormBuilderException(
                 'Geocoder is unavailable.',
                 FormErrorCode::GeocoderUnavailable->value,
@@ -60,6 +70,13 @@ final class GoogleGeocoder implements GeocoderContract
         }
 
         if (! $response->successful()) {
+            Log::warning('Geocoder returned error.', [
+                'provider' => 'google',
+                'operation' => 'forward',
+                'http_status' => $response->status(),
+                'error_class' => null,
+            ]);
+
             throw new FormBuilderException(
                 'Geocoder is unavailable.',
                 FormErrorCode::GeocoderUnavailable->value,
@@ -118,7 +135,14 @@ final class GoogleGeocoder implements GeocoderContract
                 'key' => $this->apiKey,
                 'language' => $context->locale,
             ]);
-        } catch (ConnectionException) {
+        } catch (ConnectionException $exception) {
+            Log::warning('Geocoder request failed.', [
+                'provider' => 'google',
+                'operation' => 'reverse',
+                'http_status' => null,
+                'error_class' => $exception::class,
+            ]);
+
             throw new FormBuilderException(
                 'Geocoder is unavailable.',
                 FormErrorCode::GeocoderUnavailable->value,
@@ -127,6 +151,13 @@ final class GoogleGeocoder implements GeocoderContract
         }
 
         if (! $response->successful()) {
+            Log::warning('Geocoder returned error.', [
+                'provider' => 'google',
+                'operation' => 'reverse',
+                'http_status' => $response->status(),
+                'error_class' => null,
+            ]);
+
             throw new FormBuilderException(
                 'Geocoder is unavailable.',
                 FormErrorCode::GeocoderUnavailable->value,

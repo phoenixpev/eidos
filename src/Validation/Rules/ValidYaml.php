@@ -16,6 +16,10 @@ use Throwable;
  */
 final readonly class ValidYaml implements ValidationRule
 {
+    private const int MAX_ANCHORS = 10;
+
+    private const int MAX_ALIASES = 20;
+
     public function __construct(
         public ?int $maxBytes = null,
     ) {}
@@ -57,6 +61,19 @@ final readonly class ValidYaml implements ValidationRule
 
         if (preg_match('/!(?:!)?(?:php\/object|php\/const|php\/enum|php\/global)\b/i', $value) === 1) {
             $fail($this->message('form-builder::validation.code.invalid_yaml', 'Unsafe YAML tags are not allowed.'));
+
+            return;
+        }
+
+        $anchorCount = preg_match_all('/(?:^|[\s,\[\{:])&[^\s,\[\]{}]+/m', $value);
+        $aliasCount = preg_match_all('/(?:^|[\s,\[\{:])\*[^\s,\[\]{}]+/m', $value);
+        if (
+            $anchorCount === false
+            || $aliasCount === false
+            || $anchorCount > self::MAX_ANCHORS
+            || $aliasCount > self::MAX_ALIASES
+        ) {
+            $fail($this->message('form-builder::validation.code.invalid_yaml', 'YAML exceeds the maximum allowed anchors or aliases.'));
 
             return;
         }

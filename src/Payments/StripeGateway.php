@@ -12,9 +12,13 @@ use Eidos\Forms\Exceptions\InvalidWebhookSignatureException;
 use Eidos\Forms\Support\FormErrorCode;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
+use Illuminate\Http\Client\RequestException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
+use SensitiveParameter;
+use Throwable;
 
 /**
  * Zero-dependency Stripe PaymentIntent gateway using Laravel's Http facade
@@ -28,8 +32,10 @@ final class StripeGateway implements PaymentGatewayContract
      * @param  list<string>  $webhookSecrets
      */
     public function __construct(
+        #[SensitiveParameter]
         private readonly string $secret = '',
         private readonly string $publishableKey = '',
+        #[SensitiveParameter]
         private readonly array $webhookSecrets = [],
         private readonly ?string $stripeVersion = null,
         private readonly int $webhookTolerance = 300,
@@ -73,7 +79,7 @@ final class StripeGateway implements PaymentGatewayContract
                 $payload['description'] = $request->description;
             }
 
-            $response = $this->post('/payment_intents/'.rawurlencode($intentId), $payload, $idempotencyKey);
+            $response = $this->post('/payment_intents/'.rawurlencode($intentId), $payload, $idempotencyKey, 'update_intent');
 
             return $this->mapIntent($response);
         }
@@ -108,7 +114,7 @@ final class StripeGateway implements PaymentGatewayContract
             'fb_context_hash' => $attempt->contextHash,
         ]);
 
-        $response = $this->post('/payment_intents', $params, $idempotencyKey);
+        $response = $this->post('/payment_intents', $params, $idempotencyKey, 'create_intent');
 
         return $this->mapIntent($response);
     }
@@ -126,7 +132,17 @@ final class StripeGateway implements PaymentGatewayContract
         try {
             $response = $this->client()
                 ->get(rtrim($this->baseUrl, '/').'/payment_intents/'.rawurlencode($intentId));
-        } catch (ConnectionException) {
+        } catch (ConnectionException $exception) {
+            Log::warning('Stripe gateway request failed.', [
+                'provider' => 'stripe',
+                'operation' => 'retrieve_intent',
+                'http_status' => null,
+                'request_id' => null,
+                'gateway_error_type' => null,
+                'gateway_error_code' => null,
+                'error_class' => $exception::class,
+            ]);
+
             throw new FormBuilderException(
                 'Payments are temporarily unavailable.',
                 FormErrorCode::PaymentGatewayError->value,
@@ -134,7 +150,7 @@ final class StripeGateway implements PaymentGatewayContract
             );
         }
 
-        $data = $this->unwrapResponse($response);
+        $data = $this->unwrapResponse($response, 'retrieve_intent');
 
         return $this->mapIntent($data);
     }
@@ -149,7 +165,7 @@ final class StripeGateway implements PaymentGatewayContract
             );
         }
 
-        $data = $this->post('/payment_intents/'.rawurlencode($intentId).'/cancel', [], $idempotencyKey);
+        $data = $this->post('/payment_intents/'.rawurlencode($intentId).'/cancel', [], $idempotencyKey, 'cancel_intent');
 
         return $this->mapIntent($data);
     }
@@ -169,7 +185,7 @@ final class StripeGateway implements PaymentGatewayContract
             $params['amount'] = $amountMinor;
         }
 
-        $data = $this->post('/refunds', $params, $idempotencyKey);
+        $data = $this->post('/refunds', $params, $idempotencyKey, 'refund');
 
         return new GatewayRefund(
             id: isset($data['id']) && is_string($data['id']) ? $data['id'] : '',
@@ -305,7 +321,7 @@ final class StripeGateway implements PaymentGatewayContract
      * @param  array<string, mixed>  $params
      * @return array<string, mixed>
      */
-    private function post(string $path, array $params, string $idempotencyKey): array
+    private function post(string $path, array $params, string $idempotencyKey, string $operation): array
     {
         $headers = ['Idempotency-Key' => substr($idempotencyKey, 0, 255)];
 
@@ -313,7 +329,17 @@ final class StripeGateway implements PaymentGatewayContract
             $response = $this->client($headers)
                 ->asForm()
                 ->post(rtrim($this->baseUrl, '/').$path, $params);
-        } catch (ConnectionException) {
+        } catch (ConnectionException $exception) {
+            Log::warning('Stripe gateway request failed.', [
+                'provider' => 'stripe',
+                'operation' => $operation,
+                'http_status' => null,
+                'request_id' => null,
+                'gateway_error_type' => null,
+                'gateway_error_code' => null,
+                'error_class' => $exception::class,
+            ]);
+
             throw new FormBuilderException(
                 'Payments are temporarily unavailable.',
                 FormErrorCode::PaymentGatewayError->value,
@@ -321,7 +347,7 @@ final class StripeGateway implements PaymentGatewayContract
             );
         }
 
-        return $this->unwrapResponse($response);
+        return $this->unwrapResponse($response, $operation);
     }
 
     /**
@@ -339,7 +365,22 @@ final class StripeGateway implements PaymentGatewayContract
             ->timeout($this->timeoutSeconds);
 
         if ($this->maxNetworkRetries > 0) {
-            $request = $request->retry($this->maxNetworkRetries, 100, throw: false);
+            $sleep = static fn (int $attempt): int => (100 << min(max(0, $attempt - 1), 6)) + random_int(0, 50);
+            $when = static function (Throwable $exception): bool {
+                if ($exception instanceof ConnectionException) {
+                    return true;
+                }
+
+                if ($exception instanceof RequestException) {
+                    $status = $exception->response->status();
+
+                    return $status === 429 || $status >= 500;
+                }
+
+                return false;
+            };
+
+            $request = $request->retry($this->maxNetworkRetries, $sleep, $when, throw: false);
         }
 
         return $request;
@@ -348,15 +389,25 @@ final class StripeGateway implements PaymentGatewayContract
     /**
      * @return array<string, mixed>
      */
-    private function unwrapResponse(Response $response): array
+    private function unwrapResponse(Response $response, string $operation): array
     {
         $data = $response->json();
 
         if (! $response->successful()) {
-            $gatewayCode = null;
-            if (is_array($data) && isset($data['error']) && is_array($data['error']) && isset($data['error']['code']) && is_string($data['error']['code'])) {
-                $gatewayCode = $data['error']['code'];
-            }
+            $error = is_array($data) && isset($data['error']) && is_array($data['error']) ? $data['error'] : [];
+            $gatewayType = isset($error['type']) && is_string($error['type']) ? $error['type'] : null;
+            $gatewayCode = isset($error['code']) && is_string($error['code']) ? $error['code'] : null;
+            $requestId = $response->header('Request-Id');
+
+            Log::warning('Stripe gateway request returned error.', [
+                'provider' => 'stripe',
+                'operation' => $operation,
+                'http_status' => $response->status(),
+                'request_id' => $requestId !== '' ? $requestId : null,
+                'gateway_error_type' => $gatewayType,
+                'gateway_error_code' => $gatewayCode,
+                'error_class' => null,
+            ]);
 
             throw new FormBuilderException(
                 'Payments are temporarily unavailable.',
@@ -367,6 +418,18 @@ final class StripeGateway implements PaymentGatewayContract
         }
 
         if (! is_array($data)) {
+            $requestId = $response->header('Request-Id');
+
+            Log::warning('Stripe gateway returned invalid JSON payload.', [
+                'provider' => 'stripe',
+                'operation' => $operation,
+                'http_status' => $response->status(),
+                'request_id' => $requestId !== '' ? $requestId : null,
+                'gateway_error_type' => null,
+                'gateway_error_code' => 'invalid_json_response',
+                'error_class' => null,
+            ]);
+
             throw new FormBuilderException(
                 'Payments are temporarily unavailable.',
                 FormErrorCode::PaymentGatewayError->value,

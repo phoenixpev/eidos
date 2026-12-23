@@ -9,10 +9,12 @@ use Closure;
 use Eidos\Forms\Contracts\GeocoderContract;
 use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Support\FormErrorCode;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 /**
  * OSMF Nominatim geocoder enforcing global <= 1 req/s throttling via Cache::lock
@@ -77,7 +79,7 @@ final class NominatimGeocoder implements GeocoderContract
         }
 
         $url = rtrim($this->baseUrl, '/').'/search';
-        $response = $this->throttledGet($url, $params);
+        $response = $this->throttledGet($url, $params, 'forward');
         $data = $response->json();
 
         if (! is_array($data)) {
@@ -123,7 +125,7 @@ final class NominatimGeocoder implements GeocoderContract
         }
 
         $url = rtrim($this->baseUrl, '/').'/reverse';
-        $response = $this->throttledGet($url, $params);
+        $response = $this->throttledGet($url, $params, 'reverse');
         $data = $response->json();
 
         if (! is_array($data) || isset($data['error'])) {
@@ -144,7 +146,7 @@ final class NominatimGeocoder implements GeocoderContract
     /**
      * @param  array<string, int|string>  $params
      */
-    private function throttledGet(string $url, array $params): Response
+    private function throttledGet(string $url, array $params, string $operation): Response
     {
         $agent = trim($this->userAgent);
         if ($agent === '') {
@@ -156,45 +158,75 @@ final class NominatimGeocoder implements GeocoderContract
 
         $lock = Cache::lock(self::THROTTLE_LOCK_KEY, 10);
 
-        return $lock->block(5, function () use ($url, $params, $agent): Response {
-            $now = (float) ($this->clock)();
-            $lastRaw = Cache::get(self::LAST_REQUEST_CACHE_KEY);
-            $lastAt = is_float($lastRaw) || is_int($lastRaw) || is_numeric($lastRaw) ? (float) $lastRaw : null;
+        try {
+            return $lock->block(5, function () use ($url, $params, $agent, $operation): Response {
+                $now = (float) ($this->clock)();
+                $lastRaw = Cache::get(self::LAST_REQUEST_CACHE_KEY);
+                $lastAt = is_float($lastRaw) || is_int($lastRaw) || is_numeric($lastRaw) ? (float) $lastRaw : null;
 
-            if ($lastAt !== null) {
-                $elapsed = $now - $lastAt;
-                if ($elapsed >= 0.0 && $elapsed < 1.0) {
-                    $waitMicroseconds = (int) ceil((1.0 - $elapsed) * 1_000_000);
-                    ($this->sleeper)($waitMicroseconds);
-                    $now = (float) ($this->clock)();
+                if ($lastAt !== null) {
+                    $elapsed = $now - $lastAt;
+                    if ($elapsed >= 0.0 && $elapsed < 1.0) {
+                        $waitMicroseconds = (int) ceil((1.0 - $elapsed) * 1_000_000);
+                        ($this->sleeper)($waitMicroseconds);
+                        $now = (float) ($this->clock)();
+                    }
                 }
-            }
 
-            Cache::put(self::LAST_REQUEST_CACHE_KEY, $now, 60);
+                Cache::put(self::LAST_REQUEST_CACHE_KEY, $now, 60);
 
-            try {
-                $response = Http::withHeaders([
-                    'User-Agent' => $agent,
-                ])
-                    ->timeout($this->timeoutSeconds)
-                    ->get($url, $params);
-            } catch (ConnectionException) {
-                throw new FormBuilderException(
-                    'Geocoder is unavailable.',
-                    FormErrorCode::GeocoderUnavailable->value,
-                    503,
-                );
-            }
+                try {
+                    $response = Http::withHeaders([
+                        'User-Agent' => $agent,
+                    ])
+                        ->timeout($this->timeoutSeconds)
+                        ->get($url, $params);
+                } catch (ConnectionException $exception) {
+                    Log::warning('Geocoder request failed.', [
+                        'provider' => 'nominatim',
+                        'operation' => $operation,
+                        'http_status' => null,
+                        'error_class' => $exception::class,
+                    ]);
 
-            if (! $response->successful()) {
-                throw new FormBuilderException(
-                    'Geocoder is unavailable.',
-                    FormErrorCode::GeocoderUnavailable->value,
-                    503,
-                );
-            }
+                    throw new FormBuilderException(
+                        'Geocoder is unavailable.',
+                        FormErrorCode::GeocoderUnavailable->value,
+                        503,
+                    );
+                }
 
-            return $response;
-        });
+                if (! $response->successful()) {
+                    Log::warning('Geocoder returned error.', [
+                        'provider' => 'nominatim',
+                        'operation' => $operation,
+                        'http_status' => $response->status(),
+                        'error_class' => null,
+                    ]);
+
+                    throw new FormBuilderException(
+                        'Geocoder is unavailable.',
+                        FormErrorCode::GeocoderUnavailable->value,
+                        503,
+                    );
+                }
+
+                return $response;
+            });
+        } catch (LockTimeoutException $exception) {
+            Log::warning('Geocoder throttle lock timed out.', [
+                'provider' => 'nominatim',
+                'operation' => $operation,
+                'http_status' => null,
+                'error_class' => $exception::class,
+            ]);
+
+            throw new FormBuilderException(
+                'Geocoder is unavailable.',
+                FormErrorCode::GeocoderUnavailable->value,
+                503,
+                previous: $exception,
+            );
+        }
     }
 }

@@ -10,6 +10,7 @@ use Eidos\Forms\Enums\RecurrenceFrequency;
 use Eidos\Forms\Enums\RecurrenceStorage;
 use Eidos\Forms\Recurrence\RecurrenceEngine;
 use Eidos\Forms\Support\NormalizationContext;
+use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\WireNormalizationFailure;
 use Eidos\Forms\Validation\Rules\ValidRecurrence;
 use InvalidArgumentException;
@@ -276,10 +277,13 @@ class RecurrenceField extends AbstractField implements ContextualNormalizesWireV
      */
     private function resolveTimezone(array $state = []): string
     {
-        if ($this->timezoneFrom !== null && isset($state[$this->timezoneFrom]) && is_string($state[$this->timezoneFrom])) {
-            $candidate = trim($state[$this->timezoneFrom]);
-            if (in_array($candidate, timezone_identifiers_list(), true)) {
-                return $candidate;
+        if ($this->timezoneFrom !== null) {
+            $raw = PathResolver::get($state, $this->timezoneFrom);
+            if (is_string($raw)) {
+                $candidate = trim($raw);
+                if (in_array($candidate, timezone_identifiers_list(), true)) {
+                    return $candidate;
+                }
             }
         }
 

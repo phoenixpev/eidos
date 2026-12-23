@@ -129,7 +129,7 @@ final class RecurrenceEngine
         if (isset($rawParts['BYDAY'])) {
             foreach (explode(',', $rawParts['BYDAY']) as $token) {
                 $token = trim($token);
-                if (preg_match('/\A([+-]?(?:[1-4]|5[0-3]?))?(MO|TU|WE|TH|FR|SA|SU)\z/', $token) !== 1) {
+                if (preg_match('/\A([+-]?[1-5])?(MO|TU|WE|TH|FR|SA|SU)\z/', $token) !== 1) {
                     throw new InvalidArgumentException("Invalid BYDAY token [{$token}].");
                 }
                 if (preg_match('/\A\+(.*)\z/', $token, $plusMatch) === 1) {
@@ -291,7 +291,12 @@ final class RecurrenceEngine
                 break;
             }
 
-            $candidates = $this->candidatesForStep($start, $freq, $interval * $iterations, $parsed, $zone, $wallTime, $allDay);
+            $candidates = $this->candidatesForStep($start, $freq, $interval * $iterations, $parsed, $zone, $wallTime, $allDay, $startedAtNs, $timedOut);
+            if ($timedOut) {
+                $truncated = true;
+
+                break;
+            }
             $stepBeyondBoundary = false;
 
             foreach ($candidates as $candidate) {
@@ -520,6 +525,8 @@ final class RecurrenceEngine
         DateTimeZone $zone,
         array $wallTime,
         bool $allDay,
+        int $startedAtNs,
+        bool &$timedOut,
     ): array {
         return match ($freq) {
             'MINUTELY' => [$start->add(new DateInterval("PT{$offset}M"))],
@@ -527,7 +534,7 @@ final class RecurrenceEngine
             'DAILY' => [$this->preserveWallTime($start->modify("+{$offset} days"), $zone, $wallTime, $allDay)],
             'WEEKLY' => $this->weeklyCandidates($start, $offset, $parsed['byday'], $zone, $wallTime, $allDay),
             'MONTHLY' => $this->monthlyCandidates($start, $offset, $parsed, $zone, $wallTime, $allDay),
-            'YEARLY' => $this->yearlyCandidates($start, $offset, $parsed, $zone, $wallTime, $allDay),
+            'YEARLY' => $this->yearlyCandidates($start, $offset, $parsed, $zone, $wallTime, $allDay, $startedAtNs, $timedOut),
             default => [],
         };
     }
@@ -622,6 +629,8 @@ final class RecurrenceEngine
         DateTimeZone $zone,
         array $wallTime,
         bool $allDay,
+        int $startedAtNs,
+        bool &$timedOut,
     ): array {
         $year = (int) $start->format('Y') + $yearOffset;
         $months = $parsed['bymonth'] !== [] ? $parsed['bymonth'] : [(int) $start->format('n')];
@@ -629,6 +638,12 @@ final class RecurrenceEngine
 
         $results = [];
         foreach ($months as $month) {
+            if (((hrtime(true) - $startedAtNs) / 1_000_000_000) >= self::MAX_EXPANSION_SECONDS) {
+                $timedOut = true;
+
+                break;
+            }
+
             foreach ($this->daysInMonth($year, $month, (int) $start->format('j'), $parsed['bymonthday'], $parsed['byday'], $parsed['bysetpos'], $zone, $wallTime, $allDay) as $dt) {
                 $results[] = $dt;
             }
@@ -660,6 +675,7 @@ final class RecurrenceEngine
             return [];
         }
         $daysInMonth = (int) $firstOfMonth->format('t');
+        $firstIso = (int) $firstOfMonth->format('N');
         $dayNumbers = [];
 
         if ($bymonthday !== []) {
@@ -682,8 +698,7 @@ final class RecurrenceEngine
 
                 $matching = [];
                 for ($d = 1; $d <= $daysInMonth; $d++) {
-                    $probe = DateTimeImmutable::createFromFormat('!Y-n-j', "{$year}-{$month}-{$d}", $zone);
-                    if ($probe !== false && (int) $probe->format('N') === $iso) {
+                    if (((($firstIso + $d - 2) % 7) + 1) === $iso) {
                         $matching[] = $d;
                     }
                 }

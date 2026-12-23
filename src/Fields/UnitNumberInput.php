@@ -376,15 +376,18 @@ class UnitNumberInput extends AbstractField implements ContextualNormalizesWireV
         }
 
         return [
-            'units' => $offered,
-            'storageUnit' => $storageDef->toArray(),
-            'displayUnit' => $this->displayUnit ?? $this->units[0],
-            'displayUnitFrom' => $this->displayUnitFrom,
-            'precision' => $precision,
-            'storagePrecision' => $this->storagePrecision,
-            'min' => $this->resolveBoundCanonical($this->minSpec, $storageUnitKey, $registry),
-            'max' => $this->resolveBoundCanonical($this->maxSpec, $storageUnitKey, $registry),
-            'rememberUnit' => $this->rememberUnit,
+            'unitNumber' => [
+                'dimension' => $dimension,
+                'units' => $offered,
+                'storageUnit' => $storageDef->toArray(),
+                'displayUnit' => $this->displayUnit ?? $this->units[0],
+                'displayUnitFrom' => $this->displayUnitFrom,
+                'precision' => $precision,
+                'storagePrecision' => $this->storagePrecision,
+                'min' => $this->resolveBoundCanonical($this->minSpec, $storageUnitKey, $registry),
+                'max' => $this->resolveBoundCanonical($this->maxSpec, $storageUnitKey, $registry),
+                'rememberUnit' => $this->rememberUnit,
+            ],
         ];
     }
 

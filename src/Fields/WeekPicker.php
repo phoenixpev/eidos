@@ -106,10 +106,12 @@ class WeekPicker extends AbstractField
         $this->assertValidConfiguration();
 
         return [
-            'min' => $this->minWeek,
-            'max' => $this->maxWeek,
-            'showDateRange' => $this->showDateRange,
-            'firstDayOfWeek' => $this->firstDayOfWeek,
+            'week' => [
+                'min' => $this->minWeek,
+                'max' => $this->maxWeek,
+                'showDateRange' => $this->showDateRange,
+                'firstDayOfWeek' => $this->firstDayOfWeek,
+            ],
         ];
     }
 }
