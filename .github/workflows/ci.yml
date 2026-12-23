@@ -504,9 +504,10 @@ jobs:
         run: pnpm run build
 
   a11y-playground:
-    # Optional job: @axe-core/playwright is an optional peer dependency and is not installed by default,
-    # so CI runs structural, landmark, heading, focus, and error checks only unless @axe-core/playwright is installed.
-    name: A11y Playground (structural checks unless @axe-core/playwright installed)
+    # @axe-core/playwright is installed in root devDependencies (while staying an optional peer dependency
+    # for package consumers), so CI runs full axe-core WCAG 2.2 AA audits in addition to structural,
+    # landmark, heading, focus, and error checks. Kept non-blocking until verified on ubuntu-latest.
+    name: A11y Playground (axe-core & structural checks)
     continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -592,7 +593,7 @@ jobs:
         if: steps.spec-check.outputs.exists == 'true'
         run: pnpm exec playwright install --with-deps chromium
 
-      - name: Run Playwright playground a11y checks (structural only without @axe-core/playwright)
+      - name: Run Playwright playground a11y checks
         if: steps.spec-check.outputs.exists == 'true'
         run: pnpm exec playwright test --project=chromium e2e/a11y/playground.spec.ts
 
