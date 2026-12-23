@@ -45,11 +45,14 @@ const headingId = useId();
 const searchInputId = useId();
 const arrowMarkerId = useId();
 const rowRefs = useTemplateRef<HTMLTableRowElement[]>('tableRowEls');
+const nodeRefs = new Map<string, SVGGElement>();
 const EDGE_KIND_SET: ReadonlySet<string> = new Set<string>(GRAPH_EDGE_KINDS);
 
 const viewMode = shallowRef<'svg' | 'list'>('svg');
 const searchQuery = shallowRef('');
 const activeKinds = shallowRef<readonly GraphEdgeKind[]>([...GRAPH_EDGE_KINDS]);
+const focusedRowIndex = shallowRef(0);
+let lastSelectedTriggerId: string | null = null;
 
 const {
     graph,
@@ -126,22 +129,71 @@ interface NodeTableRow {
     cycleSeverity: 'error' | 'warning' | null;
 }
 
+const ghostNodeIds = computed<Set<string>>(() => {
+    const set = new Set<string>();
+    for (const node of graph.value.nodes) {
+        if (node.ghost === true) {
+            set.add(node.id);
+        }
+    }
+    return set;
+});
+
+const adjacency = computed(() => {
+    const upstream = new Map<string, { ids: Set<string>; kinds: Set<GraphEdgeKind> }>();
+    const downstream = new Map<string, { ids: Set<string>; kinds: Set<GraphEdgeKind> }>();
+    for (const edge of filteredEdges.value) {
+        let up = upstream.get(edge.to);
+        if (!up) {
+            up = { ids: new Set(), kinds: new Set() };
+            upstream.set(edge.to, up);
+        }
+        up.ids.add(edge.from);
+        up.kinds.add(edge.kind);
+
+        let down = downstream.get(edge.from);
+        if (!down) {
+            down = { ids: new Set(), kinds: new Set() };
+            downstream.set(edge.from, down);
+        }
+        down.ids.add(edge.to);
+        down.kinds.add(edge.kind);
+    }
+    return { upstream, downstream };
+});
+
 const tableRows = computed<NodeTableRow[]>(() => {
-    const visibleEdges = filteredEdges.value;
+    const { upstream, downstream } = adjacency.value;
     return matchingNodes.value.map((node) => {
-        const upstream = visibleEdges.filter((edge) => edge.to === node.id);
-        const downstream = visibleEdges.filter((edge) => edge.from === node.id);
-        const kinds = Array.from(
-            new Set<GraphEdgeKind>([...upstream, ...downstream].map((edge) => edge.kind)),
-        ).sort();
+        const up = upstream.get(node.id);
+        const down = downstream.get(node.id);
+        const kindsSet = new Set<GraphEdgeKind>();
+        if (up) {
+            for (const kind of up.kinds) {
+                kindsSet.add(kind);
+            }
+        }
+        if (down) {
+            for (const kind of down.kinds) {
+                kindsSet.add(kind);
+            }
+        }
         return {
             node,
-            dependsOn: Array.from(new Set(upstream.map((edge) => edge.from))).sort(),
-            affects: Array.from(new Set(downstream.map((edge) => edge.to))).sort(),
-            kinds,
+            dependsOn: up ? Array.from(up.ids).sort() : [],
+            affects: down ? Array.from(down.ids).sort() : [],
+            kinds: Array.from(kindsSet).sort(),
             cycleSeverity: cycleByNodeId.value.get(node.id)?.severity ?? null,
         };
     });
+});
+
+watch(tableRows, (rows) => {
+    if (rows.length === 0) {
+        focusedRowIndex.value = 0;
+    } else if (focusedRowIndex.value >= rows.length) {
+        focusedRowIndex.value = rows.length - 1;
+    }
 });
 
 const highlightedNeighbors = computed<Set<string>>(() => {
@@ -151,10 +203,16 @@ const highlightedNeighbors = computed<Set<string>>(() => {
         return set;
     }
     set.add(selected);
-    for (const edge of filteredEdges.value) {
-        if (edge.from === selected || edge.to === selected) {
-            set.add(edge.from);
-            set.add(edge.to);
+    const up = adjacency.value.upstream.get(selected);
+    if (up) {
+        for (const id of up.ids) {
+            set.add(id);
+        }
+    }
+    const down = adjacency.value.downstream.get(selected);
+    if (down) {
+        for (const id of down.ids) {
+            set.add(id);
         }
     }
     return set;
@@ -222,7 +280,43 @@ function edgeStrokeClass(from: string, to: string, ghostTarget: boolean): string
 }
 
 function isGhostNode(id: string): boolean {
-    return graph.value.nodes.some((n) => n.id === id && n.ghost === true);
+    return ghostNodeIds.value.has(id);
+}
+
+function setNodeRef(id: string, el: unknown): void {
+    if (el instanceof SVGGElement) {
+        nodeRefs.set(id, el);
+    } else if (el === null) {
+        nodeRefs.delete(id);
+    }
+}
+
+function handleSelectNode(nodeId: string, rowIndex?: number): void {
+    lastSelectedTriggerId = nodeId;
+    if (rowIndex !== undefined) {
+        focusedRowIndex.value = rowIndex;
+    }
+    selectNode(nodeId);
+}
+
+function handleClearSelection(): void {
+    const restoreId = lastSelectedTriggerId ?? selectedNodeId.value;
+    selectNode(null);
+    if (!restoreId) {
+        return;
+    }
+    const rowIdx = tableRows.value.findIndex((row) => row.node.id === restoreId);
+    if (rowIdx >= 0) {
+        focusedRowIndex.value = rowIdx;
+    }
+    const svgNode = viewMode.value === 'svg' ? nodeRefs.get(restoreId) : undefined;
+    if (svgNode && svgNode.isConnected) {
+        svgNode.focus();
+        return;
+    }
+    if (rowIdx >= 0) {
+        rowRefs.value?.[rowIdx]?.focus();
+    }
 }
 
 function shortLabel(text: string, max = 22): string {
@@ -232,14 +326,14 @@ function shortLabel(text: string, max = 22): string {
 function handleNodeKeydown(event: KeyboardEvent, nodeId: string): void {
     if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
-        selectNode(nodeId);
+        handleSelectNode(nodeId);
     }
 }
 
 function handleRowKeydown(event: KeyboardEvent, index: number, nodeId: string): void {
     if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
-        selectNode(nodeId);
+        handleSelectNode(nodeId, index);
         return;
     }
 
@@ -261,6 +355,7 @@ function handleRowKeydown(event: KeyboardEvent, index: number, nodeId: string): 
 
     if (targetIndex !== null) {
         event.preventDefault();
+        focusedRowIndex.value = targetIndex;
         rowRefs.value?.[targetIndex]?.focus();
     }
 }
@@ -412,7 +507,7 @@ function edgePath(fromX: number, fromY: number, toX: number, toY: number, isBack
                     v-for="kind in GRAPH_EDGE_KINDS"
                     :key="kind"
                     :value="kind"
-                    class="rounded border border-fb-border-subtle bg-fb-surface px-1.5 py-0.5 font-mono text-[10px] text-fb-muted motion-safe:transition-colors hover:text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring data-[state=on]:border-fb-primary data-[state=on]:bg-fb-primary/15 data-[state=on]:text-fb-primary"
+                    class="fb-touch-target inline-flex items-center justify-center rounded border border-fb-border-subtle bg-fb-surface px-1.5 py-0.5 font-mono text-[10px] text-fb-muted motion-safe:transition-colors hover:text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring data-[state=on]:border-fb-primary data-[state=on]:bg-fb-primary/15 data-[state=on]:text-fb-primary"
                 >
                     {{ kind }}
                 </ToggleGroupItem>
@@ -434,7 +529,7 @@ function edgePath(fromX: number, fromY: number, toX: number, toY: number, isBack
                 class="overflow-auto rounded-[var(--radius-fb-input)] border border-fb-border-subtle bg-fb-surface-muted/30 p-2"
             >
                 <svg
-                    role="img"
+                    role="group"
                     :aria-label="`Dependency graph diagram with ${svgLayout.nodes.length} nodes and ${svgLayout.edges.length} edges`"
                     :viewBox="`0 0 ${svgLayout.width} ${svgLayout.height}`"
                     :width="svgLayout.width"
@@ -488,6 +583,7 @@ function edgePath(fromX: number, fromY: number, toX: number, toY: number, isBack
                     <g>
                         <g
                             v-for="placed in svgLayout.nodes"
+                            :ref="(el) => setNodeRef(placed.node.id, el)"
                             :key="placed.node.id"
                             :transform="`translate(${placed.x}, ${placed.y})`"
                             role="button"
@@ -497,13 +593,13 @@ function edgePath(fromX: number, fromY: number, toX: number, toY: number, isBack
                             :data-state="nodeCycleState(placed.node.id)"
                             :class="
                                 cn(
-                                    'cursor-pointer focus:outline-none',
+                                    'group cursor-pointer focus:outline-none',
                                     selectedNodeId && !highlightedNeighbors.has(placed.node.id)
                                         ? 'opacity-40'
                                         : 'opacity-100',
                                 )
                             "
-                            @click="selectNode(placed.node.id)"
+                            @click="handleSelectNode(placed.node.id)"
                             @keydown="handleNodeKeydown($event, placed.node.id)"
                         >
                             <rect
@@ -517,7 +613,12 @@ function edgePath(fromX: number, fromY: number, toX: number, toY: number, isBack
                                         ? 2
                                         : 1
                                 "
-                                :class="nodeFillClass(placed.node)"
+                                :class="
+                                    cn(
+                                        nodeFillClass(placed.node),
+                                        'group-focus-visible:stroke-fb-ring group-focus-visible:stroke-[3]',
+                                    )
+                                "
                             />
                             <text
                                 x="10"
@@ -582,7 +683,7 @@ function edgePath(fromX: number, fromY: number, toX: number, toY: number, isBack
                             :key="row.node.id"
                             ref="tableRowEls"
                             role="row"
-                            tabindex="0"
+                            :tabindex="idx === focusedRowIndex ? 0 : -1"
                             :aria-selected="selectedNodeId === row.node.id"
                             :data-state="
                                 row.cycleSeverity === 'error'
@@ -599,7 +700,8 @@ function edgePath(fromX: number, fromY: number, toX: number, toY: number, isBack
                                         : 'hover:bg-fb-surface-muted/50',
                                 )
                             "
-                            @click="selectNode(row.node.id)"
+                            @click="handleSelectNode(row.node.id, idx)"
+                            @focus="focusedRowIndex = idx"
                             @keydown="handleRowKeydown($event, idx, row.node.id)"
                         >
                             <td role="gridcell" class="px-2.5 py-1.5 font-mono font-medium text-fb-foreground">
@@ -650,7 +752,7 @@ function edgePath(fromX: number, fromY: number, toX: number, toY: number, isBack
                     <button
                         type="button"
                         class="fb-touch-target rounded px-1.5 py-0.5 text-[10px] text-fb-muted hover:text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
-                        @click="selectNode(null)"
+                        @click="handleClearSelection"
                     >
                         Clear
                     </button>

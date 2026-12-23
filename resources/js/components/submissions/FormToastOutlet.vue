@@ -25,9 +25,10 @@ function toneClasses(tone: FormToastTone = 'info'): string {
 
 <template>
     <div
-        v-if="props.toasts.length > 0"
+        role="region"
         data-slot="toast-outlet"
         aria-label="Notifications"
+        aria-live="polite"
         class="pointer-events-none fixed end-4 bottom-4 z-50 flex w-[calc(100vw-2rem)] max-w-sm flex-col gap-2"
     >
         <div

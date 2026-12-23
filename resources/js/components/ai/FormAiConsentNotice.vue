@@ -66,21 +66,21 @@ function handleCheckedChange(value: unknown): void {
                 Learn more
             </a>
         </p>
-        <div class="fb-touch-target flex items-start gap-2 pt-0.5">
+        <div class="flex items-start gap-2 pt-0.5">
             <CheckboxRoot
                 :id="checkboxId"
                 :model-value="props.accepted"
                 :disabled="props.disabled"
-                class="mt-0.5 flex size-4 shrink-0 items-center justify-center rounded border border-fb-border bg-fb-surface text-fb-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-fb-primary data-[state=checked]:bg-fb-primary"
+                class="fb-touch-target mt-0.5 flex shrink-0 items-center justify-center rounded border border-fb-border bg-fb-surface text-fb-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-fb-primary data-[state=checked]:bg-fb-primary"
                 @update:model-value="handleCheckedChange"
             >
                 <CheckboxIndicator aria-hidden="true" class="flex items-center justify-center">
-                    <svg class="size-3" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
+                    <svg class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3">
                         <path d="M20 6 9 17l-5-5" stroke-linecap="round" stroke-linejoin="round" />
                     </svg>
                 </CheckboxIndicator>
             </CheckboxRoot>
-            <label :for="checkboxId" class="cursor-pointer select-none text-[11px] font-medium text-fb-foreground">
+            <label :for="checkboxId" class="fb-touch-target inline-flex cursor-pointer select-none items-center text-[11px] font-medium text-fb-foreground">
                 I understand and want to generate AI suggestions for review
             </label>
         </div>

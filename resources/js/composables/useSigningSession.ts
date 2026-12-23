@@ -1,5 +1,6 @@
 import {
-    onBeforeUnmount,
+    getCurrentScope,
+    onScopeDispose,
     shallowRef,
     toValue,
     type MaybeRefOrGetter,
@@ -174,9 +175,9 @@ export function useSigningSession(
         } finally {
             if (activeAbort === controller) {
                 activeAbort = null;
-            }
-            if (!disposed) {
-                processing.value = false;
+                if (!disposed) {
+                    processing.value = false;
+                }
             }
         }
     }
@@ -230,9 +231,9 @@ export function useSigningSession(
         } finally {
             if (activeAbort === controller) {
                 activeAbort = null;
-            }
-            if (!disposed) {
-                processing.value = false;
+                if (!disposed) {
+                    processing.value = false;
+                }
             }
         }
     }
@@ -242,13 +243,15 @@ export function useSigningSession(
         fieldErrors.value = {};
     }
 
-    onBeforeUnmount(() => {
-        disposed = true;
-        if (activeAbort) {
-            activeAbort.abort();
-            activeAbort = null;
-        }
-    });
+    if (getCurrentScope()) {
+        onScopeDispose(() => {
+            disposed = true;
+            if (activeAbort) {
+                activeAbort.abort();
+                activeAbort = null;
+            }
+        });
+    }
 
     return {
         processing,

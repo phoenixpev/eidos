@@ -81,6 +81,7 @@ export type {
 export type FormMode =
     | 'single_page'
     | 'multi_step'
+    | 'task_list'
     | 'modal'
     | 'slide_over'
     | 'view'

@@ -161,7 +161,7 @@ function handleConfirm(): void {
 
                 <div class="mt-4 space-y-3">
                     <FormAiConsentNotice
-                        v-if="needsConsent"
+                        v-if="props.consentRequired"
                         :accepted="props.consentAccepted"
                         :provider-name="props.providerName"
                         :disclosure-text="props.disclosureText"
@@ -275,7 +275,7 @@ function handleConfirm(): void {
                                     </td>
                                     <td class="max-w-[10rem] break-words px-2.5 py-2 align-top font-mono text-[11px] font-medium text-fb-primary">
                                         <span class="sr-only">changed to </span>
-                                        <span aria-hidden="true" class="me-1 text-fb-muted">→</span>
+                                        <span aria-hidden="true" class="me-1 inline-block text-fb-muted rtl:scale-x-[-1]">→</span>
                                         <span>{{ formatDiffValue(item.proposedValue) }}</span>
                                     </td>
                                     <td class="px-2.5 py-2 align-top">

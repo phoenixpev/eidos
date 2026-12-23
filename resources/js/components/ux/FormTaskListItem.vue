@@ -70,7 +70,6 @@ function handleLinkClick(event: MouseEvent): void {
                 <!-- Plain text (NOT a link or disabled button) when prerequisite is unmet or task is N/A. -->
                 <span
                     v-if="isLocked"
-                    :aria-describedby="describedBy"
                     class="text-sm font-medium text-fb-muted"
                 >
                     {{ task.label }}

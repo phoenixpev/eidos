@@ -160,6 +160,9 @@ function requestRegenerate(doc: GeneratedDocumentSummary): void {
 }
 
 async function confirmRegenerate(): Promise<void> {
+    if (regeneratingKey.value !== null) {
+        return;
+    }
     const doc = pendingTemplate.value;
     if (!doc) {
         return;
@@ -295,11 +298,13 @@ onBeforeUnmount(() => {
             </li>
         </ul>
 
-        <DialogRoot v-model:open="confirmOpen">
+        <DialogRoot :open="confirmOpen" @update:open="(v) => { if (!v && regeneratingKey === null) confirmOpen = false; else if (v) confirmOpen = true; }">
             <DialogPortal>
                 <DialogOverlay class="fixed inset-0 z-50 bg-black/50 backdrop-blur-[1px]" />
                 <DialogContent
-                    class="fixed start-1/2 top-1/2 z-50 w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2"
+                    class="fixed start-1/2 top-1/2 z-50 max-h-[calc(100vh-2rem)] w-[calc(100vw-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 overflow-y-auto overscroll-contain rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-6 text-fb-foreground shadow-xl focus:outline-none rtl:translate-x-1/2"
+                    @escape-key-down="(event) => { if (regeneratingKey !== null) event.preventDefault(); }"
+                    @pointer-down-outside="(event) => { if (regeneratingKey !== null) event.preventDefault(); }"
                 >
                     <DialogTitle class="text-base font-semibold">
                         Regenerate document
@@ -311,17 +316,19 @@ onBeforeUnmount(() => {
                         <DialogClose as-child>
                             <button
                                 type="button"
-                                class="rounded-[var(--radius-fb-input)] border border-fb-border px-3.5 py-2 text-sm font-medium fb-touch-target hover:bg-fb-surface-muted"
+                                :disabled="regeneratingKey !== null"
+                                class="rounded-[var(--radius-fb-input)] border border-fb-border px-3.5 py-2 text-sm font-medium fb-touch-target hover:bg-fb-surface-muted disabled:opacity-50"
                             >
                                 Cancel
                             </button>
                         </DialogClose>
                         <button
                             type="button"
-                            class="rounded-[var(--radius-fb-input)] bg-fb-primary px-3.5 py-2 text-sm font-medium text-fb-primary-foreground fb-touch-target hover:opacity-90"
+                            :disabled="regeneratingKey !== null"
+                            class="rounded-[var(--radius-fb-input)] bg-fb-primary px-3.5 py-2 text-sm font-medium text-fb-primary-foreground fb-touch-target hover:opacity-90 disabled:opacity-50"
                             @click="confirmRegenerate"
                         >
-                            Regenerate
+                            {{ regeneratingKey !== null ? 'Queuing…' : 'Regenerate' }}
                         </button>
                     </div>
                 </DialogContent>

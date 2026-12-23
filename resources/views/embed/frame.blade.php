@@ -7,12 +7,12 @@
     <title>{{ $title }}</title>
 </head>
 <body>
-    <div
+    <main
         id="fb-embed-root"
         data-fb-instance="{{ $instance }}"
         data-fb-form-key="{{ $formKey }}"
         data-fb-bootstrap="{{ $bootstrapJson }}"
-    ></div>
+    ></main>
 
     @if (!empty($bundleUrl))
         <script type="module" src="{{ $bundleUrl }}" defer></script>

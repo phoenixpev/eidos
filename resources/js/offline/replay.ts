@@ -83,7 +83,11 @@ function computeNextAttemptIso(
 }
 
 function isDueForReplay(item: OfflineQueueItem, force: boolean): boolean {
-    if (item.status === 'queued') {
+    if (
+        item.status === 'queued' ||
+        item.status === 'uploading' ||
+        item.status === 'submitting'
+    ) {
         return true;
     }
     if (item.status !== 'retry_wait') {
@@ -295,12 +299,48 @@ export async function replayOutbox(
                         options.allowedOrigin,
                     );
                     if (!safeUploadUrl) {
+                        const nextItem: OfflineQueueItem = {
+                            ...item,
+                            status: 'needs_attention',
+                            nextAttemptAt: null,
+                            lastError: {
+                                code: 'invalid_upload_url',
+                                message: 'Deferred file upload endpoint is invalid.',
+                            },
+                            updatedAt: new Date().toISOString(),
+                        };
+                        await putOutboxItem(db, nextItem);
+                        result.failed += 1;
+                        options.onEvent?.({
+                            type: 'form-builder:offline-replay-failed',
+                            clientItemId: item.clientItemId,
+                            status: 'needs_attention',
+                            code: 'invalid_upload_url',
+                        });
                         uploadFailed = true;
                         break;
                     }
 
                     const bytes = await resolveStoredFileBytes(db, item.ownerKey, fileRecord);
                     if (!bytes) {
+                        const nextItem: OfflineQueueItem = {
+                            ...item,
+                            status: 'needs_attention',
+                            nextAttemptAt: null,
+                            lastError: {
+                                code: 'missing_file_data',
+                                message: 'Stored attachment data could not be read.',
+                            },
+                            updatedAt: new Date().toISOString(),
+                        };
+                        await putOutboxItem(db, nextItem);
+                        result.failed += 1;
+                        options.onEvent?.({
+                            type: 'form-builder:offline-replay-failed',
+                            clientItemId: item.clientItemId,
+                            status: 'needs_attention',
+                            code: 'missing_file_data',
+                        });
                         uploadFailed = true;
                         break;
                     }
@@ -409,6 +449,25 @@ export async function replayOutbox(
                     const uploadJson = (await uploadRes.json().catch(() => null)) as Record<string, unknown> | null;
                     const tempToken = typeof uploadJson?.token === 'string' ? uploadJson.token : '';
                     if (!tempToken) {
+                        const attempts = item.attempts + 1;
+                        await putOutboxItem(db, {
+                            ...item,
+                            status: 'retry_wait',
+                            attempts,
+                            nextAttemptAt: computeNextAttemptIso(attempts, backoff),
+                            lastError: {
+                                code: 'missing_upload_token',
+                                message: 'Deferred file upload did not return a valid token.',
+                            },
+                            updatedAt: new Date().toISOString(),
+                        });
+                        result.failed += 1;
+                        options.onEvent?.({
+                            type: 'form-builder:offline-replay-failed',
+                            clientItemId: item.clientItemId,
+                            status: 'retry_wait',
+                            code: 'missing_upload_token',
+                        });
                         uploadFailed = true;
                         break;
                     }

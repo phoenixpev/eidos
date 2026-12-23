@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, shallowRef, type Ref } from 'vue';
+import { getCurrentScope, onMounted, onScopeDispose, shallowRef, type Ref } from 'vue';
 import { sanitizeSameOriginUrl } from '../engine/urlSafety';
 import { DEFAULT_SESSION_ENDPOINT } from '../offline/schema';
 
@@ -157,20 +157,22 @@ export function useNetworkStatus(
         }
     });
 
-    onBeforeUnmount(() => {
-        disposed = true;
-        clearProbeTimeout();
-        if (activeProbeAbort) {
-            activeProbeAbort.abort();
-            activeProbeAbort = null;
-        }
-        if (typeof window !== 'undefined') {
-            window.removeEventListener('online', handleOnline);
-            window.removeEventListener('offline', handleOffline);
-        }
-        const conn = readNetworkConnection();
-        conn?.removeEventListener?.('change', handleConnectionChange);
-    });
+    if (getCurrentScope()) {
+        onScopeDispose(() => {
+            disposed = true;
+            clearProbeTimeout();
+            if (activeProbeAbort) {
+                activeProbeAbort.abort();
+                activeProbeAbort = null;
+            }
+            if (typeof window !== 'undefined') {
+                window.removeEventListener('online', handleOnline);
+                window.removeEventListener('offline', handleOffline);
+            }
+            const conn = readNetworkConnection();
+            conn?.removeEventListener?.('change', handleConnectionChange);
+        });
+    }
 
     return {
         online,

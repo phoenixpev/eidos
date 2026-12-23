@@ -457,7 +457,7 @@ function handleFocusField(path: string): void {
                     <li v-for="path in preview.diff.value.hiddenForSubject" :key="`hidden-${path}`">
                         <button
                             type="button"
-                            class="rounded-[var(--radius-fb-input)] border border-fb-danger/40 bg-fb-danger/10 px-2 py-0.5 font-mono text-[11px] text-fb-foreground hover:bg-fb-danger/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                            class="fb-touch-target rounded-[var(--radius-fb-input)] border border-fb-danger/40 bg-fb-danger/10 px-2 py-0.5 font-mono text-[11px] text-fb-foreground hover:bg-fb-danger/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                             @click="handleFocusField(path)"
                         >
                             {{ path }}
@@ -474,7 +474,7 @@ function handleFocusField(path: string): void {
                     <li v-for="path in preview.diff.value.visibleOnlyForSubject" :key="`visible-${path}`">
                         <button
                             type="button"
-                            class="rounded-[var(--radius-fb-input)] border border-fb-success/40 bg-fb-success/10 px-2 py-0.5 font-mono text-[11px] text-fb-foreground hover:bg-fb-success/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                            class="fb-touch-target rounded-[var(--radius-fb-input)] border border-fb-success/40 bg-fb-success/10 px-2 py-0.5 font-mono text-[11px] text-fb-foreground hover:bg-fb-success/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                             @click="handleFocusField(path)"
                         >
                             {{ path }}
@@ -491,7 +491,7 @@ function handleFocusField(path: string): void {
                     <li v-for="path in preview.diff.value.readonlyForSubject" :key="`ro-${path}`">
                         <button
                             type="button"
-                            class="rounded-[var(--radius-fb-input)] border border-fb-warning/40 bg-fb-warning/10 px-2 py-0.5 font-mono text-[11px] text-fb-foreground hover:bg-fb-warning/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                            class="fb-touch-target rounded-[var(--radius-fb-input)] border border-fb-warning/40 bg-fb-warning/10 px-2 py-0.5 font-mono text-[11px] text-fb-foreground hover:bg-fb-warning/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                             @click="handleFocusField(path)"
                         >
                             {{ path }}

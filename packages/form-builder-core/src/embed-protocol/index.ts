@@ -42,7 +42,7 @@ export interface EmbedMessage<T extends EmbedMessageType = EmbedMessageType> {
 }
 
 const CONTROL_OR_DELIMITER_RE = /[\x00-\x1F\x7F;]/;
-const ORIGIN_RE = /^(https?):\/\/(\[[0-9A-Fa-f:]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?$/;
+const ORIGIN_RE = /^(https?):\/\/(\[[0-9a-f:]+\]|[a-z0-9.-]+)(?::(\d{1,5}))?$/;
 const URL_SCHEME_RE = /^(https?):\/\/([^/?#\\]+)(?:[/?#].*)?$/;
 
 const VALID_MESSAGE_TYPES = new Set<EmbedMessageType>([

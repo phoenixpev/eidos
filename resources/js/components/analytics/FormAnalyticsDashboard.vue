@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef, useId } from 'vue';
+import { computed, shallowRef, useId, watch } from 'vue';
 import { sanitizeSameOriginUrl } from '../../engine/urlSafety';
 import type {
     AnalyticsQueryParams,
@@ -40,6 +40,15 @@ const localFrom = shallowRef(props.report.from);
 const localTo = shallowRef(props.report.to);
 const localVersion = shallowRef<string>(String(props.report.version));
 const localVariant = shallowRef<string>('');
+
+watch(
+    () => [props.report.from, props.report.to, props.report.version] as const,
+    ([nextFrom, nextTo, nextVersion]) => {
+        localFrom.value = nextFrom;
+        localTo.value = nextTo;
+        localVersion.value = String(nextVersion);
+    },
+);
 
 const integerFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
 const percentFormatter = new Intl.NumberFormat(undefined, {
@@ -256,6 +265,9 @@ function applyFilters(): void {
 
         <section class="space-y-2" aria-label="Step funnel">
             <h2 class="text-base font-semibold">Funnel</h2>
+            <p class="text-xs text-fb-muted">
+                <span aria-hidden="true">—</span> indicates suppressed data (not enough observations to protect privacy) or unavailable values.
+            </p>
             <div class="overflow-x-auto rounded-[var(--radius-fb-card)] border border-fb-border-subtle bg-fb-surface">
                 <table class="min-w-full border-collapse text-start text-sm">
                     <caption class="sr-only">Form step completion funnel</caption>
@@ -288,53 +300,28 @@ function applyFilters(): void {
                                 </div>
                             </td>
                             <td class="px-4 py-3 text-end tabular-nums">
-                                <span
-                                    v-if="step.suppressed || step.entered === null"
-                                    tabindex="0"
-                                    title="Not enough data"
-                                    aria-label="Not enough data"
-                                    class="cursor-help text-fb-muted"
-                                >—<span class="sr-only"> Not enough data</span></span>
+                                <span v-if="step.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="step.entered === null" class="text-fb-muted">—</span>
                                 <span v-else>{{ formatCount(step.entered, false) }}</span>
                             </td>
                             <td class="px-4 py-3 text-end tabular-nums">
-                                <span
-                                    v-if="step.suppressed || step.completed === null"
-                                    tabindex="0"
-                                    title="Not enough data"
-                                    aria-label="Not enough data"
-                                    class="cursor-help text-fb-muted"
-                                >—<span class="sr-only"> Not enough data</span></span>
+                                <span v-if="step.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="step.completed === null" class="text-fb-muted">—</span>
                                 <span v-else>{{ formatCount(step.completed, false) }}</span>
                             </td>
                             <td class="px-4 py-3 text-end tabular-nums">
-                                <span
-                                    v-if="step.suppressed || step.dropped === null"
-                                    tabindex="0"
-                                    title="Not enough data"
-                                    aria-label="Not enough data"
-                                    class="cursor-help text-fb-muted"
-                                >—<span class="sr-only"> Not enough data</span></span>
+                                <span v-if="step.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="step.dropped === null" class="text-fb-muted">—</span>
                                 <span v-else>{{ formatCount(step.dropped, false) }}</span>
                             </td>
                             <td class="px-4 py-3 text-end tabular-nums">
-                                <span
-                                    v-if="step.suppressed || step.dropRate === null"
-                                    tabindex="0"
-                                    title="Not enough data"
-                                    aria-label="Not enough data"
-                                    class="cursor-help text-fb-muted"
-                                >—<span class="sr-only"> Not enough data</span></span>
+                                <span v-if="step.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="step.dropRate === null" class="text-fb-muted">—</span>
                                 <span v-else>{{ formatPercent(step.dropRate, false) }}</span>
                             </td>
                             <td class="px-4 py-3 text-end tabular-nums">
-                                <span
-                                    v-if="step.suppressed || step.medianMs === null"
-                                    tabindex="0"
-                                    title="Not enough data"
-                                    aria-label="Not enough data"
-                                    class="cursor-help text-fb-muted"
-                                >—<span class="sr-only"> Not enough data</span></span>
+                                <span v-if="step.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="step.medianMs === null" class="text-fb-muted">—</span>
                                 <span v-else>{{ formatDuration(step.medianMs) }}</span>
                             </td>
                         </tr>
@@ -407,31 +394,38 @@ function applyFilters(): void {
                                 <span class="block font-mono text-[11px] font-normal text-fb-muted">{{ field.path }}</span>
                             </th>
                             <td class="px-4 py-3 text-end tabular-nums">
-                                <span v-if="field.suppressed || field.sessions === null" tabindex="0" title="Not enough data" aria-label="Not enough data" class="cursor-help text-fb-muted">—<span class="sr-only"> Not enough data</span></span>
+                                <span v-if="field.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="field.sessions === null" class="text-fb-muted">—</span>
                                 <span v-else>{{ formatCount(field.sessions, false) }}</span>
                             </td>
                             <td class="px-4 py-3 text-end tabular-nums">
-                                <span v-if="field.suppressed || field.medianDwellMs === null" tabindex="0" title="Not enough data" aria-label="Not enough data" class="cursor-help text-fb-muted">—<span class="sr-only"> Not enough data</span></span>
+                                <span v-if="field.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="field.medianDwellMs === null" class="text-fb-muted">—</span>
                                 <span v-else>{{ formatDuration(field.medianDwellMs) }}</span>
                             </td>
                             <td class="px-4 py-3 text-end tabular-nums">
-                                <span v-if="field.suppressed || field.p90DwellMs === null" tabindex="0" title="Not enough data" aria-label="Not enough data" class="cursor-help text-fb-muted">—<span class="sr-only"> Not enough data</span></span>
+                                <span v-if="field.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="field.p90DwellMs === null" class="text-fb-muted">—</span>
                                 <span v-else>{{ formatDuration(field.p90DwellMs) }}</span>
                             </td>
                             <td class="px-4 py-3 text-end tabular-nums">
-                                <span v-if="field.suppressed || field.errorRate === null" tabindex="0" title="Not enough data" aria-label="Not enough data" class="cursor-help text-fb-muted">—<span class="sr-only"> Not enough data</span></span>
+                                <span v-if="field.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="field.errorRate === null" class="text-fb-muted">—</span>
                                 <span v-else>{{ formatPercent(field.errorRate, false) }}</span>
                             </td>
                             <td class="px-4 py-3 text-end tabular-nums">
-                                <span v-if="field.suppressed || field.correctionRate === null" tabindex="0" title="Not enough data" aria-label="Not enough data" class="cursor-help text-fb-muted">—<span class="sr-only"> Not enough data</span></span>
+                                <span v-if="field.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="field.correctionRate === null" class="text-fb-muted">—</span>
                                 <span v-else>{{ formatPercent(field.correctionRate, false) }}</span>
                             </td>
                             <td class="px-4 py-3 text-end tabular-nums">
-                                <span v-if="field.suppressed || field.abandonedHere === null" tabindex="0" title="Not enough data" aria-label="Not enough data" class="cursor-help text-fb-muted">—<span class="sr-only"> Not enough data</span></span>
+                                <span v-if="field.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="field.abandonedHere === null" class="text-fb-muted">—</span>
                                 <span v-else>{{ formatCount(field.abandonedHere, false) }}</span>
                             </td>
                             <td class="px-4 py-3 text-xs text-fb-muted">
-                                <span v-if="field.suppressed || field.topRules.length === 0" tabindex="0" title="Not enough data" class="cursor-help">—<span v-if="field.suppressed" class="sr-only"> Not enough data</span></span>
+                                <span v-if="field.suppressed" class="text-fb-muted"><span aria-hidden="true">—</span><span class="sr-only">Not enough data</span></span>
+                                <span v-else-if="field.topRules.length === 0" class="text-fb-muted">—</span>
                                 <ul v-else class="space-y-0.5">
                                     <li v-for="rule in field.topRules.slice(0, 3)" :key="rule.rule">
                                         {{ rule.rule }} ({{ integerFormatter.format(rule.count) }})

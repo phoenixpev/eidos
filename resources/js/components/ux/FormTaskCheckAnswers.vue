@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue';
+import { computed, nextTick, shallowRef, useId, useTemplateRef, watch } from 'vue';
 import { cn } from '../../engine/cn';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
 import type { ReviewSummaryGroup, ReviewSummaryRow } from '../../types/ux';
@@ -30,12 +30,25 @@ const emit = defineEmits<{
 
 const markedComplete = shallowRef<boolean | null>(initialCompleted);
 const validationNotice = shallowRef<string>('');
+const validationNoticeId = useId();
+const completionWrapRef = useTemplateRef<HTMLElement>('completionWrapEl');
+
+watch(
+    () => [taskLabel, initialCompleted] as const,
+    ([, nextCompleted]) => {
+        markedComplete.value = nextCompleted;
+        validationNotice.value = '';
+    },
+);
 
 const title = computed<string>(() => `Check your answers: ${taskLabel}`);
 
-function handleSave(): void {
+async function handleSave(): Promise<void> {
     if (explicitCompletion && markedComplete.value === null) {
         validationNotice.value = 'Select whether you have completed this section.';
+        await nextTick();
+        const firstRadio = completionWrapRef.value?.querySelector<HTMLElement>('[role="radio"]');
+        firstRadio?.focus();
         return;
     }
     validationNotice.value = '';
@@ -52,12 +65,14 @@ function handleSave(): void {
             @change="emit('change', $event)"
         />
 
-        <div v-if="explicitCompletion" class="space-y-2">
+        <div v-if="explicitCompletion" ref="completionWrapEl" class="space-y-2">
             <FormTaskCompletionQuestion
                 v-model="markedComplete"
                 :disabled="submitting"
+                :aria-invalid="validationNotice ? 'true' : undefined"
+                :aria-describedby="validationNotice ? validationNoticeId : undefined"
             />
-            <p v-if="validationNotice" role="alert" class="text-sm font-medium text-fb-danger">
+            <p v-if="validationNotice" :id="validationNoticeId" role="alert" class="text-sm font-medium text-fb-danger">
                 {{ validationNotice }}
             </p>
         </div>

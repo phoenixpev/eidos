@@ -1,5 +1,6 @@
 import {
-    onBeforeUnmount,
+    getCurrentScope,
+    onScopeDispose,
     shallowRef,
     toValue,
     watch,
@@ -110,9 +111,9 @@ export function useEndpointHealth(
         } finally {
             if (activeAbort === controller) {
                 activeAbort = null;
-            }
-            if (!disposed) {
-                loading.value = false;
+                if (!disposed) {
+                    loading.value = false;
+                }
             }
         }
     }
@@ -232,13 +233,15 @@ export function useEndpointHealth(
         { immediate: options.immediate !== false },
     );
 
-    onBeforeUnmount(() => {
-        disposed = true;
-        if (activeAbort) {
-            activeAbort.abort();
-            activeAbort = null;
-        }
-    });
+    if (getCurrentScope()) {
+        onScopeDispose(() => {
+            disposed = true;
+            if (activeAbort) {
+                activeAbort.abort();
+                activeAbort = null;
+            }
+        });
+    }
 
     return {
         endpoint,

@@ -153,6 +153,17 @@ const layoutComponent = computed(() => {
     return registry.resolveLayout(containerNode.value.component);
 });
 
+const isTaskContainer = computed<boolean>(
+    () =>
+        containerNode.value?.component === 'task_group' ||
+        containerNode.value?.component === 'task',
+);
+
+const taskHint = computed<string | null>(() => {
+    const raw = containerNode.value?.props?.hint;
+    return typeof raw === 'string' && raw.trim().length > 0 ? raw.trim() : null;
+});
+
 const gridCellClasses = computed<string>(() =>
     cn(
         'min-w-0',
@@ -211,6 +222,35 @@ const gridCellClasses = computed<string>(() =>
                 :parent-readonly="containerState.readonly"
                 :row-scope="props.rowScope"
             />
+            <section
+                v-else-if="isTaskContainer"
+                :data-slot="containerNode.component === 'task_group' ? 'task-group' : 'task-section'"
+                :data-task-name="containerNode.name"
+                class="space-y-4"
+            >
+                <div v-if="containerNode.label || taskHint" class="space-y-1">
+                    <h3
+                        v-if="containerNode.label"
+                        class="text-base font-semibold text-fb-foreground"
+                    >
+                        {{ containerNode.label }}
+                    </h3>
+                    <p v-if="taskHint" class="text-sm text-fb-muted">
+                        {{ taskHint }}
+                    </p>
+                </div>
+                <div class="space-y-4">
+                    <FormNode
+                        v-for="child in containerNode.children"
+                        :key="child.path || child.name"
+                        :node="child"
+                        :parent-visible="containerState.visible"
+                        :parent-disabled="containerState.disabled"
+                        :parent-readonly="containerState.readonly"
+                        :row-scope="props.rowScope"
+                    />
+                </div>
+            </section>
             <div
                 v-else
                 role="note"

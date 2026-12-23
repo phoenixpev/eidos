@@ -44,6 +44,8 @@ import {
     watch,
 } from 'vue';
 import { useOptionalFormRuntime } from '../../composables/context';
+import { DEFAULT_MAX_RENDERED_GRAPH_NODES } from '../../composables/useDependencyGraph';
+import { usePreviewAs } from '../../composables/usePreviewAs';
 import { cn } from '../../engine/cn';
 import { evaluateCondition } from '../../engine/evaluateCondition';
 import { FormHttpError, formFetch, isAbortError } from '../../engine/http';
@@ -70,8 +72,10 @@ import { sanitizeSameOriginUrl } from '../../engine/urlSafety';
 import { DATA_SLOT, REPEATER_COMPONENTS } from '../../registry/constants';
 import type {
     ConditionAst,
+    DevToolingSchemaConfig,
     FieldSchema,
     FormSchema,
+    PreviewSubjectOption,
     RepeaterRowScope,
     SchemaNode,
 } from '../../types';
@@ -147,12 +151,22 @@ const props = withDefaults(
         forceEnable?: boolean;
         /** Optional custom autofill provider for unit tests or custom dev harnesses. */
         autofillHandler?: (seed?: number | null) => Promise<Record<string, unknown> | null>;
+        previewEndpoint?: string | null;
+        previewSubjectsEndpoint?: string | null;
+        previewPersonas?: readonly PreviewSubjectOption[];
+        previewAllowRealUsers?: boolean;
+        graphMaxRenderedNodes?: number;
     }>(),
     {
         runtime: null,
         defaultOpen: false,
         forceEnable: false,
         autofillHandler: undefined,
+        previewEndpoint: undefined,
+        previewSubjectsEndpoint: undefined,
+        previewPersonas: undefined,
+        previewAllowRealUsers: undefined,
+        graphMaxRenderedNodes: undefined,
     },
 );
 
@@ -166,6 +180,7 @@ const tabButtonRefs = useTemplateRef<HTMLButtonElement[]>('tabButtons');
 
 const isOpen = shallowRef<boolean>(props.defaultOpen);
 const activeTab = shallowRef<InspectorTabId>('state');
+const previewTabOpened = shallowRef<boolean>(false);
 const seedInput = shallowRef<string | number>('');
 const autofilling = shallowRef<boolean>(false);
 const autofillStatus = shallowRef<string>('');
@@ -233,6 +248,43 @@ const activeRuntime = computed<FormBuilderRuntime | null>(
 const schemaWithDev = computed<FormSchema | null>(
     () => activeRuntime.value?.schema.value ?? null,
 );
+
+const devToolingConfig = computed<DevToolingSchemaConfig | null>(() => {
+    const dev = schemaWithDev.value?.dev;
+    if (!dev || typeof dev !== 'object') {
+        return null;
+    }
+    return dev as FormDevConfig & DevToolingSchemaConfig;
+});
+
+const effectivePreviewEndpoint = computed<string | null>(
+    () => props.previewEndpoint ?? devToolingConfig.value?.previewEndpoint ?? null,
+);
+const effectivePreviewSubjectsEndpoint = computed<string | null>(
+    () => props.previewSubjectsEndpoint ?? devToolingConfig.value?.previewSubjectsEndpoint ?? null,
+);
+const effectivePreviewPersonas = computed<readonly PreviewSubjectOption[]>(
+    () => props.previewPersonas ?? devToolingConfig.value?.previewPersonas ?? [],
+);
+const effectivePreviewAllowRealUsers = computed<boolean>(
+    () => props.previewAllowRealUsers ?? devToolingConfig.value?.previewAllowRealUsers ?? true,
+);
+const effectiveGraphMaxRenderedNodes = computed<number>(
+    () =>
+        props.graphMaxRenderedNodes ??
+        devToolingConfig.value?.graphMaxRenderedNodes ??
+        DEFAULT_MAX_RENDERED_GRAPH_NODES,
+);
+
+const initialPreviewRuntime = props.runtime ?? injectedRuntime;
+const previewController = initialPreviewRuntime
+    ? usePreviewAs(initialPreviewRuntime, {
+          endpoint: () => effectivePreviewEndpoint.value,
+          subjectsEndpoint: () => effectivePreviewSubjectsEndpoint.value,
+          personas: () => effectivePreviewPersonas.value,
+          allowRealUsers: () => effectivePreviewAllowRealUsers.value,
+      })
+    : null;
 
 const isEnabled = computed<boolean>(
     () =>
@@ -383,6 +435,9 @@ function tabPanelId(id: InspectorTabId): string {
 
 function selectTab(id: InspectorTabId): void {
     activeTab.value = id;
+    if (id === 'preview-as') {
+        previewTabOpened.value = true;
+    }
 }
 
 function handleTabKeydown(event: KeyboardEvent, currentIndex: number): void {
@@ -406,7 +461,7 @@ function handleTabKeydown(event: KeyboardEvent, currentIndex: number): void {
         return;
     }
     event.preventDefault();
-    activeTab.value = targetTab.id;
+    selectTab(targetTab.id);
     void nextTick(() => {
         if (isUnmounted) {
             return;
@@ -1263,7 +1318,10 @@ async function handleAutofill(): Promise<void> {
             </div>
 
             <!-- Active Tab Panel -->
-            <div class="flex-1 overflow-auto p-3 text-xs">
+            <div
+                tabindex="0"
+                class="flex-1 overflow-auto p-3 text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fb-ring"
+            >
                 <!-- 1. State -->
                 <div
                     v-if="activeTab === 'state'"
@@ -1502,19 +1560,25 @@ async function handleAutofill(): Promise<void> {
 
                 <!-- 7. Preview as -->
                 <div
-                    v-else-if="activeTab === 'preview-as'"
+                    v-if="previewTabOpened"
+                    v-show="activeTab === 'preview-as'"
                     :id="tabPanelId('preview-as')"
                     role="tabpanel"
                     :aria-labelledby="tabButtonId('preview-as')"
                 >
                     <LazyPreviewAsPanel
                         :runtime="activeRuntime"
+                        :controller="previewController"
+                        :endpoint="effectivePreviewEndpoint"
+                        :subjects-endpoint="effectivePreviewSubjectsEndpoint"
+                        :personas="effectivePreviewPersonas"
+                        :allow-real-users="effectivePreviewAllowRealUsers"
                     />
                 </div>
 
                 <!-- 8. Dependency Graph -->
                 <div
-                    v-else-if="activeTab === 'graph' && schemaWithDev"
+                    v-if="activeTab === 'graph' && schemaWithDev"
                     :id="tabPanelId('graph')"
                     role="tabpanel"
                     :aria-labelledby="tabButtonId('graph')"
@@ -1523,6 +1587,7 @@ async function handleAutofill(): Promise<void> {
                         :schema="schemaWithDev"
                         :values="activeRuntime?.values"
                         :computed-variables="activeRuntime?.computedVariables?.value"
+                        :max-rendered-nodes="effectiveGraphMaxRenderedNodes"
                     />
                 </div>
             </div>

@@ -1,5 +1,11 @@
+import {
+    EMBED_MESSAGE_SOURCE,
+    EMBED_PROTOCOL_VERSION,
+    isSafeEmbedRedirectUrl,
+    isValidEmbedMessage,
+    isValidEmbedOrigin,
+} from '@eidos/form-builder-core/embed-protocol';
 import { getCurrentScope, onScopeDispose, readonly, shallowRef, type Ref } from 'vue';
-import { isPlainObject } from '../engine/path';
 import type {
     EmbedBridgeOptions,
     EmbedMessage,
@@ -7,105 +13,17 @@ import type {
     EmbedPayloads,
 } from '../types/ux';
 
-export const EMBED_MESSAGE_SOURCE = 'vendor-form-builder' as const;
-export const EMBED_PROTOCOL_VERSION = 1 as const;
-const DEFAULT_MIN_HEIGHT = 200;
-const CONTROL_OR_DELIMITER_RE = /[\x00-\x1F\x7F;]/;
+export {
+    EMBED_MESSAGE_SOURCE,
+    EMBED_PROTOCOL_VERSION,
+    isSafeEmbedRedirectUrl,
+    isValidEmbedMessage,
+    isValidEmbedOrigin,
+};
 
-const VALID_MESSAGE_TYPES = new Set<EmbedMessageType>([
-    'ready',
-    'resize',
-    'step-change',
-    'validation-failed',
-    'submit-success',
-    'submit-error',
-    'redirect',
-    'prefill',
-    'set-locale',
-    'request-resize',
-]);
+const DEFAULT_MIN_HEIGHT = 200;
 
 const HOST_ONLY_MESSAGE_TYPES = new Set<EmbedMessageType>(['prefill']);
-
-/**
- * Validates that a string is an exact `http:` or `https:` origin with no wildcard,
- * path, query, fragment, credentials, semicolon, or control characters.
- */
-export function isValidEmbedOrigin(rawOrigin: string | null | undefined): rawOrigin is string {
-    if (typeof rawOrigin !== 'string') {
-        return false;
-    }
-    const trimmed = rawOrigin.trim();
-    if (
-        trimmed.length === 0 ||
-        trimmed !== rawOrigin ||
-        trimmed === '*' ||
-        trimmed.includes('*') ||
-        CONTROL_OR_DELIMITER_RE.test(trimmed)
-    ) {
-        return false;
-    }
-    try {
-        const parsed = new URL(trimmed);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            return false;
-        }
-        if (parsed.username !== '' || parsed.password !== '') {
-            return false;
-        }
-        return parsed.origin === trimmed && parsed.origin !== 'null';
-    } catch {
-        return false;
-    }
-}
-
-/**
- * Validates that a redirect URL uses strictly `http:` or `https:` with no control characters
- * or embedded credentials. Rejects `javascript:`, `data:`, `vbscript:`, etc.
- */
-export function isSafeEmbedRedirectUrl(rawUrl: string | null | undefined): rawUrl is string {
-    if (typeof rawUrl !== 'string' || rawUrl.length === 0 || CONTROL_OR_DELIMITER_RE.test(rawUrl)) {
-        return false;
-    }
-    if (rawUrl.trim() !== rawUrl || rawUrl.includes('\\')) {
-        return false;
-    }
-    try {
-        const parsed = new URL(rawUrl);
-        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            return false;
-        }
-        return parsed.username === '' && parsed.password === '';
-    } catch {
-        return false;
-    }
-}
-
-export function isValidEmbedMessage(
-    data: unknown,
-    expectedInstance: string,
-    expectedFormKey: string | null = null,
-): data is EmbedMessage {
-    if (!isPlainObject(data)) {
-        return false;
-    }
-    if (data.source !== EMBED_MESSAGE_SOURCE || data.version !== EMBED_PROTOCOL_VERSION) {
-        return false;
-    }
-    if (typeof data.instance !== 'string' || data.instance !== expectedInstance) {
-        return false;
-    }
-    if (typeof data.formKey !== 'string' || data.formKey.length === 0) {
-        return false;
-    }
-    if (expectedFormKey !== null && data.formKey !== expectedFormKey) {
-        return false;
-    }
-    if (typeof data.type !== 'string' || !VALID_MESSAGE_TYPES.has(data.type as EmbedMessageType)) {
-        return false;
-    }
-    return isPlainObject(data.payload);
-}
 
 type MessageCallback<T extends EmbedMessageType> = (payload: EmbedPayloads[T]) => void;
 
@@ -116,7 +34,7 @@ export interface UseEmbedBridgeReturn {
     formKey: string | null;
     post: <T extends EmbedMessageType>(type: T, payload: EmbedPayloads[T]) => boolean;
     onMessage: <T extends EmbedMessageType>(type: T, cb: MessageCallback<T>) => () => void;
-    emitResize: (overrideHeight?: number) => boolean;
+    emitResize: (overrideHeight?: number, force?: boolean) => boolean;
     requestResize: () => boolean;
     startResizeObserver: (target?: HTMLElement | null) => void;
     stopResizeObserver: () => void;
@@ -187,7 +105,7 @@ export function useEmbedBridge(options: EmbedBridgeOptions = {}): UseEmbedBridge
         return true;
     }
 
-    function emitResize(overrideHeight?: number): boolean {
+    function emitResize(overrideHeight?: number, force = false): boolean {
         if (typeof document === 'undefined') {
             return false;
         }
@@ -196,7 +114,7 @@ export function useEmbedBridge(options: EmbedBridgeOptions = {}): UseEmbedBridge
                 ? overrideHeight
                 : (observedEl?.scrollHeight ?? document.documentElement.scrollHeight);
         const clamped = Math.max(minHeight, Math.ceil(rawHeight));
-        if (lastPostedHeight >= 0 && Math.abs(clamped - lastPostedHeight) < 1) {
+        if (!force && lastPostedHeight >= 0 && Math.abs(clamped - lastPostedHeight) < 1) {
             return false;
         }
         lastPostedHeight = clamped;
@@ -204,7 +122,7 @@ export function useEmbedBridge(options: EmbedBridgeOptions = {}): UseEmbedBridge
     }
 
     function requestResize(): boolean {
-        return emitResize();
+        return emitResize(undefined, true);
     }
 
     function scheduleResizeEmit(): void {
@@ -261,7 +179,7 @@ export function useEmbedBridge(options: EmbedBridgeOptions = {}): UseEmbedBridge
         }
         const msg = event.data;
         if (msg.type === 'request-resize') {
-            emitResize();
+            emitResize(undefined, true);
         }
         options.onEvent?.(msg.type, msg.payload);
         const set = listeners.get(msg.type);

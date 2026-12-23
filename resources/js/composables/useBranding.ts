@@ -299,9 +299,17 @@ export function useBranding(options: UseBrandingOptions): UseBrandingReturn {
             return;
         }
         const el = toValue(options.rootEl) ?? document.documentElement;
-        const hasDarkAncestor = Boolean(el.closest('.dark'));
-        const prefersDark = mediaQuery?.matches === true;
-        detectedDark.value = hasDarkAncestor || prefersDark;
+        const darkAncestor = el.closest('.dark, [data-theme="dark"]');
+        const lightAncestor = el.closest('.light, [data-theme="light"]');
+        if (lightAncestor && (!darkAncestor || darkAncestor.contains(lightAncestor))) {
+            detectedDark.value = false;
+            return;
+        }
+        if (darkAncestor) {
+            detectedDark.value = true;
+            return;
+        }
+        detectedDark.value = mediaQuery?.matches === true;
     }
 
     const onMediaChange = (): void => {
@@ -321,7 +329,7 @@ export function useBranding(options: UseBrandingOptions): UseBrandingReturn {
             });
             mutationObserver.observe(document.documentElement, {
                 attributes: true,
-                attributeFilter: ['class'],
+                attributeFilter: ['class', 'data-theme'],
             });
         }
     }
@@ -335,7 +343,7 @@ export function useBranding(options: UseBrandingOptions): UseBrandingReturn {
                 while (cursor && cursor !== document.documentElement) {
                     mutationObserver.observe(cursor, {
                         attributes: true,
-                        attributeFilter: ['class'],
+                        attributeFilter: ['class', 'data-theme'],
                     });
                     cursor = cursor.parentElement;
                 }

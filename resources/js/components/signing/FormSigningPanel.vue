@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, shallowRef, useId } from 'vue';
+import { computed, shallowRef, useId, useTemplateRef } from 'vue';
 import { useSigningSession } from '../../composables/useSigningSession';
+import { cloneValue } from '../../engine/path';
 import type { FormSchema } from '../../types/schema';
 import type { SigningSessionProps } from '../../types/signing';
 import FormRenderer from '../core/FormRenderer.vue';
@@ -26,6 +27,7 @@ const consentChecked = shallowRef(false);
 const consentError = shallowRef<string | null>(null);
 const declineOpen = shallowRef(false);
 const typedSignature = shallowRef(props.signing.signer.name || '');
+const signerFormRef = useTemplateRef<InstanceType<typeof FormRenderer>>('signerFormRef');
 
 const session = useSigningSession(() => props.signing, {
     signUrl: props.signUrl,
@@ -51,6 +53,16 @@ const fullSignerSchema = computed<FormSchema | null>(() => {
     return null;
 });
 
+const fieldErrorEntries = computed<Array<{ path: string; message: string }>>(() => {
+    const entries: Array<{ path: string; message: string }> = [];
+    for (const [path, messages] of Object.entries(session.fieldErrors.value)) {
+        if (messages.length > 0 && messages[0]) {
+            entries.push({ path, message: messages[0] });
+        }
+    }
+    return entries;
+});
+
 async function handleSignSubmit(): Promise<void> {
     if (session.envelopeChanged.value || session.expired.value || session.processing.value) {
         return;
@@ -60,12 +72,31 @@ async function handleSignSubmit(): Promise<void> {
         return;
     }
     consentError.value = null;
-    await session.sign(
-        typedSignature.value.trim().length > 0
-            ? { signature_name: typedSignature.value.trim() }
-            : {},
-        true,
-    );
+
+    let payloadValues: Record<string, unknown>;
+    if (fullSignerSchema.value) {
+        const runtime = signerFormRef.value?.runtime;
+        if (!runtime) {
+            consentError.value = 'Signer form is still loading. Please try again.';
+            return;
+        }
+        const valid = await runtime.validateFields();
+        if (!valid) {
+            consentError.value = 'Please correct the highlighted fields before signing.';
+            return;
+        }
+        payloadValues = cloneValue(runtime.values);
+    } else {
+        payloadValues =
+            typedSignature.value.trim().length > 0
+                ? { signature_name: typedSignature.value.trim() }
+                : {};
+    }
+
+    const ok = await session.sign(payloadValues, true);
+    if (!ok && fullSignerSchema.value && Object.keys(session.fieldErrors.value).length > 0) {
+        signerFormRef.value?.runtime?.setErrors(session.fieldErrors.value);
+    }
 }
 
 async function handleDecline(reason: string): Promise<void> {
@@ -89,7 +120,7 @@ async function handleDecline(reason: string): Promise<void> {
 
         <template v-else>
             <div v-if="fullSignerSchema" class="space-y-4">
-                <FormRenderer :schema="fullSignerSchema" />
+                <FormRenderer ref="signerFormRef" :schema="fullSignerSchema" />
             </div>
 
             <div v-else class="space-y-1.5">
@@ -106,12 +137,17 @@ async function handleDecline(reason: string): Promise<void> {
             </div>
 
             <div
-                v-if="session.error.value || consentError"
+                v-if="session.error.value || consentError || fieldErrorEntries.length > 0"
                 :id="consentErrorId"
                 role="alert"
-                class="rounded-[var(--radius-fb-input)] border border-fb-danger/40 bg-fb-danger/5 px-3.5 py-2.5 text-sm text-fb-danger"
+                class="space-y-1.5 rounded-[var(--radius-fb-input)] border border-fb-danger/40 bg-fb-danger/5 px-3.5 py-2.5 text-sm text-fb-danger"
             >
-                {{ consentError || session.error.value }}
+                <p>{{ consentError || session.error.value }}</p>
+                <ul v-if="fieldErrorEntries.length > 0" class="list-disc space-y-0.5 ps-5 text-xs">
+                    <li v-for="entry in fieldErrorEntries" :key="entry.path">
+                        <span class="font-medium">{{ entry.path }}:</span> {{ entry.message }}
+                    </li>
+                </ul>
             </div>
 
             <form class="space-y-5" novalidate @submit.prevent="handleSignSubmit">

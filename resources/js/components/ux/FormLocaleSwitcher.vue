@@ -37,6 +37,7 @@ const emit = defineEmits<{
 }>();
 
 const labelId = useId();
+const valueId = useId();
 const triggerId = useId();
 
 const activeOption = computed<LocaleOption | null>(
@@ -67,11 +68,11 @@ function handleUpdate(raw: unknown): void {
         >
             <SelectTrigger
                 :id="triggerId"
-                :aria-labelledby="labelId"
+                :aria-labelledby="`${labelId} ${valueId}`"
                 :aria-busy="switching ? 'true' : undefined"
                 class="fb-touch-target inline-flex min-w-32 items-center justify-between gap-2 rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-sm text-fb-foreground hover:bg-fb-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-60"
             >
-                <SelectValue :placeholder="label">
+                <SelectValue :id="valueId" :placeholder="label">
                     <span v-if="activeOption" :lang="activeOption.code">
                         {{ activeOption.endonym }}
                     </span>
