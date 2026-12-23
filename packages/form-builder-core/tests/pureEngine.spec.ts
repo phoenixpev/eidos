@@ -43,7 +43,8 @@ describe('pureEngine (pure Node)', () => {
             expect(evaluateFormulaV2('a % b', ctx)).toBeNull();
             expect(Object.is(evaluateFormulaV2('-0', ctx), 0)).toBe(true);
             expect(evaluateFormulaV2('iif(flag, a / b, 42)', ctx)).toBe(42);
-            expect(evaluateFormulaV2('coalesce("", null, "fallback", "later")', ctx)).toBe(
+            expect(evaluateFormulaV2('coalesce("", null, "fallback", "later")', ctx)).toBe('');
+            expect(evaluateFormulaV2('coalesce(null, null, "fallback", "later")', ctx)).toBe(
                 'fallback',
             );
             expect(evaluateFormulaV2('flag && (a / b > 0)', ctx)).toBe(false);

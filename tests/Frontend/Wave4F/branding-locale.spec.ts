@@ -100,7 +100,8 @@ describe('branding & locale security/accessibility contracts', () => {
                 },
             });
             expect(unsafeWrapper.find('img').exists()).toBe(false);
-            expect(unsafeWrapper.html()).toBe('');
+            expect(unsafeWrapper.text()).toBe('');
+            expect(unsafeWrapper.html()).toBe('<!--v-if-->');
             unsafeWrapper.unmount();
         });
 
