@@ -30,6 +30,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\URL;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use InvalidArgumentException;
 use SensitiveParameter;
 
 final class TempUploadStore
@@ -1060,7 +1061,11 @@ final class TempUploadStore
         }
 
         $targetDisk = $disk !== null && $disk !== '' ? $disk : $this->defaultPermanentDisk();
-        $targetDir = $this->normalizeDirectory($directory !== null && $directory !== '' ? $directory : 'uploads');
+        $targetDir = $this->normalizeDirectory($directory !== null && $directory !== '' ? $directory : 'uploads', 'uploads');
+        $tenantSegment = TenantContext::pathSegment($tenantId);
+        if ($tenantSegment !== null && ! in_array($tenantSegment, explode('/', $targetDir), true)) {
+            $targetDir = $this->normalizePath($targetDir.'/'.$tenantSegment);
+        }
 
         $rawExtension = strtolower(pathinfo($storedPath, PATHINFO_EXTENSION));
         $safeExtension = $this->isSafeStorageExtension($rawExtension) ? $rawExtension : '';
@@ -1589,11 +1594,22 @@ final class TempUploadStore
         return $this->normalizePath($dir.'/'.$uuid.'.meta.json');
     }
 
-    private function normalizeDirectory(string $directory): string
+    private function normalizeDirectory(string $directory, string $fallback = 'form-builder/tmp'): string
     {
-        $normalized = trim($this->normalizePath($directory), '/');
+        if (str_contains($directory, "\0")) {
+            throw new InvalidArgumentException('Upload directory must not contain null bytes.');
+        }
 
-        return $normalized !== '' ? $normalized : 'form-builder/tmp';
+        $normalized = trim($this->normalizePath($directory), '/');
+        if ($normalized === '') {
+            return $fallback;
+        }
+
+        if (str_contains('/'.$normalized.'/', '/../')) {
+            throw new InvalidArgumentException('Upload directory must not contain path traversal segments.');
+        }
+
+        return $normalized;
     }
 
     private function normalizePath(string $path): string

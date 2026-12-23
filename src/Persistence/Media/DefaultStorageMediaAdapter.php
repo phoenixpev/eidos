@@ -6,6 +6,7 @@ namespace Eidos\Forms\Persistence\Media;
 
 use Eidos\Forms\Contracts\MediaLibraryAdapterContract;
 use Eidos\Forms\Persistence\FormTransactionManager;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Filesystem\Filesystem;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Storage;
@@ -79,6 +80,10 @@ final class DefaultStorageMediaAdapter implements MediaLibraryAdapterContract
             ? $meta->targetDisk
             : $this->defaultDisk;
         $targetDirectory = $this->normalizeDirectory($meta->targetDirectory ?? $this->defaultDirectory);
+        $tenantSegment = TenantContext::pathSegment($meta->tenantId);
+        if ($tenantSegment !== null && ! in_array($tenantSegment, explode('/', $targetDirectory), true)) {
+            $targetDirectory = $this->normalizePath($targetDirectory.'/'.$tenantSegment);
+        }
 
         $extension = $this->resolveSafeExtension($meta->tempPath, $meta->originalName);
         $targetPath = $this->normalizePath(

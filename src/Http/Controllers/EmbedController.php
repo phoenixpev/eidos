@@ -38,8 +38,6 @@ use Throwable;
  */
 final class EmbedController
 {
-    public const string EMBED_OWNER_KEY_ATTRIBUTE = 'form_builder_embed_owner_key';
-
     public function __construct(
         private readonly Container $container,
         private readonly EmbedPolicy $policy,

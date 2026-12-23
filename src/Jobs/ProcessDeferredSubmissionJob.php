@@ -189,7 +189,7 @@ final class ProcessDeferredSubmissionJob implements ShouldQueue
                 ? $container->make(UndoSendCoordinator::class)
                 : new UndoSendCoordinator($store, container: $container);
 
-            if (! $undoSend->claimLinkedSubmissionForProcessing($claimed)) {
+            if (! $undoSend->claimLinkedSubmissionForProcessing($claimed, $decoded)) {
                 $this->logEvent($container, 'warning', 'Deferred submission aborted because linked form submission was cancelled.', [
                     ...$this->correlationContext($claimed),
                     'reason_code' => 'cancelled',

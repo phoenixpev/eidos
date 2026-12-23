@@ -1618,7 +1618,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                     :class="
                         cn(
                             'flex flex-wrap items-center gap-4 sm:flex-nowrap',
-                            isControlDisabled && 'opacity-60',
+                            isControlDisabled && 'cursor-not-allowed',
                         )
                     "
                     @dragenter.prevent="handleDragOver"
@@ -1641,6 +1641,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                         :class="
                             cn(
                                 'border-fb-border bg-fb-surface-muted focus-visible:ring-fb-ring relative flex size-20 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-dashed transition-colors motion-safe:duration-150 disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2',
+                                disabled && 'opacity-60',
                                 isDragging && 'border-fb-primary bg-fb-primary/5',
                                 invalid && 'border-fb-danger',
                             )
@@ -1683,7 +1684,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                         <svg
                             v-else-if="!avatarPreviewUrl"
                             aria-hidden="true"
-                            class="text-fb-muted size-7"
+                            :class="cn('text-fb-muted size-7', readonly && !disabled && 'opacity-60')"
                             viewBox="0 0 24 24"
                             fill="none"
                             stroke="currentColor"
@@ -1709,7 +1710,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                                 "
                                 :aria-describedby="mergeDescribedBy(describedBy)"
                                 :aria-invalid="invalid"
-                                class="fb-touch-target border-fb-border bg-fb-surface text-fb-foreground hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center rounded-[var(--radius-fb-input)] border px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2"
+                                class="fb-touch-target border-fb-border bg-fb-surface text-fb-foreground enabled:hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center rounded-[var(--radius-fb-input)] border px-3 py-1.5 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"
                                 @click="openFilePicker"
                                 @blur="emit('blur', $event)"
                                 @focus="emit('focus', $event)"
@@ -1781,10 +1782,18 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                     <div
                         :class="
                             cn(
-                                'border-fb-border bg-fb-surface-muted/30 flex flex-col items-center justify-center gap-2 rounded-[var(--radius-fb-card)] border-2 border-dashed px-4 py-6 text-center transition-colors motion-safe:duration-150',
-                                isDragging && 'border-fb-primary bg-fb-primary/5',
-                                invalid && 'border-fb-danger',
-                                isControlDisabled && 'cursor-not-allowed opacity-60',
+                                'flex flex-col items-center justify-center gap-2 rounded-[var(--radius-fb-card)] border-2 border-dashed px-4 py-6 text-center transition-colors motion-safe:duration-150',
+                                isControlDisabled
+                                    ? 'bg-fb-surface-muted/60 cursor-not-allowed'
+                                    : 'bg-fb-surface-muted/30',
+                                isDragging && 'bg-fb-primary/5',
+                                invalid
+                                    ? 'border-fb-danger'
+                                    : isDragging
+                                      ? 'border-fb-primary'
+                                      : isControlDisabled
+                                        ? 'border-fb-border-subtle'
+                                        : 'border-fb-border',
                                 'focus-within:ring-fb-ring focus-within:ring-2',
                             )
                         "
@@ -1796,7 +1805,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                     >
                         <svg
                             aria-hidden="true"
-                            class="text-fb-muted size-6"
+                            :class="cn('text-fb-muted size-6', isControlDisabled && 'opacity-60')"
                             viewBox="0 0 24 24"
                             fill="none"
                             stroke="currentColor"
@@ -1823,7 +1832,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                                     :aria-describedby="mergeDescribedBy(describedBy)"
                                     :aria-invalid="invalid"
                                     data-slot="field-input"
-                                    class="fb-touch-target text-fb-primary focus-visible:ring-fb-ring rounded-sm font-medium underline-offset-4 hover:underline disabled:cursor-not-allowed focus-visible:outline-none focus-visible:ring-2"
+                                    class="fb-touch-target text-fb-primary focus-visible:ring-fb-ring rounded-sm font-medium underline-offset-4 enabled:hover:underline disabled:cursor-not-allowed disabled:no-underline disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"
                                     @click="openFilePicker"
                                     @blur="emit('blur', $event)"
                                     @focus="emit('focus', $event)"
