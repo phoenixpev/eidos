@@ -38,6 +38,7 @@ use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Exceptions\MissingFieldDependencyException;
 use Eidos\Forms\Exceptions\QuizAttemptException;
 use Eidos\Forms\Exceptions\ResumableUploadException;
+use Eidos\Forms\Exceptions\UploadScanBlockedException;
 use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Facades\Payments;
 use Eidos\Forms\Fields\CheckboxGroup;
@@ -97,6 +98,7 @@ use Eidos\Forms\Validation\FormValidator;
 use Eidos\Forms\Validation\Rules\ValidAnnotationLayer;
 use Eidos\Forms\Validation\Rules\ValidXml;
 use Eidos\Forms\Validation\Rules\ValidYaml;
+use Illuminate\Cache\ArrayStore;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
@@ -505,7 +507,8 @@ final class W4EQuizForm extends AbstractForm
                     Option::make('b', 'Beta'),
                     Option::make('c', 'Gamma')->correct(),
                 ])
-                ->points(2.0),
+                ->points(2.0)
+                ->saveWhen(false),
             MultiSelect::make('multi')
                 ->label('Multi')
                 ->options([
@@ -513,7 +516,8 @@ final class W4EQuizForm extends AbstractForm
                     Option::make('y', 'Y')->correct(),
                     Option::make('z', 'Z'),
                 ])
-                ->points(2.0),
+                ->points(2.0)
+                ->saveWhen(false),
         ];
     }
 
@@ -1670,7 +1674,7 @@ it('grades CheckboxGroup and MultiSelect via Option::correct(), applies locked_a
     $attempt->refresh();
     $project->refresh();
 
-    expect($attempt->status)->toBe('submitted')
+    expect($attempt->status)->toBe('graded')
         ->and($attempt->score_raw)->toBe(5.0)
         ->and($attempt->score_max)->toBe(5.0)
         ->and($attempt->score_percent)->toBe(100.0)
@@ -1785,12 +1789,12 @@ it('preserves original image on rollback when redactOriginal() is enabled and re
     expect(Storage::disk('local')->exists($cleanPath))->toBeTrue()
         ->and($cleanUpload->fresh()?->status)->toBe(TempUploadStatus::Clean);
 
-    // Unready upload (uploaded + pending scan) is rejected by annotation guard.
+    // Pending scan upload is blocked fail-closed by ScanCoordinator before annotation rendering.
     W4EAnnotatedForm::$throwInHandle = false;
     $pendingToken = 'tmp_'.strtolower((string) Str::uuid());
     $pendingPath = 'form-builder/tmp/'.substr($pendingToken, 4).'.png';
     Storage::disk('local')->put($pendingPath, $png);
-    $ledger->create(new TempUploadData(
+    $pendingUpload = $ledger->create(new TempUploadData(
         token: $pendingToken,
         formKey: 'w4e-annotated',
         fieldPath: 'photo',
@@ -1817,6 +1821,46 @@ it('preserves original image on rollback when redactOriginal() is enabled and re
         W4EAnnotatedForm::make()->submit(w4eMakeRequest($user, $pendingReqToken, [
             'photo' => ['token' => $pendingToken, 'annotation' => $layer],
         ]));
+        test()->fail('Expected UploadScanBlockedException for pending scan upload.');
+    } catch (UploadScanBlockedException $exception) {
+        expect($exception->statusCode)->toBe(422)
+            ->and($exception->errorCode)->toBe(UploadScanBlockedException::ERROR_CODE)
+            ->and($exception->translationKey)->toBe('upload.scan_pending');
+    }
+    expect(Storage::disk('local')->exists($pendingPath))->toBeTrue()
+        ->and($pendingUpload->fresh()?->status)->toBe(TempUploadStatus::Uploaded);
+
+    // Unready non-pending upload (uploaded + failed scan_status while form scanning is disabled) is rejected by annotation guard.
+    $unreadyToken = 'tmp_'.strtolower((string) Str::uuid());
+    $unreadyPath = 'form-builder/tmp/'.substr($unreadyToken, 4).'.png';
+    Storage::disk('local')->put($unreadyPath, $png);
+    $ledger->create(new TempUploadData(
+        token: $unreadyToken,
+        formKey: 'w4e-annotated',
+        fieldPath: 'photo',
+        ownerKey: $ownerKey,
+        disk: 'local',
+        path: $unreadyPath,
+        originalName: 'unready.png',
+        size: strlen($png),
+        expiresAt: CarbonImmutable::now('UTC')->addHours(24),
+        status: TempUploadStatus::Uploaded,
+        clientMime: 'image/png',
+        detectedMime: 'image/png',
+        extension: 'png',
+        checksumSha256: $sha256,
+        scanStatus: 'failed',
+        meta: ['width' => 32, 'height' => 32],
+    ));
+
+    $unreadyReqToken = w4eIssueToken(W4EAnnotatedForm::class, 'w4e-annotated', $ownerKey, [
+        'allowedUploads' => ['photo'],
+    ]);
+
+    try {
+        W4EAnnotatedForm::make()->submit(w4eMakeRequest($user, $unreadyReqToken, [
+            'photo' => ['token' => $unreadyToken, 'annotation' => $layer],
+        ]));
         test()->fail('Expected AnnotationRenderFailedException for unready upload.');
     } catch (AnnotationRenderFailedException $exception) {
         expect($exception->statusCode)->toBe(422)
@@ -1840,13 +1884,26 @@ it('maps LockTimeoutException to 409 in TusUploadDriver::appendChunk/abort and T
         'path' => 'form-builder/tus/lock-test.bin',
         'upload_length' => 10,
         'upload_offset' => 0,
+        'metadata' => [],
         'expires_at' => CarbonImmutable::now('UTC')->addHours(2),
     ]);
 
-    Cache::partialMock()
-        ->shouldReceive('lock')
-        ->with("fb:tus:{$session->id}", Mockery::any())
-        ->andReturn(w4eTimeoutLock());
+    $targetLockKey = "fb:tus:{$session->id}";
+    Cache::extend('w4e_timeout', fn () => Cache::repository(new class($targetLockKey) extends ArrayStore
+    {
+        public function __construct(private readonly string $targetLockKey) {}
+
+        public function lock($name, $seconds = 0, $owner = null)
+        {
+            if ($name === $this->targetLockKey) {
+                return w4eTimeoutLock();
+            }
+
+            return parent::lock($name, $seconds, $owner);
+        }
+    }));
+    config()->set('cache.stores.w4e_timeout', ['driver' => 'w4e_timeout']);
+    config()->set('cache.default', 'w4e_timeout');
 
     $driver = app(TusUploadDriver::class);
     $stream = fopen('php://temp', 'r+b');
@@ -1906,6 +1963,7 @@ it('preserves per-form FileScanningConfig overrides on async finalization and do
         'path' => 'form-builder/tus/async.bin',
         'upload_length' => 500,
         'upload_offset' => 500,
+        'metadata' => [],
         'expires_at' => CarbonImmutable::now('UTC')->addHours(2),
     ]);
 
@@ -2030,12 +2088,18 @@ it('verifies S3MultipartUploadDriver s3_completed headObject shortcut, NoSuchUpl
         'status' => UploadSessionStatus::Active,
         'metadata' => [],
     ]);
-    expect(static fn () => app(FinalizeResumableUpload::class)->runFinalization(
-        session: $revertSession,
-        request: new CompleteUploadRequest(acceptedTypes: ['text/plain']),
-        ownerKey: 'user:1',
-        alreadyClaimed: false,
-    ))->toThrow(RuntimeException::class, 'Transient S3 outage');
+    try {
+        app(FinalizeResumableUpload::class)->runFinalization(
+            session: $revertSession,
+            request: new CompleteUploadRequest(acceptedTypes: ['text/plain']),
+            ownerKey: 'user:1',
+            alreadyClaimed: false,
+        );
+        test()->fail('Expected RuntimeException on transient S3 outage.');
+    } catch (RuntimeException $exception) {
+        expect($exception->getMessage())->toBe('Failed to complete S3 multipart upload.')
+            ->and($exception->getPrevious()?->getMessage())->toBe('Transient S3 outage');
+    }
     expect($revertSession->fresh()?->status)->toBe(UploadSessionStatus::Active);
 
     // Sync runFinalization() marks failed after s3_completed === true on unexpected Throwable.
@@ -2047,12 +2111,18 @@ it('verifies S3MultipartUploadDriver s3_completed headObject shortcut, NoSuchUpl
         'status' => UploadSessionStatus::Active,
         'metadata' => ['s3_completed' => true],
     ]);
-    expect(static fn () => app(FinalizeResumableUpload::class)->runFinalization(
-        session: $failAfterComplete,
-        request: new CompleteUploadRequest(acceptedTypes: ['text/plain']),
-        ownerKey: 'user:1',
-        alreadyClaimed: false,
-    ))->toThrow(RuntimeException::class, 'HeadObject outage after complete');
+    try {
+        app(FinalizeResumableUpload::class)->runFinalization(
+            session: $failAfterComplete,
+            request: new CompleteUploadRequest(acceptedTypes: ['text/plain']),
+            ownerKey: 'user:1',
+            alreadyClaimed: false,
+        );
+        test()->fail('Expected RuntimeException on HeadObject outage after complete.');
+    } catch (RuntimeException $exception) {
+        expect($exception->getMessage())->toBe('Failed to complete S3 multipart upload.')
+            ->and($exception->getPrevious()?->getMessage())->toBe('HeadObject outage after complete');
+    }
     expect($failAfterComplete->fresh()?->status)->toBe(UploadSessionStatus::Failed)
         ->and($failAfterComplete->fresh()?->error)->toBe('finalize_failed');
 });
@@ -2124,15 +2194,23 @@ it('releases expired holds across multiple pools in ascending pool_id order and 
 
     /** @var list<int> $expiredLookupOrder */
     $expiredLookupOrder = [];
-    DB::listen(static function (QueryExecuted $query) use (&$expiredLookupOrder, $lowRow, $highRow): void {
+    /** @var list<int> $holdLookupOrder */
+    $holdLookupOrder = [];
+    DB::listen(static function (QueryExecuted $query) use (&$expiredLookupOrder, &$holdLookupOrder, $lowRow, $highRow): void {
         if (
             str_starts_with(strtolower(ltrim($query->sql)), 'select ')
             && str_contains($query->sql, 'expires_at')
             && str_contains($query->sql, 'pool_id')
         ) {
             foreach ($query->bindings as $binding) {
-                if (is_int($binding) && in_array($binding, [$lowRow->id, $highRow->id], true)) {
+                if (! is_int($binding) || ! in_array($binding, [$lowRow->id, $highRow->id], true)) {
+                    continue;
+                }
+
+                if (str_contains($query->sql, '<=')) {
                     $expiredLookupOrder[] = $binding;
+                } elseif (str_contains($query->sql, ' > ')) {
+                    $holdLookupOrder[] = $binding;
                 }
             }
         }
@@ -2145,7 +2223,8 @@ it('releases expired holds across multiple pools in ascending pool_id order and 
     ], ClaimantRef::forSession('u3', 'r3', 'form'));
 
     expect($claims)->toHaveCount(2)
-        ->and($expiredLookupOrder)->toBe([$lowRow->id, $highRow->id]);
+        ->and($expiredLookupOrder)->toBe([$lowRow->id, $highRow->id])
+        ->and($holdLookupOrder)->toBe([$lowRow->id, $highRow->id]);
 
     // Both expired holds released and confirmed_count incremented by exactly 1 (never double-incremented to 2).
     $lowRow->refresh();
@@ -2349,13 +2428,38 @@ it('does not emit duplicate payment_guest_missing_bot_detection when payment_bot
 it('uses Condition::contains for multi-select Combobox companion other() in both SchemaSerializer and AbstractForm::expandCompanionNodesForServer', function (): void {
     $form = new W4EComboboxCompanionForm;
 
-    // SchemaSerializer output.
-    $serialized = app(SchemaSerializer::class)->serialize($form);
-    $serializedCompanion = collect($serialized['schema'])->firstWhere('name', 'tags_other');
-    expect($serializedCompanion)->not->toBeNull()
-        ->and($serializedCompanion['conditions']['visible']['op'] ?? null)->toBe(Operator::Contains->value)
-        ->and($serializedCompanion['conditions']['visible']['field'] ?? null)->toBe('tags')
-        ->and($serializedCompanion['conditions']['visible']['value'] ?? null)->toBe('__other__');
+    // SchemaSerializer intentionally hides implicit companion nodes from UI JSON (WeakMap)
+    // and exposes the companion specification under the parent Combobox node's `other` metadata.
+    $serializer = app(SchemaSerializer::class);
+    $serialized = $serializer->serialize($form);
+    expect(collect($serialized['schema'])->firstWhere('name', 'tags_other'))->toBeNull();
+
+    $serializedParent = collect($serialized['schema'])->firstWhere('name', 'tags');
+    expect($serializedParent)->not->toBeNull()
+        ->and($serializedParent['component'] ?? null)->toBe('combobox')
+        ->and($serializedParent['props']['multiple'] ?? null)->toBeTrue()
+        ->and($serializedParent['other']['path'] ?? null)->toBe('tags_other')
+        ->and($serializedParent['other']['value'] ?? null)->toBe('__other__')
+        ->and($serializedParent['other']['inputLabel'] ?? null)->toBe('Specify tag');
+
+    // SchemaSerializer::expandCompanionNodes() builds the implicit companion with Condition::contains.
+    $serializerMethod = new ReflectionMethod(SchemaSerializer::class, 'expandCompanionNodes');
+    /** @var list<object> $serializerExpanded */
+    $serializerExpanded = $serializerMethod->invoke($serializer, $form->schema());
+    $serializerCompanion = null;
+    foreach ($serializerExpanded as $node) {
+        if (method_exists($node, 'getName') && $node->getName() === 'tags_other') {
+            $serializerCompanion = $node;
+            break;
+        }
+    }
+
+    expect($serializerCompanion)->not->toBeNull();
+    $serializerCondition = $serializerCompanion->getVisibleCondition();
+    expect($serializerCondition)->not->toBeNull()
+        ->and($serializerCondition->operator)->toBe(Operator::Contains)
+        ->and($serializerCondition->field)->toBe('tags')
+        ->and($serializerCondition->value)->toBe('__other__');
 
     // AbstractForm::expandCompanionNodesForServer() output.
     $method = new ReflectionMethod(AbstractForm::class, 'expandCompanionNodesForServer');
