@@ -14,6 +14,7 @@ use Eidos\Forms\Capacity\FakeCapacityStore;
 use Eidos\Forms\Capacity\PoolKey;
 use Eidos\Forms\Contracts\CapacityStoreContract;
 use Eidos\Forms\Fields\AbstractOptionField;
+use Eidos\Forms\FormBuilderRegistry;
 use Illuminate\Container\Container;
 use Illuminate\Support\Facades\Facade;
 
@@ -52,6 +53,13 @@ final class Capacity extends Facade
 
     public static function extend(string $driver, Closure $callback): CapacityManager
     {
+        $container = self::getFacadeApplication() ?? Container::getInstance();
+        if ($container->bound(FormBuilderRegistry::class)) {
+            $container->make(FormBuilderRegistry::class)->registerCapacityDriver($driver, $callback);
+
+            return $container->make(CapacityManager::class);
+        }
+
         $manager = self::manager();
         $manager->extend($driver, $callback);
 

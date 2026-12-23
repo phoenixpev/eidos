@@ -139,6 +139,7 @@ return [
                 'key' => env('FORM_BUILDER_VIRUSTOTAL_API_KEY'),
                 'base_url' => env('FORM_BUILDER_VIRUSTOTAL_BASE_URL', 'https://www.virustotal.com/api/v3'),
                 'upload_unknown' => false,
+                'malicious_threshold' => 1,
                 'timeout_seconds' => 10,
                 'connect_timeout_seconds' => 3,
                 'max_upload_bytes' => 32 * 1024 * 1024,
@@ -894,10 +895,13 @@ return [
         'allow_redirect_methods' => false,
         'webhook_path' => 'webhooks/payments/{gateway}',
         'webhook_middleware' => [],
-        'intent_lock_seconds' => 10,
+        'intent_lock_seconds' => 45,
         'orphan_after_minutes' => 30,
         'orphan_action' => 'event',
         'queue' => env('FORM_BUILDER_PAYMENTS_QUEUE'),
+        'retention_days' => 2555,
+        'events_retention_days' => 90,
+        'financial_hold' => false,
         'tables' => [
             'payments' => 'form_payments',
             'events' => 'form_payment_events',
@@ -922,6 +926,8 @@ return [
 
     'calendar_units' => [
         'default_first_day_of_week' => 1,
+        'duration_day_seconds' => 86_400,
+        'month_native' => false,
     ],
 
     'recurrence' => [
@@ -937,6 +943,8 @@ return [
     // Wave 4E: E08 Resumable Media, Capture & Annotation
     'resumable_uploads' => [
         'enabled' => false,
+        'default_transport' => 'auto',
+        'threshold_bytes' => 20 * 1024 * 1024,
         'table' => 'form_upload_sessions',
         'session_ttl_hours' => 24,
         'max_active_sessions_per_owner' => 5,
@@ -949,6 +957,7 @@ return [
             'checksum_algorithms' => ['sha1', 'sha256', 'md5'],
         ],
         's3_multipart' => [
+            'enabled' => true,
             'disk' => env('FORM_BUILDER_S3_MULTIPART_DISK', 's3'),
             'part_size' => 8 * 1024 * 1024,
             'max_parts_per_presign_request' => 100,
@@ -991,10 +1000,12 @@ return [
 
     'capacity' => [
         'driver' => env('FORM_BUILDER_CAPACITY_DRIVER', 'database'),
+        'connection' => null,
         'pools_table' => 'form_capacity_pools',
         'claims_table' => 'form_capacity_claims',
         'hold_minutes' => 10,
         'show_remaining_below' => 5,
+        'auto_promote_waitlist' => true,
         'broadcast' => false,
         'release_on' => ['rejected', 'withdrawn', 'deleted'],
     ],
@@ -1002,6 +1013,8 @@ return [
     'quiz' => [
         'attempts_table' => 'form_quiz_attempts',
         'default_reveal' => 'never',
+        'immediate_check' => true,
+        'attempt_ttl_hours' => 72,
         'retention_days' => 365,
     ],
 
@@ -1010,6 +1023,9 @@ return [
         'enforce_wcag_extend' => true,
         'extend_prompt_seconds' => 30,
         'grace_seconds' => 30,
+        'auto_submit_early_tolerance_seconds' => 5,
+        'lock_submit_window_seconds' => 300,
+        'finalize_from_autosave' => false,
         'warn_at' => [300, 60],
     ],
 

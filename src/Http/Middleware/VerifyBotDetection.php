@@ -35,7 +35,7 @@ final class VerifyBotDetection
      */
     public function handle(Request $request, Closure $next, string $endpoint = 'submit'): Response
     {
-        if ($request->isPrecognitive()) {
+        if ($endpoint === 'submit' && $request->isPrecognitive()) {
             return $next($request);
         }
 

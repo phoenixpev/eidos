@@ -33,7 +33,7 @@
         "pestphp/pest-plugin-laravel": "^3.0"
     },
     "suggest": {
-        "aws/aws-sdk-php": "Required for S3 multipart presigned uploads via AwsS3MultipartClientAdapter.",
+        "aws/aws-sdk-php": "Required (together with league/flysystem-aws-s3-v3 for Laravel's s3 disk) for S3 multipart presigned uploads via AwsS3MultipartClientAdapter.",
         "dompdf/dompdf": "Required for generating PDFs with the dompdf driver in DompdfPdfDriver.",
         "ext-curl": "Required for SSRF-safe DNS IP pinning (CURLOPT_RESOLVE) and disabling proxies (CURLOPT_PROXY) in WebhookDestinationDriver and GotenbergPdfDriver.",
         "ext-gd": "Required for server-side image resizing, EXIF stripping, and WebP conversion in ImageProcessor.",
