@@ -2835,7 +2835,11 @@ final class FormLinter
             }
 
             if ($node instanceof PaymentField) {
-                if ($isGuestReachable && $config->getBotDetectionStack() === null) {
+                if (
+                    $isGuestReachable
+                    && $config->getBotDetectionStack() === null
+                    && ! $this->hasDiagnostic($diagnostics, 'payment_bot_detection_recommended', $path)
+                ) {
                     $diagnostics[] = $this->diagnostic(
                         rule: 'payment_guest_missing_bot_detection',
                         severity: 'warning',

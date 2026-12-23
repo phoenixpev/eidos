@@ -173,15 +173,22 @@ final class ProcessPaymentWebhookJob implements ShouldQueue
             : $exception::class;
         $safeCode = substr($safeCode, 0, 255);
 
-        FormPaymentEvent::query()
-            ->whereKey($this->eventRowId)
-            ->update(['error' => $safeCode]);
-
         Log::error('Payment webhook job failed permanently.', [
             'event_row_id' => $this->eventRowId,
             'exception_class' => $exception::class,
             'error_code' => $safeCode,
         ]);
+
+        try {
+            FormPaymentEvent::query()
+                ->whereKey($this->eventRowId)
+                ->update(['error' => $safeCode]);
+        } catch (Throwable $hookException) {
+            Log::error('Payment webhook job failed() handler could not update event row.', [
+                'event_row_id' => $this->eventRowId,
+                'exception_class' => $hookException::class,
+            ]);
+        }
     }
 
     /**

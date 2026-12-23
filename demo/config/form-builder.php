@@ -1008,6 +1008,8 @@ return [
         'show_remaining_below' => 5,
         'auto_promote_waitlist' => true,
         'broadcast' => false,
+        'poll' => true,
+        'poll_seconds' => 30,
         'release_on' => ['rejected', 'withdrawn', 'deleted'],
     ],
 

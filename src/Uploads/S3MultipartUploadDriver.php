@@ -361,7 +361,25 @@ final class S3MultipartUploadDriver implements ResumableUploadDriverContract
         $client = $this->resolveClient($session->disk);
 
         try {
-            $remoteParts = $client->listParts($bucket, $session->path, $uploadId);
+            $metadata = is_array($session->metadata) ? $session->metadata : [];
+            if (($metadata['s3_completed'] ?? false) === true) {
+                return $this->verifyCompletedHead($session, $client, $bucket, null);
+            }
+
+            try {
+                $remoteParts = $client->listParts($bucket, $session->path, $uploadId);
+            } catch (Throwable $listException) {
+                if ($this->isNoSuchUploadException($listException)) {
+                    $head = $client->headObject($bucket, $session->path);
+                    if ($head !== null) {
+                        $this->markS3Completed($session);
+
+                        return $this->assertCompletedHeadSize($session, $head, null);
+                    }
+                }
+
+                throw $listException;
+            }
 
             /** @var array<int, array{partNumber: int, size: int, etag: string}> $byNumber */
             $byNumber = [];
@@ -422,24 +440,9 @@ final class S3MultipartUploadDriver implements ResumableUploadDriverContract
             }
 
             $completed = $client->completeMultipartUpload($bucket, $session->path, $uploadId, $canonicalParts);
-            $head = $client->headObject($bucket, $session->path);
+            $this->markS3Completed($session);
 
-            if ($head === null || $head['size'] !== $session->upload_length) {
-                $this->markFailed($session, 'head_size_mismatch');
-
-                throw ResumableUploadException::checksumMismatch(
-                    'Completed S3 object size does not match declared upload length.',
-                    statusCode: 409,
-                    sessionId: $session->id,
-                );
-            }
-
-            return new CompletedObject(
-                disk: $session->disk,
-                path: $session->path,
-                size: $head['size'],
-                etag: $completed['etag'] ?? $head['etag'],
-            );
+            return $this->verifyCompletedHead($session, $client, $bucket, $completed['etag']);
         } catch (ResumableUploadException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
@@ -544,6 +547,67 @@ final class S3MultipartUploadDriver implements ResumableUploadDriverContract
                 );
             }
         }
+    }
+
+    private function verifyCompletedHead(
+        FormUploadSession $session,
+        S3MultipartClientContract $client,
+        string $bucket,
+        ?string $completedEtag,
+    ): CompletedObject {
+        $head = $client->headObject($bucket, $session->path);
+
+        return $this->assertCompletedHeadSize($session, $head, $completedEtag);
+    }
+
+    /**
+     * @param  array{size: int, etag: ?string, contentType: ?string}|null  $head
+     */
+    private function assertCompletedHeadSize(
+        FormUploadSession $session,
+        ?array $head,
+        ?string $completedEtag,
+    ): CompletedObject {
+        if ($head === null || $head['size'] !== $session->upload_length) {
+            $this->markFailed($session, 'head_size_mismatch');
+
+            throw ResumableUploadException::checksumMismatch(
+                'Completed S3 object size does not match declared upload length.',
+                statusCode: 409,
+                sessionId: $session->id,
+            );
+        }
+
+        return new CompletedObject(
+            disk: $session->disk,
+            path: $session->path,
+            size: $head['size'],
+            etag: $completedEtag ?? $head['etag'],
+        );
+    }
+
+    private function markS3Completed(FormUploadSession $session): void
+    {
+        $metadata = is_array($session->metadata) ? $session->metadata : [];
+        if (($metadata['s3_completed'] ?? false) === true) {
+            return;
+        }
+
+        $metadata['s3_completed'] = true;
+        $session->metadata = $metadata;
+        $session->save();
+    }
+
+    private function isNoSuchUploadException(Throwable $exception): bool
+    {
+        if (method_exists($exception, 'getAwsErrorCode')) {
+            $code = $exception->getAwsErrorCode();
+            if (is_string($code) && strcasecmp($code, 'NoSuchUpload') === 0) {
+                return true;
+            }
+        }
+
+        return stripos($exception->getMessage(), 'NoSuchUpload') !== false;
     }
 
     private function revertToActive(FormUploadSession $session): void

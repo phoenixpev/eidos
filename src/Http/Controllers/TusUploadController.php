@@ -412,7 +412,11 @@ final class TusUploadController
             );
         }
 
-        $this->tusDriver()->abort($session);
+        try {
+            $this->tusDriver()->abort($session);
+        } catch (ResumableUploadException $exception) {
+            return $this->exceptionResponse($exception);
+        }
 
         $response = new Response('', Response::HTTP_NO_CONTENT);
         $response->headers->set('Cache-Control', 'no-store');

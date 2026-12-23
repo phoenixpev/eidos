@@ -54,31 +54,54 @@ final class PaymentService
         ?string $submissionReference = null,
     ): bool {
         $now = CarbonImmutable::now('UTC');
-        $affected = DB::table($payment->getTable())
-            ->where('id', $payment->id)
-            ->whereNull('consumed_at')
-            ->update([
-                'consumed_at' => $now,
-                'submission_id' => $submissionId,
-                'submission_reference' => $submissionReference,
-                'updated_at' => $now,
-            ]);
 
-        if ($affected !== 1) {
+        /** @var FormPayment|null $consumed */
+        $consumed = DB::transaction(static function () use ($payment, $submissionId, $submissionReference, $now): ?FormPayment {
+            /** @var FormPayment|null $locked */
+            $locked = FormPayment::query()
+                ->whereKey($payment->id)
+                ->lockForUpdate()
+                ->first();
+
+            if (
+                $locked === null
+                || $locked->consumed_at !== null
+                || $locked->status === PaymentStatus::Refunded
+                || $locked->status === PaymentStatus::PartiallyRefunded
+                || (is_array($locked->metadata) && ($locked->metadata['orphan_refund_in_progress'] ?? false) === true)
+            ) {
+                return null;
+            }
+
+            $affected = DB::table($locked->getTable())
+                ->where('id', $locked->id)
+                ->whereNull('consumed_at')
+                ->update([
+                    'consumed_at' => $now,
+                    'submission_id' => $submissionId,
+                    'submission_reference' => $submissionReference,
+                    'updated_at' => $now,
+                ]);
+
+            return $affected === 1 ? $locked : null;
+        });
+
+        if ($consumed === null) {
             return false;
         }
 
         $payment->consumed_at = $now;
         $payment->submission_id = $submissionId;
         $payment->submission_reference = $submissionReference;
+        $payment->status = $consumed->status;
 
         $this->dispatch(new PaymentConsumed(
-            paymentId: $payment->id,
-            formKey: $payment->form_key,
-            tenantId: $payment->tenant_id,
-            amount: $payment->amount,
-            currency: $payment->currency,
-            status: $payment->status->value,
+            paymentId: $consumed->id,
+            formKey: $consumed->form_key,
+            tenantId: $consumed->tenant_id,
+            amount: $consumed->amount,
+            currency: $consumed->currency,
+            status: $consumed->status->value,
             submissionId: $submissionId,
         ));
 
