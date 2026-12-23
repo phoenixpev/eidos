@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\DevTools\Snapshot;
 
+use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Support\SchemaHasher;
 use InvalidArgumentException;
 use JsonException;
@@ -62,7 +63,7 @@ final readonly class SchemaSnapshot implements JsonSerializable
      *
      * @return array{
      *     formKey: string,
-     *     formClass: class-string<\Eidos\Forms\Forms\AbstractForm>,
+     *     formClass: class-string<AbstractForm>,
      *     variant: string,
      *     version: int,
      *     schemaHash: string,
@@ -72,7 +73,7 @@ final readonly class SchemaSnapshot implements JsonSerializable
      */
     public function toContractArray(): array
     {
-        /** @var class-string<\Eidos\Forms\Forms\AbstractForm> $formClass */
+        /** @var class-string<AbstractForm> $formClass */
         $formClass = $this->formClass;
 
         return [

@@ -47,7 +47,7 @@ final class TranslationOverlayBuilder
         if ($raw === []) {
             $container = $this->resolveContainer();
             $fallback = $container->bound('translator') ? $container->make('translator')->getLocale() : 'en';
-            $raw = [is_string($fallback) && $fallback !== '' ? $fallback : 'en'];
+            $raw = [$fallback !== '' ? $fallback : 'en'];
         }
 
         $validated = [];
@@ -115,10 +115,9 @@ final class TranslationOverlayBuilder
         $container = $this->resolveContainer();
         $serializer = $this->serializer ?? ($container->bound(SchemaSerializer::class) ? $container->make(SchemaSerializer::class) : new SchemaSerializer($container));
 
-        $previousLocale = $container->bound('translator') ? $container->make('translator')->getLocale() : null;
-        if ($container->bound('translator')) {
-            $container->make('translator')->setLocale($safeLocale);
-        }
+        $translator = $container->bound('translator') ? $container->make('translator') : null;
+        $previousLocale = $translator?->getLocale();
+        $translator?->setLocale($safeLocale);
 
         try {
             $effective = $serializer->resolveEffectiveSchema(
@@ -217,8 +216,8 @@ final class TranslationOverlayBuilder
                 ],
             ];
         } finally {
-            if ($container->bound('translator') && is_string($previousLocale)) {
-                $container->make('translator')->setLocale($previousLocale);
+            if ($translator !== null && $previousLocale !== null) {
+                $translator->setLocale($previousLocale);
             }
         }
     }

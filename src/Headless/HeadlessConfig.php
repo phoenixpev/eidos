@@ -27,40 +27,37 @@ final readonly class HeadlessConfig
         $formConfig = $form->getConfig();
         $defaultGuard = self::resolveDefaultGuard($config);
 
-        if (method_exists($formConfig, 'getHeadlessConfig')) {
-            $raw = $formConfig->getHeadlessConfig();
-            if ($raw instanceof self) {
-                return $raw;
-            }
-
-            if (is_array($raw)) {
-                /** @var list<string> $abilities */
-                $abilities = [];
-                if (isset($raw['abilities']) && is_array($raw['abilities'])) {
-                    foreach ($raw['abilities'] as $ability) {
-                        if (is_string($ability) && trim($ability) !== '') {
-                            $abilities[] = trim($ability);
-                        }
-                    }
-                }
-
-                $rawGuard = $raw['guard'] ?? null;
-                $guard = is_string($rawGuard) && trim($rawGuard) !== '' ? trim($rawGuard) : $defaultGuard;
-                $subjectResolver = ($raw['subjectResolver'] ?? null) instanceof Closure ? $raw['subjectResolver'] : null;
-
-                return new self(
-                    enabled: ($raw['enabled'] ?? false) === true,
-                    guard: $guard,
-                    abilities: $abilities,
-                    guest: ($raw['guest'] ?? false) === true,
-                    subjectResolver: $subjectResolver,
-                );
-            }
+        $raw = self::readRawHeadlessConfig($formConfig);
+        if ($raw instanceof self) {
+            return $raw;
         }
 
-        if (method_exists($formConfig, 'isHeadlessEnabled')) {
-            $enabled = $formConfig->isHeadlessEnabled() === true;
+        if (is_array($raw)) {
+            /** @var list<string> $abilities */
+            $abilities = [];
+            if (isset($raw['abilities']) && is_array($raw['abilities'])) {
+                foreach ($raw['abilities'] as $ability) {
+                    if (is_string($ability) && trim($ability) !== '') {
+                        $abilities[] = trim($ability);
+                    }
+                }
+            }
 
+            $rawGuard = $raw['guard'] ?? null;
+            $guard = is_string($rawGuard) && trim($rawGuard) !== '' ? trim($rawGuard) : $defaultGuard;
+            $subjectResolver = ($raw['subjectResolver'] ?? null) instanceof Closure ? $raw['subjectResolver'] : null;
+
+            return new self(
+                enabled: ($raw['enabled'] ?? false) === true,
+                guard: $guard,
+                abilities: $abilities,
+                guest: ($raw['guest'] ?? false) === true,
+                subjectResolver: $subjectResolver,
+            );
+        }
+
+        $enabled = self::readIsHeadlessEnabled($formConfig);
+        if ($enabled !== null) {
             return new self(enabled: $enabled, guard: $defaultGuard);
         }
 
@@ -90,22 +87,39 @@ final readonly class HeadlessConfig
 
     public static function hasExplicitFormOptIn(FormConfig $formConfig): bool
     {
-        if (method_exists($formConfig, 'isHeadlessEnabled')) {
-            return $formConfig->isHeadlessEnabled() === true;
+        $enabled = self::readIsHeadlessEnabled($formConfig);
+        if ($enabled !== null) {
+            return $enabled;
         }
 
-        if (method_exists($formConfig, 'getHeadlessConfig')) {
-            $raw = $formConfig->getHeadlessConfig();
-            if ($raw instanceof self) {
-                return $raw->enabled;
-            }
+        $raw = self::readRawHeadlessConfig($formConfig);
+        if ($raw instanceof self) {
+            return $raw->enabled;
+        }
 
-            if (is_array($raw)) {
-                return ($raw['enabled'] ?? false) === true;
-            }
+        if (is_array($raw)) {
+            return ($raw['enabled'] ?? false) === true;
         }
 
         return false;
+    }
+
+    private static function readRawHeadlessConfig(object $formConfig): mixed
+    {
+        if (! method_exists($formConfig, 'getHeadlessConfig')) {
+            return null;
+        }
+
+        return $formConfig->getHeadlessConfig();
+    }
+
+    private static function readIsHeadlessEnabled(object $formConfig): ?bool
+    {
+        if (! method_exists($formConfig, 'isHeadlessEnabled')) {
+            return null;
+        }
+
+        return $formConfig->isHeadlessEnabled() === true;
     }
 
     private static function resolveDefaultGuard(?ConfigRepository $config): string

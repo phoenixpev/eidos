@@ -44,12 +44,8 @@ final class AiAccessGate
             return false;
         }
 
-        $formConfig = $form->getConfig();
-        if (method_exists($formConfig, 'isAiEnabled')) {
-            $formFlag = $formConfig->isAiEnabled();
-            if ($formFlag === false) {
-                return false;
-            }
+        if (! $this->isFormAiEnabled($form->getConfig())) {
+            return false;
         }
 
         return true;
@@ -60,7 +56,19 @@ final class AiAccessGate
      */
     public function allowedCategoriesForForm(AbstractForm $form): array
     {
-        $formConfig = $form->getConfig();
+        return $this->readFormAllowedCategories($form->getConfig());
+    }
+
+    private function isFormAiEnabled(object $formConfig): bool
+    {
+        return ! method_exists($formConfig, 'isAiEnabled') || $formConfig->isAiEnabled() !== false;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function readFormAllowedCategories(object $formConfig): array
+    {
         if (! method_exists($formConfig, 'getAiAllowCategories')) {
             return [];
         }

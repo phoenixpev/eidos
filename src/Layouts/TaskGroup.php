@@ -30,13 +30,7 @@ final class TaskGroup extends AbstractContainer
      */
     public function tasks(array $tasks): static
     {
-        foreach ($tasks as $task) {
-            if (! $task instanceof Task) {
-                throw new InvalidSchemaDefinitionException("TaskGroup [{$this->name}] may contain only Task instances.");
-            }
-        }
-
-        $this->children = array_values($tasks);
+        $this->children = $tasks;
 
         return $this;
     }
@@ -52,7 +46,7 @@ final class TaskGroup extends AbstractContainer
             }
         }
 
-        $this->children = array_values($children);
+        $this->children = $children;
 
         return $this;
     }

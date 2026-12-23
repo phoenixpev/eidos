@@ -163,7 +163,7 @@ final class ConflictResolver implements ConflictResolverContract
             $status = match (true) {
                 $sameChange => 'same_change',
                 $mineChanged && ! $theirsChanged => 'mine_only',
-                ! $mineChanged && $theirsChanged => 'theirs_only',
+                ! $mineChanged => 'theirs_only',
                 default => 'conflict',
             };
 
@@ -246,8 +246,6 @@ final class ConflictResolver implements ConflictResolverContract
             $choice = $resolution[$path];
             if ($choice === 'theirs') {
                 $this->assignOrForget($merged, $theirsState, $path);
-            } elseif ($choice !== 'mine') {
-                throw new InvalidArgumentException("Invalid conflict resolution choice [{$choice}] for path [{$path}].");
             }
         }
 

@@ -255,7 +255,7 @@ final class ColorParser
                 }
             }
 
-            return array_values($parts);
+            return $parts;
         }
 
         $alpha = null;
@@ -281,7 +281,7 @@ final class ColorParser
             $channels[] = $alpha;
         }
 
-        return array_values($channels);
+        return $channels;
     }
 
     private static function parseRgbChannel(string $token): float

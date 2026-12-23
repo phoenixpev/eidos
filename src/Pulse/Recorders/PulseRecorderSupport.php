@@ -6,7 +6,6 @@ namespace Eidos\Forms\Pulse\Recorders;
 
 use Eidos\Forms\Observability\SpanAttributeSanitizer;
 use Illuminate\Container\Container as IlluminateContainer;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Support\Lottery;
 use Throwable;
 
@@ -24,9 +23,14 @@ final class PulseRecorderSupport
 
     public static function isPulseAvailable(): bool
     {
-        $class = self::PULSE_FACADE_CLASS;
+        $class = self::pulseFacadeClass();
 
         return class_exists($class) && method_exists($class, 'record');
+    }
+
+    private static function pulseFacadeClass(): string
+    {
+        return self::PULSE_FACADE_CLASS;
     }
 
     /**
@@ -41,9 +45,6 @@ final class PulseRecorderSupport
         }
 
         $config = $container->make('config');
-        if (! $config instanceof ConfigRepository) {
-            return [];
-        }
 
         $raw = $config->get('pulse.recorders.'.$recorderClass, []);
         if (! is_array($raw)) {
@@ -164,8 +165,8 @@ final class PulseRecorderSupport
         }
 
         $entry = $value !== null
-            ? $callable(type: $type, key: $key, value: $value)
-            : $callable(type: $type, key: $key);
+            ? call_user_func_array($callable, [$type, $key, $value])
+            : call_user_func_array($callable, [$type, $key]);
 
         if (! is_object($entry)) {
             return;

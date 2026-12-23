@@ -50,9 +50,9 @@ final class HistogramEstimator
      */
     public static function merge(array $a, array $b, int $expectedLength): array
     {
-        $result = array_fill(0, $expectedLength, 0);
+        $result = [];
         for ($i = 0; $i < $expectedLength; $i++) {
-            $result[$i] = max(0, (int) ($a[$i] ?? 0)) + max(0, (int) ($b[$i] ?? 0));
+            $result[] = max(0, (int) ($a[$i] ?? 0)) + max(0, (int) ($b[$i] ?? 0));
         }
 
         return $result;

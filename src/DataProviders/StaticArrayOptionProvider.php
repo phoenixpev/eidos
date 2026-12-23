@@ -71,7 +71,7 @@ final class StaticArrayOptionProvider implements OptionProviderContract
         $hasMore = ($offset + count($slice)) < $total;
 
         return OptionCollection::make(
-            items: array_values($slice),
+            items: $slice,
             currentPage: $page,
             perPage: $perPage,
             hasMore: $hasMore,

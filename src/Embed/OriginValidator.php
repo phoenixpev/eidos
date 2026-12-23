@@ -42,7 +42,7 @@ final class OriginValidator
         }
 
         $port = $parts['port'] ?? null;
-        if ($port !== null && ($port < 1 || $port > 65535)) {
+        if ($port !== null && $port < 1) {
             return null;
         }
 
@@ -85,7 +85,7 @@ final class OriginValidator
             return null;
         }
 
-        $port = isset($matches[3]) && $matches[3] !== '' ? (int) $matches[3] : null;
+        $port = isset($matches[3]) ? (int) $matches[3] : null;
         if ($port !== null && ($port < 1 || $port > 65535)) {
             return null;
         }
@@ -138,7 +138,7 @@ final class OriginValidator
 
             $patternScheme = $matches[1];
             $suffix = $matches[2];
-            $patternPort = isset($matches[3]) && $matches[3] !== ''
+            $patternPort = isset($matches[3])
                 ? (int) $matches[3]
                 : ($patternScheme === 'https' ? 443 : 80);
 

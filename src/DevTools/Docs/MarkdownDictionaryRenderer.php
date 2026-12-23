@@ -6,6 +6,9 @@ namespace Eidos\Forms\DevTools\Docs;
 
 use Eidos\Forms\Contracts\DataDictionaryRendererContract;
 use Eidos\Forms\Support\Graph\DependencyGraph;
+use Eidos\Forms\Support\Graph\EdgeKind;
+use Eidos\Forms\Support\Graph\GraphEdge;
+use Eidos\Forms\Support\Graph\GraphNode;
 
 final class MarkdownDictionaryRenderer implements DataDictionaryRendererContract
 {
@@ -240,7 +243,7 @@ final class MarkdownDictionaryRenderer implements DataDictionaryRendererContract
                     'container' => 'container',
                     default => 'field',
                 };
-                $nodes[] = new \Eidos\Forms\Support\Graph\GraphNode(
+                $nodes[] = new GraphNode(
                     id: $node['id'],
                     type: $type,
                     label: is_string($node['label'] ?? null) ? $node['label'] : $node['id'],
@@ -253,9 +256,9 @@ final class MarkdownDictionaryRenderer implements DataDictionaryRendererContract
             if (! is_array($edge) || ! is_string($edge['from'] ?? null) || ! is_string($edge['to'] ?? null) || ! is_string($edge['kind'] ?? null)) {
                 continue;
             }
-            $kind = \Eidos\Forms\Support\Graph\EdgeKind::tryFrom($edge['kind']);
+            $kind = EdgeKind::tryFrom($edge['kind']);
             if ($kind !== null) {
-                $edges[] = new \Eidos\Forms\Support\Graph\GraphEdge(
+                $edges[] = new GraphEdge(
                     from: $edge['from'],
                     to: $edge['to'],
                     kind: $kind,

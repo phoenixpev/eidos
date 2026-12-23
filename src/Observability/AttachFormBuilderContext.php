@@ -13,7 +13,6 @@ use Eidos\Forms\Support\FormBuilderContext;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
-use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Context;
@@ -65,20 +64,18 @@ final class AttachFormBuilderContext
 
         if ($this->container->bound(FormBuilderContext::class)) {
             $scoped = $this->container->make(FormBuilderContext::class);
-            if ($scoped instanceof FormBuilderContext) {
-                if ($form instanceof AbstractForm) {
-                    $scoped->setForm($form);
-                }
-                if ($user instanceof Authenticatable) {
-                    $scoped->setUser($user);
-                }
-                $scoped->setTenantId($tenantId);
-                $scoped->setTransport($safeTransport);
+            if ($form instanceof AbstractForm) {
+                $scoped->setForm($form);
+            }
+            if ($user instanceof Authenticatable) {
+                $scoped->setUser($user);
+            }
+            $scoped->setTenantId($tenantId);
+            $scoped->setTransport($safeTransport);
 
-                $headerLocale = $request->header('X-Form-Locale');
-                if (is_string($headerLocale) && preg_match('/\A[A-Za-z]{2,8}(?:[_-][A-Za-z0-9]{1,8}){0,3}\z/', trim($headerLocale)) === 1) {
-                    $scoped->setLocale(trim($headerLocale));
-                }
+            $headerLocale = $request->header('X-Form-Locale');
+            if (is_string($headerLocale) && preg_match('/\A[A-Za-z]{2,8}(?:[_-][A-Za-z0-9]{1,8}){0,3}\z/', trim($headerLocale)) === 1) {
+                $scoped->setLocale(trim($headerLocale));
             }
         }
 
@@ -119,14 +116,10 @@ final class AttachFormBuilderContext
                 ? $this->container->make(TenantContext::class)
                 : new TenantContext($this->container);
 
-            if ($resolver instanceof TenantContext) {
-                return $resolver->resolve($request, enforceStrict: false);
-            }
+            return $resolver->resolve($request, enforceStrict: false);
         } catch (Throwable) {
             return null;
         }
-
-        return null;
     }
 
     private function logContextEnabled(): bool
@@ -135,9 +128,6 @@ final class AttachFormBuilderContext
             return true;
         }
 
-        $config = $this->container->make('config');
-
-        return ! ($config instanceof ConfigRepository)
-            || $config->get('form-builder.observability.log_context', true) === true;
+        return $this->container->make('config')->get('form-builder.observability.log_context', true) === true;
     }
 }

@@ -69,8 +69,6 @@ final class AnalyticsManager
             return null;
         }
 
-        $config = $this->container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
+        return $this->container->make('config');
     }
 }

@@ -87,7 +87,11 @@ final class EmbedPolicy implements EmbedPolicyContract
 
     public function isFormEmbeddable(AbstractForm $form): bool
     {
-        $config = $form->getConfig();
+        return $this->isConfigEmbeddable($form->getConfig());
+    }
+
+    private function isConfigEmbeddable(object $config): bool
+    {
         if (! method_exists($config, 'isEmbeddable')) {
             return false;
         }

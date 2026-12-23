@@ -19,7 +19,6 @@ use Eidos\Forms\Observability\SpanAttributeSanitizer;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -240,19 +239,16 @@ final class HeadlessOptionsController
             return;
         }
 
-        $events = $this->container->make('events');
-        if ($events instanceof EventDispatcher) {
-            $events->dispatch(new OptionsResolved(
-                formKey: $formKey,
-                field: SpanAttributeSanitizer::normalizeFieldPath($field),
-                providerId: SelectedHydrator::providerId($providerClass),
-                providerClass: $providerClass,
-                operation: 'search',
-                durationMs: $durationMs,
-                resultCount: $resultCount,
-                cacheOutcome: $cacheOutcome,
-                error: false,
-            ));
-        }
+        $this->container->make('events')->dispatch(new OptionsResolved(
+            formKey: $formKey,
+            field: SpanAttributeSanitizer::normalizeFieldPath($field),
+            providerId: SelectedHydrator::providerId($providerClass),
+            providerClass: $providerClass,
+            operation: 'search',
+            durationMs: $durationMs,
+            resultCount: $resultCount,
+            cacheOutcome: $cacheOutcome,
+            error: false,
+        ));
     }
 }

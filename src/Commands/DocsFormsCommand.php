@@ -12,6 +12,7 @@ use Eidos\Forms\DevTools\Docs\DocsOptions;
 use Eidos\Forms\DevTools\Docs\FormDictionaryBuilder;
 use Eidos\Forms\DevTools\Snapshot\SchemaSnapshotter;
 use Eidos\Forms\DevTools\Snapshot\SnapshotRepository;
+use Eidos\Forms\Forms\AbstractForm;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Throwable;
@@ -96,7 +97,7 @@ final class DocsFormsCommand extends Command
         foreach ($discovery['forms'] as $formKey => $formClass) {
             try {
                 $form = $this->laravel->make($formClass);
-                if (! $form instanceof \Eidos\Forms\Forms\AbstractForm) {
+                if (! $form instanceof AbstractForm) {
                     throw new \RuntimeException("Class [{$formClass}] did not resolve to AbstractForm.");
                 }
                 $snapshot = $snapshotter->snapshotObject($form, 'default');

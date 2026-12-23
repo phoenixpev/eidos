@@ -46,24 +46,40 @@ final class AnalyticsFieldFilter
             }
         }
 
-        $formConfig = $form->getConfig();
-        if (method_exists($formConfig, 'getAnalyticsExcludeFields')) {
-            $configured = $formConfig->getAnalyticsExcludeFields();
-            if (is_array($configured)) {
-                foreach ($configured as $path) {
-                    if (is_string($path)) {
-                        $normalized = SpanAttributeSanitizer::normalizeFieldPath($path);
-                        if ($normalized !== '') {
-                            $excluded[$normalized] = true;
-                        }
-                    }
-                }
+        foreach (self::readFormExcludedFields($form->getConfig()) as $path) {
+            $normalized = SpanAttributeSanitizer::normalizeFieldPath($path);
+            if ($normalized !== '') {
+                $excluded[$normalized] = true;
             }
         }
 
         self::walkNodes($form->resolvedSchema(), null, $excluded);
 
         return array_keys($excluded);
+    }
+
+    /**
+     * @return list<string>
+     */
+    private static function readFormExcludedFields(object $formConfig): array
+    {
+        if (! method_exists($formConfig, 'getAnalyticsExcludeFields')) {
+            return [];
+        }
+
+        $configured = $formConfig->getAnalyticsExcludeFields();
+        if (! is_array($configured)) {
+            return [];
+        }
+
+        $paths = [];
+        foreach ($configured as $path) {
+            if (is_string($path)) {
+                $paths[] = $path;
+            }
+        }
+
+        return $paths;
     }
 
     /**

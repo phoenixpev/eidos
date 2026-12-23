@@ -9,6 +9,7 @@ use Eidos\Forms\PHPStan\Manifest\ManifestRepository;
 use PhpParser\Node;
 use PHPStan\Analyser\Scope;
 use PHPStan\Node\InClassNode;
+use PHPStan\Rules\IdentifierRuleError;
 use PHPStan\Rules\Rule;
 use PHPStan\Rules\RuleErrorBuilder;
 
@@ -30,7 +31,7 @@ final class ManifestStaleRule implements Rule
 
     /**
      * @param  InClassNode  $node
-     * @return list<\PHPStan\Rules\IdentifierRuleError>
+     * @return list<IdentifierRuleError>
      */
     public function processNode(Node $node, Scope $scope): array
     {

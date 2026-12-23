@@ -54,15 +54,21 @@ final class AiDocumentLookupProvider implements LookupProviderContract
     {
         $startNs = hrtime(true);
         $tenantId = $context->tenantId !== null ? (string) $context->tenantId : null;
+        $formId = $context->formId;
+        $fieldPath = $context->fieldPath;
 
-        if (! $this->registry->hasForm($context->formId)) {
+        if ($formId === null || $formId === '' || $fieldPath === null || $fieldPath === '') {
+            throw AiRequestException::make(FormErrorCode::AiNotPermitted, 'Form context is incomplete for AI extraction.', 403);
+        }
+
+        if (! $this->registry->hasForm($formId)) {
             throw AiRequestException::make(FormErrorCode::AiNotPermitted, 'Form is not available for AI extraction.', 403);
         }
 
-        $form = $this->registry->resolve($context->formId);
+        $form = $this->registry->resolve($formId);
 
         if (! $this->accessGate->isAllowed($tenantId, $form)) {
-            $this->dispatchBlocked($context->formId, $context->fieldPath, FormErrorCode::AiNotPermitted, $tenantId);
+            $this->dispatchBlocked($formId, $fieldPath, FormErrorCode::AiNotPermitted, $tenantId);
 
             throw AiRequestException::make(FormErrorCode::AiNotPermitted, 'AI extraction is not enabled for this form or tenant.', 403);
         }
@@ -75,12 +81,17 @@ final class AiDocumentLookupProvider implements LookupProviderContract
             throw AiRequestException::make(FormErrorCode::UploadInvalid, 'A valid temporary upload token is required.', 422);
         }
 
+        $ownerKey = $context->ownerKey;
+        if ($ownerKey === null || $ownerKey === '') {
+            throw AiRequestException::make(FormErrorCode::UploadInvalid, 'A valid upload owner context is required.', 422);
+        }
+
         // 1. Resolve temp upload strictly scoped to ownerKey, formId, fieldPath, and tenantId.
         $upload = $this->tempUploads->findRecord(
             token: trim($value),
-            ownerKey: $context->ownerKey,
-            formId: $context->formId,
-            fieldPath: $context->fieldPath,
+            ownerKey: $ownerKey,
+            formId: $formId,
+            fieldPath: $fieldPath,
             tenantId: $context->tenantId,
         );
 
@@ -149,7 +160,7 @@ final class AiDocumentLookupProvider implements LookupProviderContract
 
         // 5. Filter target fields by canSee + canEdit and source/target PII policy.
         $fieldMap = $this->indexFields($form->resolvedSchema(), '');
-        $sourceField = $fieldMap[$context->fieldPath] ?? null;
+        $sourceField = $fieldMap[$fieldPath] ?? null;
         $extractionSpec = $sourceField !== null ? $this->readExtractSpec($sourceField) : [];
         $authContext = [
             'user' => $context->user,
@@ -215,7 +226,7 @@ final class AiDocumentLookupProvider implements LookupProviderContract
             );
         }
 
-        $inputHash = hash('sha256', $context->formId.'|'.$context->fieldPath.'|'.($upload->checksum_sha256 ?? $upload->id));
+        $inputHash = hash('sha256', $formId.'|'.$fieldPath.'|'.($upload->checksum_sha256 ?? $upload->id));
         $locale = $this->defaultLocale();
         $timeoutSeconds = $this->readIntConfig('form-builder.ai.timeout_seconds', 10);
 
@@ -232,8 +243,8 @@ final class AiDocumentLookupProvider implements LookupProviderContract
             throw AiRequestException::make(FormErrorCode::AiCapabilityUnsupported, $exception->getMessage(), 501);
         } catch (AiUnavailableException $exception) {
             $this->runRecorder->record(
-                formKey: $context->formId,
-                fieldPath: $context->fieldPath,
+                formKey: $formId,
+                fieldPath: $fieldPath,
                 capability: AiCapability::Extract,
                 driver: $driverName,
                 model: null,
@@ -250,8 +261,8 @@ final class AiDocumentLookupProvider implements LookupProviderContract
         } catch (Throwable $exception) {
             $wrapped = AiUnavailableException::fromProviderThrowable($exception);
             $this->runRecorder->record(
-                formKey: $context->formId,
-                fieldPath: $context->fieldPath,
+                formKey: $formId,
+                fieldPath: $fieldPath,
                 capability: AiCapability::Extract,
                 driver: $driverName,
                 model: null,
@@ -283,12 +294,12 @@ final class AiDocumentLookupProvider implements LookupProviderContract
 
             $entry = $result['values'][$path];
             $val = $entry['value'];
-            $conf = is_numeric($entry['confidence']) ? (float) $entry['confidence'] : 0.0;
+            $conf = $entry['confidence'];
             $targetField = $fieldMap[$path];
 
             $sanitizers = $targetField->getSanitizers();
             if ($sanitizers !== []) {
-                $val = Sanitizer::apply($val, $sanitizers);
+                $val = (new Sanitizer)->sanitizeValue($val, $sanitizers);
             }
 
             $val = $this->coerceValue($val, $descriptor['type']);
@@ -322,8 +333,8 @@ final class AiDocumentLookupProvider implements LookupProviderContract
 
         // 8. Record audit row (NO proposed field values persisted unless store_payloads=true) and dispatch event.
         $runId = $this->runRecorder->record(
-            formKey: $context->formId,
-            fieldPath: $context->fieldPath,
+            formKey: $formId,
+            fieldPath: $fieldPath,
             capability: AiCapability::Extract,
             driver: $driverName,
             model: $result['model'],
@@ -344,8 +355,8 @@ final class AiDocumentLookupProvider implements LookupProviderContract
 
         $this->events?->dispatch(new AiExtractionCompleted(
             runId: $runId,
-            formKey: $context->formId,
-            fieldPath: $context->fieldPath,
+            formKey: $formId,
+            fieldPath: $fieldPath,
             proposedPaths: $proposedPaths,
             droppedPaths: $dropped,
             tenantId: $tenantId,

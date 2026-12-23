@@ -9,7 +9,6 @@ use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Support\Facades\Log;
 use Throwable;
 
@@ -157,10 +156,7 @@ final class ExperimentResolver
             return;
         }
 
-        $events = $this->container->make('events');
-        if ($events instanceof EventDispatcher) {
-            $events->dispatch(new ExperimentVariantResolved($key, $variant, $scopeType));
-        }
+        $this->container->make('events')->dispatch(new ExperimentVariantResolved($key, $variant, $scopeType));
     }
 
     private function resolveConfig(): ?ConfigRepository
@@ -169,8 +165,6 @@ final class ExperimentResolver
             return null;
         }
 
-        $config = $this->container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
+        return $this->container->make('config');
     }
 }

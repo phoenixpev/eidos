@@ -12,6 +12,7 @@ use PhpParser\Node;
 use PhpParser\Node\Expr\MethodCall;
 use PhpParser\Node\Identifier;
 use PHPStan\Analyser\Scope;
+use PHPStan\Rules\IdentifierRuleError;
 use PHPStan\Rules\Rule;
 use PHPStan\Rules\RuleErrorBuilder;
 
@@ -51,7 +52,7 @@ final class FormulaReferenceRule implements Rule
 
     /**
      * @param  MethodCall  $node
-     * @return list<\PHPStan\Rules\IdentifierRuleError>
+     * @return list<IdentifierRuleError>
      */
     public function processNode(Node $node, Scope $scope): array
     {
@@ -108,7 +109,7 @@ final class FormulaReferenceRule implements Rule
                 }
             }
 
-            if ($knownPaths === null || $knownVars === null || $classReflection === null) {
+            if ($knownPaths === null || $knownVars === null) {
                 continue;
             }
 

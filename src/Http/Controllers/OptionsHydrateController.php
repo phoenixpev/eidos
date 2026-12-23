@@ -298,7 +298,7 @@ final class OptionsHydrateController
         }
 
         $registry = $this->container->make(FormBuilderRegistry::class);
-        if (! $registry instanceof FormBuilderRegistry || ! $registry->hasForm($formKey)) {
+        if (! $registry->hasForm($formKey)) {
             return new JsonResponse([
                 'error' => FormErrorCode::FormNotFound->value,
                 'code' => FormErrorCode::FormNotFound->value,
@@ -638,7 +638,7 @@ final class OptionsHydrateController
                 isset($sensitive[$depPath])
                 || isset($sensitive[$trimmed])
                 || isset($sensitive[$normalizedDep])
-                || ($leaf !== false && $leaf !== '' && isset($sensitive[$leaf]))
+                || ($leaf !== '' && isset($sensitive[$leaf]))
             ) {
                 return true;
             }
@@ -897,9 +897,7 @@ final class OptionsHydrateController
             return null;
         }
 
-        $config = $this->container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
+        return $this->container->make('config');
     }
 
     private function readIntConfig(?ConfigRepository $config, string $key, int $default): int

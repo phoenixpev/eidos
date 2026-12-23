@@ -12,7 +12,6 @@ use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\SchemaSnapshotterContract;
-use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\Exceptions\FormulaException;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
@@ -28,7 +27,6 @@ use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
-use Eidos\Forms\Logic\ServerConditionDefinition;
 use Eidos\Forms\Support\SchemaHasher;
 use Illuminate\Contracts\Container\Container;
 use InvalidArgumentException;
@@ -92,9 +90,9 @@ final class SchemaSnapshotter implements SchemaSnapshotterContract
         $locale = $this->resolveLocale();
         $previousLocale = null;
         $translator = $this->container->bound('translator') ? $this->container->make('translator') : null;
-        if ($translator !== null && method_exists($translator, 'getLocale') && method_exists($translator, 'setLocale')) {
+        if ($translator !== null) {
             $current = $translator->getLocale();
-            if (is_string($current) && $current !== $locale) {
+            if ($current !== $locale) {
                 $previousLocale = $current;
                 $translator->setLocale($locale);
             }
@@ -153,10 +151,8 @@ final class SchemaSnapshotter implements SchemaSnapshotterContract
 
             $dynamicContainers = [];
             foreach ($config->getMergedSchemas() as $mergeEntry) {
-                if (is_array($mergeEntry) && is_string($mergeEntry['container'] ?? null) && $mergeEntry['container'] !== '') {
-                    $dynamicContainers[] = $mergeEntry['container'];
-                } elseif (is_string($mergeEntry) && $mergeEntry !== '') {
-                    $dynamicContainers[] = $mergeEntry;
+                if (is_string($mergeEntry['into']) && $mergeEntry['into'] !== '') {
+                    $dynamicContainers[] = $mergeEntry['into'];
                 }
             }
             $dynamicContainers = array_values(array_unique($dynamicContainers));
@@ -189,7 +185,7 @@ final class SchemaSnapshotter implements SchemaSnapshotterContract
 
             $profile = $form->profile();
             if ($profile !== null) {
-                $meta['profile'] = is_string($profile) ? $profile : $profile::class;
+                $meta['profile'] = $profile::class;
             }
 
             return new SchemaSnapshot(
@@ -202,7 +198,7 @@ final class SchemaSnapshotter implements SchemaSnapshotterContract
                 meta: $meta,
             );
         } finally {
-            if ($translator !== null && $previousLocale !== null && method_exists($translator, 'setLocale')) {
+            if ($translator !== null && $previousLocale !== null) {
                 $translator->setLocale($previousLocale);
             }
         }
@@ -399,7 +395,16 @@ final class SchemaSnapshotter implements SchemaSnapshotterContract
             $tree[] = ['type' => 'field', 'name' => $path];
 
             if (is_array($fieldSnapshot['conditions']) && $fieldSnapshot['conditions'] !== []) {
-                $conditionAsts[$path] = $fieldSnapshot['conditions'];
+                /** @var array<string, mixed> $fieldConditions */
+                $fieldConditions = [];
+                foreach ($fieldSnapshot['conditions'] as $condKey => $condValue) {
+                    if (is_string($condKey)) {
+                        $fieldConditions[$condKey] = $condValue;
+                    }
+                }
+                if ($fieldConditions !== []) {
+                    $conditionAsts[$path] = $fieldConditions;
+                }
             }
 
             if (isset($fieldSnapshot['formula']) && is_string($fieldSnapshot['formula'])) {
@@ -467,14 +472,12 @@ final class SchemaSnapshotter implements SchemaSnapshotterContract
             } else {
                 $staticOptions = [];
                 foreach ($field->getOptions() as $item) {
-                    if ($item instanceof OptionItem) {
-                        $staticOptions[] = $item->value;
-                    }
+                    $staticOptions[] = $item->value;
                 }
                 $options = ['static' => $staticOptions];
             }
 
-            $dependsOn = array_values($field->getDependsOn());
+            $dependsOn = $field->getDependsOn();
             sort($dependsOn);
         }
 
@@ -502,8 +505,8 @@ final class SchemaSnapshotter implements SchemaSnapshotterContract
             if ($rawLookup !== null) {
                 $provider = $rawLookup['provider'];
                 $lookup = [
-                    'dependsOn' => array_values($rawLookup['dependsOn']),
-                    'mapsTo' => array_values($rawLookup['mapsTo']),
+                    'dependsOn' => $rawLookup['dependsOn'],
+                    'mapsTo' => $rawLookup['mapsTo'],
                     'provider' => is_object($provider) ? $provider::class : $provider,
                     'trigger' => $rawLookup['trigger']->value,
                 ];
@@ -513,12 +516,10 @@ final class SchemaSnapshotter implements SchemaSnapshotterContract
         $serverConditions = [];
         if ($isAbstract) {
             foreach ($field->getServerConditions() as $definition) {
-                if ($definition instanceof ServerConditionDefinition) {
-                    $serverConditions[] = [
-                        'dependsOn' => array_values($definition->dependsOn),
-                        'key' => $definition->key,
-                    ];
-                }
+                $serverConditions[] = [
+                    'dependsOn' => $definition->dependsOn,
+                    'key' => $definition->key,
+                ];
             }
         }
 
@@ -553,7 +554,7 @@ final class SchemaSnapshotter implements SchemaSnapshotterContract
             : null;
 
         $snapshot = [
-            'aliasFrom' => array_values($field->getAliases()),
+            'aliasFrom' => $field->getAliases(),
             'authorization' => $isAbstract ? $this->extractAuthorization($field) : [
                 'canEdit' => null,
                 'canSee' => null,
@@ -696,12 +697,9 @@ final class SchemaSnapshotter implements SchemaSnapshotterContract
      */
     private function snapshotAction(AbstractAction $action): array
     {
-        $name = method_exists($action, 'getName') ? (string) $action->getName() : $action::class;
-        $type = method_exists($action, 'getType') ? (string) $action->getType() : $action::class;
-
         return [
-            'name' => $name,
-            'type' => $type,
+            'name' => $action->getName(),
+            'type' => $action->getType(),
         ];
     }
 

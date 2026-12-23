@@ -21,7 +21,6 @@ use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormBuilderContext;
 use Eidos\Forms\Support\FormErrorCode;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -303,7 +302,7 @@ final class HeadlessSubmitController
                 ?? $request->header(HeadlessRequestGuard::LEGACY_CONTEXT_HEADER)
                 ?? '';
 
-            return ['token' => is_string($rawToken) ? trim($rawToken) : '', 'ephemeralSession' => null];
+            return ['token' => trim($rawToken), 'ephemeralSession' => null];
         }
 
         $reissued = new ContextTokenPayload(
@@ -389,16 +388,13 @@ final class HeadlessSubmitController
             return;
         }
 
-        $events = $this->container->make('events');
-        if ($events instanceof EventDispatcher) {
-            $events->dispatch(new SubmissionFailed(
-                formKey: $formKey,
-                version: $version,
-                transport: FormBuilderContext::TRANSPORT_HEADLESS,
-                stage: $stage,
-                exceptionClass: $exceptionClass,
-            ));
-        }
+        $this->container->make('events')->dispatch(new SubmissionFailed(
+            formKey: $formKey,
+            version: $version,
+            transport: FormBuilderContext::TRANSPORT_HEADLESS,
+            stage: $stage,
+            exceptionClass: $exceptionClass,
+        ));
     }
 
     /**

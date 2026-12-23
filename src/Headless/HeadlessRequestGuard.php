@@ -23,10 +23,8 @@ use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
-use Illuminate\Contracts\Auth\Factory as AuthFactory;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Contracts\Events\Dispatcher as EventDispatcher;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -162,7 +160,7 @@ final class HeadlessRequestGuard
             $request->setUserResolver(static fn (): Authenticatable => $user);
         } elseif ($this->container->bound(HeadlessClientVerifierContract::class)) {
             $verifier = $this->container->make(HeadlessClientVerifierContract::class);
-            if ($verifier instanceof HeadlessClientVerifierContract && ! $verifier->verify($request, $form)) {
+            if (! $verifier->verify($request, $form)) {
                 $this->dispatchRejected($formKey, 'client_verification_failed', null);
 
                 return HeadlessErrorResponse::make(
@@ -178,9 +176,7 @@ final class HeadlessRequestGuard
             $tenantContext = $this->container->bound(TenantContext::class)
                 ? $this->container->make(TenantContext::class)
                 : new TenantContext($this->container);
-            $tenantId = $tenantContext instanceof TenantContext
-                ? $tenantContext->resolve($request)
-                : null;
+            $tenantId = $tenantContext->resolve($request);
         } catch (InvalidTenantContextException) {
             return HeadlessErrorResponse::make(
                 FormErrorCode::InvalidTenantContext,
@@ -273,14 +269,6 @@ final class HeadlessRequestGuard
         }
 
         $guard = $this->container->make(BotDetectionGuard::class);
-        if (! $guard instanceof BotDetectionGuard) {
-            return HeadlessErrorResponse::make(
-                FormErrorCode::BotCheckFailed,
-                'Bot verification is required for guest submissions.',
-                422,
-                schemaFormat: $schemaFormat,
-            );
-        }
 
         $stack = $formConfig->getBotDetectionStack()
             ?? $guard->resolveStackForForm($form::class, $form->id(), 'submit');
@@ -429,9 +417,7 @@ final class HeadlessRequestGuard
             return null;
         }
 
-        $config = $this->container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
+        return $this->container->make('config');
     }
 
     /**
@@ -596,15 +582,13 @@ final class HeadlessRequestGuard
     {
         if ($this->container->bound('auth')) {
             $auth = $this->container->make('auth');
-            if ($auth instanceof AuthFactory) {
-                try {
-                    $user = $auth->guard($guard)->user();
-                    if ($user instanceof Authenticatable) {
-                        return $user;
-                    }
-                } catch (Throwable) {
-                    // Fall through to request user resolver when guard is unavailable in unit tests.
+            try {
+                $user = $auth->guard($guard)->user();
+                if ($user instanceof Authenticatable) {
+                    return $user;
                 }
+            } catch (Throwable) {
+                // Fall through to request user resolver when guard is unavailable in unit tests.
             }
         }
 
@@ -655,12 +639,10 @@ final class HeadlessRequestGuard
     ): void {
         if ($this->container->bound(FormBuilderContext::class)) {
             $scoped = $this->container->make(FormBuilderContext::class);
-            if ($scoped instanceof FormBuilderContext) {
-                $scoped->setForm($form);
-                $scoped->setUser($user);
-                $scoped->setTenantId($tenantId);
-                $scoped->setTransport(FormBuilderContext::TRANSPORT_HEADLESS);
-            }
+            $scoped->setForm($form);
+            $scoped->setUser($user);
+            $scoped->setTenantId($tenantId);
+            $scoped->setTransport(FormBuilderContext::TRANSPORT_HEADLESS);
         }
 
         if ($config->get('form-builder.observability.log_context', true) === true) {
@@ -679,14 +661,11 @@ final class HeadlessRequestGuard
             return;
         }
 
-        $events = $this->container->make('events');
-        if ($events instanceof EventDispatcher) {
-            $events->dispatch(new HeadlessTokenRejected(
-                formKey: $formKey,
-                reason: $reason,
-                tokenId: $tokenId,
-            ));
-        }
+        $this->container->make('events')->dispatch(new HeadlessTokenRejected(
+            formKey: $formKey,
+            reason: $reason,
+            tokenId: $tokenId,
+        ));
     }
 
     /**

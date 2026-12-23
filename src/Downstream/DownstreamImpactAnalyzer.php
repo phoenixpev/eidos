@@ -318,7 +318,7 @@ final class DownstreamImpactAnalyzer
 
             $label = $node instanceof AbstractField ? $node->getLabel() : $node->getName();
             $hasDefault = $node instanceof AbstractField && $node->hasDefault();
-            $default = $hasDefault && $node instanceof AbstractField ? $node->getDefault() : null;
+            $default = $hasDefault ? $node->getDefault() : null;
             $dependsOn = $node instanceof AbstractOptionField ? $node->getDependsOn() : [];
             $clearDependencyOnChange = $node instanceof AbstractOptionField
                 && $node->getDependencyBehavior() === DependencyBehavior::ClearAndRefetch;

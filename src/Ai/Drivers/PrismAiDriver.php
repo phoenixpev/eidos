@@ -133,13 +133,21 @@ final class PrismAiDriver implements AiDriverContract
 
     private function resolvePrismClass(): ?string
     {
-        foreach (self::PRISM_CLASSES as $candidate) {
+        foreach ($this->prismClassCandidates() as $candidate) {
             if (class_exists($candidate)) {
                 return $candidate;
             }
         }
 
         return null;
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function prismClassCandidates(): array
+    {
+        return self::PRISM_CLASSES;
     }
 
     private function requirePrismClass(): string

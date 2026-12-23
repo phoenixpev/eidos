@@ -9,11 +9,12 @@ use Eidos\Forms\PHPStan\Manifest\ManifestRepository;
 use PhpParser\Node;
 use PHPStan\Analyser\Scope;
 use PHPStan\Node\InClassNode;
+use PHPStan\Reflection\ReflectionProvider;
+use PHPStan\Rules\IdentifierRuleError;
 use PHPStan\Rules\Rule;
 use PHPStan\Rules\RuleErrorBuilder;
 use PHPStan\Type\ObjectType;
-use ReflectionClass;
-use ReflectionNamedType;
+use PHPStan\Type\TypeCombinator;
 
 /**
  * Validates that a form's declared `$dto` class exists, matches `handle()`'s first parameter,
@@ -25,6 +26,7 @@ final class DtoHandleSignatureRule implements Rule
 {
     public function __construct(
         private readonly ManifestRepository $manifest,
+        private readonly ReflectionProvider $reflectionProvider,
     ) {}
 
     public function getNodeType(): string
@@ -34,7 +36,7 @@ final class DtoHandleSignatureRule implements Rule
 
     /**
      * @param  InClassNode  $node
-     * @return list<\PHPStan\Rules\IdentifierRuleError>
+     * @return list<IdentifierRuleError>
      */
     public function processNode(Node $node, Scope $scope): array
     {
@@ -53,7 +55,7 @@ final class DtoHandleSignatureRule implements Rule
             return [];
         }
 
-        if (! class_exists($dtoClass)) {
+        if (! $this->reflectionProvider->hasClass($dtoClass)) {
             return [
                 RuleErrorBuilder::message(sprintf(
                     'DTO class "%s" declared on %s does not exist.',
@@ -97,16 +99,11 @@ final class DtoHandleSignatureRule implements Rule
                 $savedPaths,
             );
 
-            $dtoReflection = new ReflectionClass($dtoClass);
-            $constructor = $dtoReflection->getConstructor();
-            if ($constructor !== null) {
-                foreach ($constructor->getParameters() as $param) {
-                    if ($param->isOptional() || $param->allowsNull()) {
-                        continue;
-                    }
-
-                    $paramType = $param->getType();
-                    if ($paramType instanceof ReflectionNamedType && $paramType->allowsNull()) {
+            $dtoClassReflection = $this->reflectionProvider->getClass($dtoClass);
+            if ($dtoClassReflection->hasConstructor()) {
+                $constructor = $dtoClassReflection->getConstructor();
+                foreach ($constructor->getVariants()[0]->getParameters() as $param) {
+                    if ($param->isOptional() || TypeCombinator::containsNull($param->getType())) {
                         continue;
                     }
 

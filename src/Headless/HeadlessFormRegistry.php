@@ -175,16 +175,14 @@ final class HeadlessFormRegistry implements HeadlessFormRegistryContract
 
         if ($this->container->bound(FormBuilderRegistry::class)) {
             $registry = $this->container->make(FormBuilderRegistry::class);
-            if ($registry instanceof FormBuilderRegistry) {
-                foreach ($registry->all() as $formKey => $formClass) {
-                    if (isset($discovered[$formKey])) {
-                        continue;
-                    }
+            foreach ($registry->all() as $formKey => $formClass) {
+                if (isset($discovered[$formKey])) {
+                    continue;
+                }
 
-                    $form = $this->container->make($formClass);
-                    if ($form instanceof AbstractForm && HeadlessConfig::hasExplicitFormOptIn($form->getConfig())) {
-                        $discovered[$formKey] = $formClass;
-                    }
+                $form = $this->container->make($formClass);
+                if ($form instanceof AbstractForm && HeadlessConfig::hasExplicitFormOptIn($form->getConfig())) {
+                    $discovered[$formKey] = $formClass;
                 }
             }
         }
@@ -238,8 +236,6 @@ final class HeadlessFormRegistry implements HeadlessFormRegistryContract
             return null;
         }
 
-        $config = $this->container->make('config');
-
-        return $config instanceof ConfigRepository ? $config : null;
+        return $this->container->make('config');
     }
 }

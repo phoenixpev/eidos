@@ -94,7 +94,7 @@ final class RedactingLogProcessor
                 $updates['message'] = Redactor::scrub($message, $secretValues);
             }
 
-            return $record->with(...$updates);
+            return call_user_func_array([$record, 'with'], $updates);
         }
 
         return $record;
@@ -113,9 +113,6 @@ final class RedactingLogProcessor
 
         try {
             $context = $this->container->make(FormBuilderContext::class);
-            if (! $context instanceof FormBuilderContext) {
-                return $paths;
-            }
 
             $form = $context->form();
             if (! $form instanceof AbstractForm) {
@@ -208,7 +205,7 @@ final class RedactingLogProcessor
             $lookup[strtolower($path)] = true;
             $segments = explode('.', $path);
             $last = end($segments);
-            if ($last !== false && $last !== '' && $last !== '*') {
+            if ($last !== '' && $last !== '*') {
                 $lookup[strtolower($last)] = true;
             }
         }

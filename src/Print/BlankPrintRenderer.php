@@ -31,6 +31,7 @@ use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\View\Factory;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\URL;
@@ -51,12 +52,8 @@ final class BlankPrintRenderer
     public function toHtml(AbstractForm $form, ?BlankPrintOptions $options = null, ?Request $request = null): string
     {
         $viewData = $this->buildViewData($form, $options ?? BlankPrintOptions::fromConfig(), $request, forPdf: false);
-        $container = $this->resolveContainer();
 
-        /** @var \Illuminate\Contracts\View\Factory $viewFactory */
-        $viewFactory = $container->make('view');
-
-        return $viewFactory->make('form-builder::print.blank', $viewData)->render();
+        return $this->renderBlankView($viewData);
     }
 
     public function toPdf(AbstractForm $form, ?BlankPrintOptions $options = null, ?Request $request = null): string
@@ -64,10 +61,7 @@ final class BlankPrintRenderer
         $resolvedOptions = $options ?? BlankPrintOptions::fromConfig();
         $viewData = $this->buildViewData($form, $resolvedOptions, $request, forPdf: true);
         $container = $this->resolveContainer();
-
-        /** @var \Illuminate\Contracts\View\Factory $viewFactory */
-        $viewFactory = $container->make('view');
-        $html = $viewFactory->make('form-builder::print.blank', $viewData)->render();
+        $html = $this->renderBlankView($viewData);
 
         /** @var PdfManager $pdfManager */
         $pdfManager = $container->make(PdfManager::class);
@@ -866,11 +860,37 @@ final class BlankPrintRenderer
         return ucwords(str_replace(['-', '_'], ' ', $fallback));
     }
 
+    /**
+     * @param  array<string, mixed>  $viewData
+     */
+    private function renderBlankView(array $viewData): string
+    {
+        /** @var Factory $viewFactory */
+        $viewFactory = $this->resolveContainer()->make('view');
+
+        return $this->renderPackageView(
+            $viewFactory,
+            'form-builder::print.blank',
+            dirname(__DIR__, 2).'/resources/views/print/blank.blade.php',
+            $viewData,
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $data
+     */
+    private function renderPackageView(Factory $views, string $viewName, string $fallbackPath, array $data): string
+    {
+        return $views->exists($viewName)
+            ? $views->make($viewName, $data)->render()
+            : $views->file($fallbackPath, $data)->render();
+    }
+
     private function resolveLocale(Container $container): string
     {
         if ($container->bound('translator')) {
             $locale = $container->make('translator')->getLocale();
-            if (is_string($locale) && $locale !== '') {
+            if ($locale !== '') {
                 return $locale;
             }
         }

@@ -27,7 +27,7 @@ final class PreviewRegistry
     public function registerPersonas(array $personas): void
     {
         foreach ($personas as $key => $resolver) {
-            if (! is_string($key) || trim($key) === '') {
+            if (trim($key) === '') {
                 continue;
             }
             $this->personas[trim($key)] = $resolver;
