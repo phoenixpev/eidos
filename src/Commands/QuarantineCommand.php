@@ -56,17 +56,11 @@ final class QuarantineCommand extends Command
 
     private function handleList(TempUploadRepositoryContract $ledger): int
     {
-        $rawTenant = $this->option('tenant');
-        $tenantFilter = null;
-        if (is_string($rawTenant) && trim($rawTenant) !== '') {
-            try {
-                $tenantFilter = TenantContext::normalize($rawTenant);
-            } catch (Throwable) {
-                $this->error('The --tenant option contains an invalid tenant identifier.');
-
-                return self::FAILURE;
-            }
+        $resolvedTenant = $this->resolveTenantFilter();
+        if (! $resolvedTenant['valid']) {
+            return self::FAILURE;
         }
+        $tenantFilter = $resolvedTenant['tenant'];
 
         $rawSince = $this->option('since');
         $sinceCutoff = null;
@@ -172,6 +166,12 @@ final class QuarantineCommand extends Command
 
     private function handlePurge(TempUploadRepositoryContract $ledger, ConfigRepository $config): int
     {
+        $resolvedTenant = $this->resolveTenantFilter();
+        if (! $resolvedTenant['valid']) {
+            return self::FAILURE;
+        }
+        $tenantFilter = $resolvedTenant['tenant'];
+
         $days = $this->resolveRetentionDays($config);
         if ($days === null) {
             $this->error('The --older-than option must be a non-negative integer.');
@@ -191,6 +191,10 @@ final class QuarantineCommand extends Command
                 ->where('status', TempUploadStatus::Quarantined->value)
                 ->orderBy('id')
                 ->limit(self::CHUNK_SIZE);
+
+            if ($tenantFilter !== null) {
+                $query->where('tenant_id', $tenantFilter);
+            }
 
             $this->applyQuarantineCutoff($query->getQuery(), $cutoffString);
 
@@ -219,6 +223,11 @@ final class QuarantineCommand extends Command
                     ->whereIn('id', $chunkRemovableIds)
                     ->where('status', TempUploadStatus::Quarantined->value)
                     ->toBase();
+
+                if ($tenantFilter !== null) {
+                    $deleteQuery->where('tenant_id', $tenantFilter);
+                }
+
                 $this->applyQuarantineCutoff($deleteQuery, $cutoffString);
                 $deleted += $deleteQuery->delete();
             }
@@ -239,6 +248,12 @@ final class QuarantineCommand extends Command
 
     private function handleDelete(TempUploadRepositoryContract $ledger): int
     {
+        $resolvedTenant = $this->resolveTenantFilter();
+        if (! $resolvedTenant['valid']) {
+            return self::FAILURE;
+        }
+        $tenantFilter = $resolvedTenant['tenant'];
+
         $rawId = $this->option('id');
         $id = is_string($rawId) ? trim($rawId) : '';
 
@@ -248,7 +263,7 @@ final class QuarantineCommand extends Command
             return self::FAILURE;
         }
 
-        $row = $this->newQuery($ledger)
+        $rowQuery = $this->newQuery($ledger)
             ->select([
                 'id',
                 'tenant_id',
@@ -263,8 +278,13 @@ final class QuarantineCommand extends Command
                 'detected_mime',
             ])
             ->where('id', $id)
-            ->where('status', TempUploadStatus::Quarantined->value)
-            ->first();
+            ->where('status', TempUploadStatus::Quarantined->value);
+
+        if ($tenantFilter !== null) {
+            $rowQuery->where('tenant_id', $tenantFilter);
+        }
+
+        $row = $rowQuery->first();
 
         if (! $row instanceof TempUpload) {
             $this->error("Quarantined upload [{$id}] not found.");
@@ -278,8 +298,10 @@ final class QuarantineCommand extends Command
             return self::FAILURE;
         }
 
-        if ($row->disk !== '' && $row->path !== '') {
-            $this->deleteQuarantineObject($row->disk, $row->path);
+        if ($row->disk !== '' && $row->path !== '' && ! $this->deleteQuarantineObject($row->disk, $row->path)) {
+            $this->error("Failed to delete underlying temp object for [{$id}].");
+
+            return self::FAILURE;
         }
 
         $ledger->transition($row, TempUploadStatus::Deleted, [
@@ -290,6 +312,35 @@ final class QuarantineCommand extends Command
         $this->info("Deleted quarantined upload [{$id}].");
 
         return self::SUCCESS;
+    }
+
+    /**
+     * @return array{valid: bool, tenant: string|null}
+     */
+    private function resolveTenantFilter(): array
+    {
+        $rawTenant = $this->option('tenant');
+        if ($rawTenant === null) {
+            return ['valid' => true, 'tenant' => null];
+        }
+
+        if (! is_string($rawTenant)) {
+            $this->error('The --tenant option contains an invalid tenant identifier.');
+
+            return ['valid' => false, 'tenant' => null];
+        }
+
+        if (trim($rawTenant) === '') {
+            return ['valid' => true, 'tenant' => null];
+        }
+
+        try {
+            return ['valid' => true, 'tenant' => TenantContext::normalize($rawTenant)];
+        } catch (Throwable) {
+            $this->error('The --tenant option contains an invalid tenant identifier.');
+
+            return ['valid' => false, 'tenant' => null];
+        }
     }
 
     private function handleUnknownAction(string $action): int

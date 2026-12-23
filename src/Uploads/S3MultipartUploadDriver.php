@@ -443,8 +443,7 @@ final class S3MultipartUploadDriver implements ResumableUploadDriverContract
         } catch (ResumableUploadException $exception) {
             throw $exception;
         } catch (Throwable $exception) {
-            $this->markFailed($session, 's3_complete_failed');
-
+            // Do not mark terminal failure here so queued FinalizeResumableUploadJob retries ($tries = 3) can succeed.
             throw new RuntimeException('Failed to complete S3 multipart upload.', previous: $exception);
         }
     }

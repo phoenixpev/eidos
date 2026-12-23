@@ -13,6 +13,8 @@ use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Persistence\TempUploadLedger;
 use Eidos\Forms\Support\TenantContext;
+use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use InvalidArgumentException;
@@ -59,6 +61,11 @@ final class FfmpegTranscoder implements TranscoderContract
             $result = $this->runCommand($command);
 
             if ($result['exitCode'] !== 0) {
+                $this->logWarning('ffmpeg transcode process failed.', [
+                    'exit_code' => $result['exitCode'],
+                    'source_upload_id' => $source->id,
+                ]);
+
                 throw new RuntimeException($result['exitCode'] === 124 ? 'timeout' : 'ffmpeg_failed');
             }
 
@@ -96,7 +103,9 @@ final class FfmpegTranscoder implements TranscoderContract
             try {
                 $stored = Storage::disk($source->disk)->writeStream($targetPath, $readStream);
             } finally {
-                fclose($readStream);
+                if (is_resource($readStream)) {
+                    fclose($readStream);
+                }
             }
 
             if (! $stored) {
@@ -131,7 +140,18 @@ final class FfmpegTranscoder implements TranscoderContract
             $derived->scanned_at = CarbonImmutable::now('UTC');
             $derived->meta = ['transcoded_from' => $source->id];
             $derived->expires_at = $source->expires_at;
-            $derived->save();
+
+            try {
+                $derived->save();
+            } catch (Throwable $exception) {
+                try {
+                    Storage::disk($source->disk)->delete($targetPath);
+                } catch (Throwable) {
+                    // Best-effort cleanup so failed DB writes do not orphan transcoded objects.
+                }
+
+                throw $exception;
+            }
 
             return $derived;
         } finally {
@@ -226,8 +246,26 @@ final class FfmpegTranscoder implements TranscoderContract
 
             fflush($destHandle);
         } finally {
-            fclose($destHandle);
-            fclose($sourceStream);
+            if (is_resource($destHandle)) {
+                fclose($destHandle);
+            }
+            if (is_resource($sourceStream)) {
+                fclose($sourceStream);
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function logWarning(string $message, array $context): void
+    {
+        try {
+            if (IlluminateContainer::getInstance()->bound('log')) {
+                Log::warning($message, $context);
+            }
+        } catch (Throwable) {
+            // Logging failure must never mask transcode errors.
         }
     }
 

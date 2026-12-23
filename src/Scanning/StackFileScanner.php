@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Eidos\Forms\Scanning;
 
 use Eidos\Forms\Contracts\FileScannerContract;
+use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
 use Throwable;
 
@@ -54,7 +56,12 @@ final class StackFileScanner implements FileScannerContract
         foreach ($this->scanners as $scanner) {
             try {
                 $result = $scanner->scan($target);
-            } catch (Throwable) {
+            } catch (Throwable $exception) {
+                $this->logWarning('Stacked file scanner threw an exception.', [
+                    'scanner' => $scanner->name(),
+                    'operation' => 'scan',
+                    'exception_class' => $exception::class,
+                ]);
                 $result = ScanResult::error('scanner_exception', engine: $scanner->name());
             }
 
@@ -131,7 +138,12 @@ final class StackFileScanner implements FileScannerContract
         foreach ($this->scanners as $scanner) {
             try {
                 $health = $scanner->health();
-            } catch (Throwable) {
+            } catch (Throwable $exception) {
+                $this->logWarning('Stacked file scanner health check threw an exception.', [
+                    'scanner' => $scanner->name(),
+                    'operation' => 'health',
+                    'exception_class' => $exception::class,
+                ]);
                 $health = ScannerHealth::unhealthy($scanner->name(), 'scanner_exception');
             }
 
@@ -170,12 +182,26 @@ final class StackFileScanner implements FileScannerContract
         foreach ($this->scanners as $scanner) {
             $limit = $scanner->maxScanBytes();
             if ($limit === null) {
-                return null;
+                continue;
             }
 
             $min = $min === null ? $limit : min($min, $limit);
         }
 
         return $min;
+    }
+
+    /**
+     * @param  array<string, string>  $context
+     */
+    private function logWarning(string $message, array $context): void
+    {
+        try {
+            if (IlluminateContainer::getInstance()->bound('log')) {
+                Log::warning($message, $context);
+            }
+        } catch (Throwable) {
+            // Logging failure must never disrupt scanning.
+        }
     }
 }

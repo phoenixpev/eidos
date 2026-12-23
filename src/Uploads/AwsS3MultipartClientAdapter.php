@@ -193,7 +193,9 @@ final class AwsS3MultipartClientAdapter implements S3MultipartClientContract
 
             $isTruncated = $this->extractValue($result, 'IsTruncated') === true;
             $nextMarker = $this->extractValue($result, 'NextPartNumberMarker');
-            $marker = ($isTruncated && is_int($nextMarker)) ? $nextMarker : null;
+            $marker = ($isTruncated && is_int($nextMarker) && ($marker === null || $nextMarker > $marker))
+                ? $nextMarker
+                : null;
         } while ($marker !== null);
 
         return $parts;

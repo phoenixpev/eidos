@@ -18,6 +18,7 @@ use Eidos\Forms\Models\FormUploadSession;
 use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Persistence\TempUploadLedger;
 use Eidos\Forms\Scanning\ScanCoordinator;
+use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\TenantContext;
 use finfo;
 use Illuminate\Container\Container as IlluminateContainer;
@@ -89,6 +90,8 @@ final class FinalizeResumableUpload
         if (! $forceSync && $session->upload_length > $this->syncMaxBytes()) {
             $this->claimCompleting($session);
 
+            $effectiveScanOverrides = $this->mergeScanOverrides($scanConfig, $scanOverrides);
+
             $job = new FinalizeResumableUploadJob(
                 sessionId: $session->id,
                 tenantId: $session->tenant_id,
@@ -97,10 +100,16 @@ final class FinalizeResumableUpload
                 acceptedTypes: $request->acceptedTypes,
                 maxFileSizeBytes: $request->maxFileSizeBytes,
                 checksumAlgorithm: $request->checksumAlgorithm,
-                scanOverrides: $scanOverrides ?? [],
+                scanOverrides: $effectiveScanOverrides,
             );
 
-            $this->dispatchJob($job);
+            try {
+                $this->dispatchJob($job);
+            } catch (Throwable $exception) {
+                $this->revertToActive($session);
+
+                throw $exception;
+            }
 
             return $session;
         }
@@ -126,9 +135,23 @@ final class FinalizeResumableUpload
         $this->claimCompleting($session, $alreadyClaimed);
 
         $driver = $this->manager->driver($session->protocol);
-        $completed = $driver instanceof S3MultipartUploadDriver
-            ? $driver->completeAlreadyClaimed($session, $request)
-            : $driver->complete($session, $request);
+        try {
+            $completed = $driver instanceof S3MultipartUploadDriver
+                ? $driver->completeAlreadyClaimed($session, $request)
+                : $driver->complete($session, $request);
+        } catch (ResumableUploadException $exception) {
+            if (
+                $session->status === UploadSessionStatus::Completing
+                && in_array($exception->errorCode, [
+                    FormErrorCode::UploadIncomplete->value,
+                    FormErrorCode::ChecksumMismatch->value,
+                ], true)
+            ) {
+                $this->revertToActive($session);
+            }
+
+            throw $exception;
+        }
 
         if ($completed->size !== $session->upload_length) {
             $this->cleanupObject($completed, $session);
@@ -141,54 +164,35 @@ final class FinalizeResumableUpload
             );
         }
 
-        $inspection = $this->inspectCompletedObject($session, $completed);
-        $computedSha256 = $inspection['sha256'];
-        $detectedMime = $inspection['mime'];
-
-        $expectedSha256 = $request->clientSha256 ?? $session->client_sha256;
-        if ($expectedSha256 !== null && trim($expectedSha256) !== '') {
-            $normalizedExpected = strtolower(trim($expectedSha256));
-            if (! hash_equals($normalizedExpected, $computedSha256)) {
-                $this->cleanupObject($completed, $session);
-                $this->markFailed($session, 'checksum_mismatch');
-
-                throw ResumableUploadException::checksumMismatch(
-                    'Full-file SHA-256 digest does not match declared sha256.',
-                    statusCode: 409,
-                    sessionId: $session->id,
-                );
-            }
-        }
-
         $meta = is_array($session->metadata) ? $session->metadata : [];
         $acceptedTypes = $request->acceptedTypes !== []
             ? $request->acceptedTypes
             : $this->extractStringList($meta['acceptedTypes'] ?? null);
+        $expectedSha256 = $request->clientSha256 ?? $session->client_sha256;
 
-        if ($acceptedTypes !== [] && ! $this->matchesAcceptedTypes($detectedMime, $acceptedTypes)) {
-            $this->cleanupObject($completed, $session);
-            $this->markFailed($session, 'upload_mime_not_allowed');
-
-            throw ResumableUploadException::mimeNotAllowed(
-                'The uploaded file type is not allowed for this field.',
-                statusCode: 422,
-                sessionId: $session->id,
-                detectedMime: $detectedMime,
-            );
-        }
-
-        $extension = $this->resolveSafeExtension($detectedMime);
         $tempDisk = $this->defaultTempDisk();
         $baseTempDir = $this->defaultTempDirectory();
         $tenantSegment = TenantContext::pathSegment($session->tenant_id);
         $tempDir = $tenantSegment !== null ? $this->normalizePath($baseTempDir.'/'.$tenantSegment) : $baseTempDir;
-
         $uuid = Str::uuid()->toString();
         $token = 'tmp_'.$uuid;
-        $targetPath = $this->normalizePath($tempDir.'/'.$uuid.($extension !== '' ? '.'.$extension : ''));
-        $sidecarPath = $this->normalizePath($tempDir.'/'.$uuid.'.meta.json');
 
-        $this->moveObjectToTemp($session, $completed, $tempDisk, $targetPath);
+        $transferred = $this->inspectAndTransferObject(
+            session: $session,
+            completed: $completed,
+            acceptedTypes: $acceptedTypes,
+            expectedSha256: $expectedSha256,
+            tempDisk: $tempDisk,
+            tempDir: $tempDir,
+            uuid: $uuid,
+            alreadyClaimed: $alreadyClaimed,
+        );
+
+        $computedSha256 = $transferred['sha256'];
+        $detectedMime = $transferred['mime'];
+        $extension = $transferred['extension'];
+        $targetPath = $transferred['targetPath'];
+        $sidecarPath = $this->normalizePath($tempDir.'/'.$uuid.'.meta.json');
 
         $originalName = is_string($meta['filename'] ?? null) && $meta['filename'] !== ''
             ? $meta['filename']
@@ -222,7 +226,16 @@ final class FinalizeResumableUpload
         ];
 
         $storage = Storage::disk($tempDisk);
-        $storage->put($sidecarPath, json_encode($sidecar, JSON_THROW_ON_ERROR));
+        try {
+            $storage->put($sidecarPath, json_encode($sidecar, JSON_THROW_ON_ERROR));
+        } catch (Throwable $exception) {
+            $this->safeDelete($tempDisk, $targetPath);
+            if (! $alreadyClaimed) {
+                $this->markFailed($session, 'move_failed');
+            }
+
+            throw $exception;
+        }
 
         $scanSettings = $this->scanCoordinator?->resolveSettings($scanConfig, $scanOverrides);
         $scanningEnabled = $scanSettings !== null
@@ -322,26 +335,41 @@ final class FinalizeResumableUpload
     }
 
     /**
-     * Stream full-file SHA-256 and sniff MIME from the first mime_sniff_bytes (default 4 KiB).
+     * Combine 4 KiB MIME sniffing, full-file SHA-256 hashing, and temp transfer into a single read pass.
      *
-     * @return array{sha256: string, mime: string}
+     * @param  list<string>  $acceptedTypes
+     * @return array{sha256: string, mime: string, extension: string, targetPath: string}
      */
-    private function inspectCompletedObject(FormUploadSession $session, CompletedObject $completed): array
-    {
+    private function inspectAndTransferObject(
+        FormUploadSession $session,
+        CompletedObject $completed,
+        array $acceptedTypes,
+        ?string $expectedSha256,
+        string $tempDisk,
+        string $tempDir,
+        string $uuid,
+        bool $alreadyClaimed,
+    ): array {
         $sniffLimit = $this->mimeSniffBytes();
         $stream = $this->openReadStream($session, $completed);
 
         if (! is_resource($stream)) {
-            $this->markFailed($session, 'read_failed');
+            if (! $alreadyClaimed) {
+                $this->markFailed($session, 'read_failed');
+            }
 
             throw new \RuntimeException('Unable to open finalized upload stream for verification.');
         }
 
         $hashContext = hash_init('sha256');
-        $headerBytes = '';
+        $initialBuffer = '';
+        $bytesRead = 0;
+        $spoolPath = null;
+        $targetPath = null;
+        $isLocalTemp = $this->isLocalDisk($tempDisk);
 
         try {
-            while (! feof($stream)) {
+            while (strlen($initialBuffer) < $sniffLimit && ! feof($stream)) {
                 $chunk = fread($stream, self::STREAM_CHUNK_BYTES);
                 if ($chunk === false) {
                     throw new \RuntimeException('Failed to read finalized upload stream.');
@@ -355,51 +383,249 @@ final class FinalizeResumableUpload
                     continue;
                 }
 
-                if (strlen($headerBytes) < $sniffLimit) {
-                    $needed = $sniffLimit - strlen($headerBytes);
-                    $headerBytes .= substr($chunk, 0, $needed);
-                }
-
+                $initialBuffer .= $chunk;
+                $bytesRead += strlen($chunk);
                 hash_update($hashContext, $chunk);
             }
+
+            $headerBytes = substr($initialBuffer, 0, $sniffLimit);
+            $finfo = new finfo(FILEINFO_MIME_TYPE);
+            $detected = $headerBytes !== '' ? $finfo->buffer($headerBytes) : 'application/octet-stream';
+            $mime = is_string($detected) && trim($detected) !== '' ? strtolower(trim($detected)) : 'application/octet-stream';
+
+            if ($acceptedTypes !== [] && ! $this->matchesAcceptedTypes($mime, $acceptedTypes)) {
+                if (is_resource($stream)) {
+                    fclose($stream);
+                }
+
+                $this->cleanupObject($completed, $session);
+                $this->markFailed($session, 'upload_mime_not_allowed');
+
+                throw ResumableUploadException::mimeNotAllowed(
+                    'The uploaded file type is not allowed for this field.',
+                    statusCode: 422,
+                    sessionId: $session->id,
+                    detectedMime: $mime,
+                );
+            }
+
+            $extension = $this->resolveSafeExtension($mime);
+            $targetPath = $this->normalizePath($tempDir.'/'.$uuid.($extension !== '' ? '.'.$extension : ''));
+
+            if ($isLocalTemp) {
+                $writePath = Storage::disk($tempDisk)->path($targetPath);
+                $parentDir = dirname($writePath);
+                if (! is_dir($parentDir) && ! @mkdir($parentDir, 0755, true) && ! is_dir($parentDir)) {
+                    throw new \RuntimeException('Unable to create temporary upload directory.');
+                }
+            } else {
+                $allocated = tempnam(sys_get_temp_dir(), 'fbfin_');
+                if ($allocated === false) {
+                    throw new \RuntimeException('Unable to allocate temporary staging file.');
+                }
+                $spoolPath = $allocated;
+                $writePath = $spoolPath;
+            }
+
+            $destHandle = @fopen($writePath, 'wb');
+            if ($destHandle === false) {
+                throw new \RuntimeException('Unable to open temporary destination for finalized upload.');
+            }
+
+            try {
+                if ($initialBuffer !== '') {
+                    $this->writeAll($destHandle, $initialBuffer);
+                    $initialBuffer = '';
+                }
+
+                while (! feof($stream)) {
+                    $chunk = fread($stream, self::STREAM_CHUNK_BYTES);
+                    if ($chunk === false) {
+                        throw new \RuntimeException('Failed to read finalized upload stream.');
+                    }
+
+                    if ($chunk === '') {
+                        if (feof($stream)) {
+                            break;
+                        }
+
+                        continue;
+                    }
+
+                    $bytesRead += strlen($chunk);
+                    hash_update($hashContext, $chunk);
+                    $this->writeAll($destHandle, $chunk);
+                }
+
+                fflush($destHandle);
+            } finally {
+                if (is_resource($destHandle)) {
+                    fclose($destHandle);
+                }
+            }
+        } catch (ResumableUploadException $exception) {
+            if ($isLocalTemp && $targetPath !== null) {
+                $this->safeDelete($tempDisk, $targetPath);
+            }
+            if ($spoolPath !== null && is_file($spoolPath)) {
+                @unlink($spoolPath);
+            }
+
+            throw $exception;
+        } catch (Throwable $exception) {
+            if ($isLocalTemp && $targetPath !== null) {
+                $this->safeDelete($tempDisk, $targetPath);
+            }
+            if ($spoolPath !== null && is_file($spoolPath)) {
+                @unlink($spoolPath);
+            }
+            if (! $alreadyClaimed) {
+                $this->markFailed($session, 'move_failed');
+            }
+
+            throw $exception;
         } finally {
-            fclose($stream);
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
         }
 
-        $finfo = new finfo(FILEINFO_MIME_TYPE);
-        $detected = $headerBytes !== '' ? $finfo->buffer($headerBytes) : 'application/octet-stream';
-        $mime = is_string($detected) && trim($detected) !== '' ? strtolower(trim($detected)) : 'application/octet-stream';
+        $computedSha256 = strtolower(hash_final($hashContext));
+
+        if ($bytesRead !== $completed->size) {
+            if ($isLocalTemp) {
+                $this->safeDelete($tempDisk, $targetPath);
+            }
+            if ($spoolPath !== null && is_file($spoolPath)) {
+                @unlink($spoolPath);
+            }
+            $this->cleanupObject($completed, $session);
+            $this->markFailed($session, 'size_mismatch');
+
+            throw ResumableUploadException::checksumMismatch(
+                'Finalized object size does not match declared upload length.',
+                statusCode: 409,
+                sessionId: $session->id,
+            );
+        }
+
+        if ($expectedSha256 !== null && trim($expectedSha256) !== '') {
+            $normalizedExpected = strtolower(trim($expectedSha256));
+            if (! hash_equals($normalizedExpected, $computedSha256)) {
+                if ($isLocalTemp) {
+                    $this->safeDelete($tempDisk, $targetPath);
+                }
+                if ($spoolPath !== null && is_file($spoolPath)) {
+                    @unlink($spoolPath);
+                }
+                $this->cleanupObject($completed, $session);
+                $this->markFailed($session, 'checksum_mismatch');
+
+                throw ResumableUploadException::checksumMismatch(
+                    'Full-file SHA-256 digest does not match declared sha256.',
+                    statusCode: 409,
+                    sessionId: $session->id,
+                );
+            }
+        }
+
+        if ($spoolPath !== null) {
+            try {
+                $uploadHandle = @fopen($spoolPath, 'rb');
+                if ($uploadHandle === false) {
+                    if (! $alreadyClaimed) {
+                        $this->markFailed($session, 'move_failed');
+                    }
+
+                    throw new \RuntimeException('Unable to open temporary staging file for upload.');
+                }
+
+                try {
+                    $written = Storage::disk($tempDisk)->writeStream($targetPath, $uploadHandle);
+                } finally {
+                    if (is_resource($uploadHandle)) {
+                        fclose($uploadHandle);
+                    }
+                }
+
+                if (! $written) {
+                    if (! $alreadyClaimed) {
+                        $this->markFailed($session, 'move_failed');
+                    }
+
+                    throw new \RuntimeException('Failed to write finalized upload to temp disk.');
+                }
+            } finally {
+                if (is_file($spoolPath)) {
+                    @unlink($spoolPath);
+                }
+            }
+        }
 
         return [
-            'sha256' => strtolower(hash_final($hashContext)),
+            'sha256' => $computedSha256,
             'mime' => $mime,
+            'extension' => $extension,
+            'targetPath' => $targetPath,
         ];
     }
 
-    private function moveObjectToTemp(
-        FormUploadSession $session,
-        CompletedObject $completed,
-        string $tempDisk,
-        string $targetPath,
-    ): void {
-        $stream = $this->openReadStream($session, $completed);
-        if (! is_resource($stream)) {
-            $this->markFailed($session, 'move_failed');
+    /**
+     * @param  resource  $handle
+     */
+    private function writeAll(mixed $handle, string $data): void
+    {
+        $length = strlen($data);
+        $offset = 0;
 
-            throw new \RuntimeException('Unable to open finalized upload stream for temp storage.');
+        while ($offset < $length) {
+            $written = fwrite($handle, substr($data, $offset));
+            if ($written === false || $written === 0) {
+                throw new \RuntimeException('Failed to write finalized upload bytes.');
+            }
+
+            $offset += $written;
+        }
+    }
+
+    private function isLocalDisk(string $disk): bool
+    {
+        $driver = $this->readConfig("filesystems.disks.{$disk}.driver", 'local');
+
+        return is_string($driver) && strtolower(trim($driver)) === 'local';
+    }
+
+    /**
+     * @param  array<string, mixed>|null  $scanOverrides
+     * @return array<string, mixed>
+     */
+    private function mergeScanOverrides(?FileScanningConfig $scanConfig, ?array $scanOverrides): array
+    {
+        $merged = $scanConfig !== null ? $scanConfig->toOverrides() : [];
+
+        if ($scanOverrides !== null) {
+            foreach ($scanOverrides as $key => $value) {
+                if ($value !== null) {
+                    $merged[$key] = $value;
+                }
+            }
         }
 
-        try {
-            $written = Storage::disk($tempDisk)->writeStream($targetPath, $stream);
-        } finally {
-            fclose($stream);
-        }
+        return $merged;
+    }
 
-        if (! $written) {
-            $this->markFailed($session, 'move_failed');
+    private function revertToActive(FormUploadSession $session): void
+    {
+        $session->newQuery()
+            ->where('id', $session->id)
+            ->where('status', UploadSessionStatus::Completing->value)
+            ->toBase()
+            ->update([
+                'status' => UploadSessionStatus::Active->value,
+                'updated_at' => CarbonImmutable::now('UTC')->toDateTimeString(),
+            ]);
 
-            throw new \RuntimeException('Failed to write finalized upload to temp disk.');
-        }
+        $session->status = UploadSessionStatus::Active;
     }
 
     /**
