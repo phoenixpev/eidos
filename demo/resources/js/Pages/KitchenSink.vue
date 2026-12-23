@@ -1,5 +1,11 @@
 <script setup lang="ts">
-import { FormRenderer, type Density, type FormSchema, type ThemePreset } from '@eidos/laravel-forms';
+import {
+    FormBlankPrintButton,
+    FormRenderer,
+    type Density,
+    type FormSchema,
+    type ThemePreset,
+} from '@eidos/laravel-forms';
 import { Head } from '@inertiajs/vue3';
 import { Moon, Sun } from '@lucide/vue';
 import { computed, shallowRef } from 'vue';
@@ -93,6 +99,11 @@ const themeOverride = computed(() => ({
                     </button>
                 </div>
             </div>
+
+            <FormBlankPrintButton
+                :url="props.form.print?.blankUrl"
+                :label="props.form.print?.label"
+            />
 
             <button
                 type="button"

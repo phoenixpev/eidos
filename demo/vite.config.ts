@@ -23,6 +23,38 @@ export default defineConfig({
     resolve: {
         alias: [
             {
+                find: '@eidos/form-builder-core/embed-protocol',
+                replacement: path.resolve(__dirname, '../packages/form-builder-core/src/embed-protocol/index.ts'),
+            },
+            {
+                find: '@eidos/form-builder-core/browser',
+                replacement: path.resolve(__dirname, '../packages/form-builder-core/src/browser/index.ts'),
+            },
+            {
+                find: '@eidos/form-builder-core/testing',
+                replacement: path.resolve(__dirname, '../packages/form-builder-core/src/testing/index.ts'),
+            },
+            {
+                find: '@eidos/form-builder-core',
+                replacement: path.resolve(__dirname, '../packages/form-builder-core/src/index.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/testing/playwright',
+                replacement: path.resolve(__dirname, '../resources/js/testing/playwright/index.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/testing/vitest',
+                replacement: path.resolve(__dirname, '../resources/js/testing/vitest/index.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/testing',
+                replacement: path.resolve(__dirname, '../resources/js/testing/index.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/offline/sw',
+                replacement: path.resolve(__dirname, '../resources/js/offline/sw.ts'),
+            },
+            {
                 find: '@eidos/laravel-forms/plugins/inputs',
                 replacement: path.resolve(__dirname, '../resources/js/plugins/inputs.ts'),
             },
@@ -85,6 +117,18 @@ export default defineConfig({
             {
                 find: '@eidos/laravel-forms/plugins',
                 replacement: path.resolve(__dirname, '../resources/js/plugins/index.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/admin',
+                replacement: path.resolve(__dirname, '../resources/js/admin.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/pages',
+                replacement: path.resolve(__dirname, '../resources/js/pages.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/embed',
+                replacement: path.resolve(__dirname, '../resources/js/embed/customElement.ts'),
             },
             {
                 find: '@eidos/laravel-forms/dev',
