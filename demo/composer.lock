@@ -520,11 +520,11 @@
         },
         {
             "name": "eidos/laravel-forms",
-            "version": "dev-phase-4",
+            "version": "dev-master",
             "dist": {
                 "type": "path",
                 "url": "..",
-                "reference": "f971a4fb5f7814353c534e49d1932f4afc6d0b26"
+                "reference": "5c2c8129ea70f2583da0ef847a9822acd2f46117"
             },
             "require": {
                 "ext-dom": "*",
