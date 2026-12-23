@@ -11,6 +11,7 @@ use Eidos\Forms\Actions\AbstractAction;
 use Eidos\Forms\Address\AddressProviderManager;
 use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
+use Eidos\Forms\Capacity\CapacityManager;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\ContainerContract;
@@ -147,6 +148,9 @@ final class FormBuilderRegistry
 
     /** @var array<string, Closure> */
     private array $transcoders = [];
+
+    /** @var array<string, Closure> */
+    private array $capacityDrivers = [];
 
     private ?PluginRegistry $fallbackPluginRegistry = null;
 
@@ -822,6 +826,34 @@ final class FormBuilderRegistry
     public function transcoderManager(): TranscoderManager
     {
         return $this->container->make(TranscoderManager::class);
+    }
+
+    public function registerCapacityDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Capacity driver name cannot be empty.');
+        }
+
+        $this->capacityDrivers[$name] = $callback;
+
+        if ($this->container->resolved(CapacityManager::class)) {
+            $this->container->make(CapacityManager::class)->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getCapacityDrivers(): array
+    {
+        return $this->capacityDrivers;
+    }
+
+    public function capacityManager(): CapacityManager
+    {
+        return $this->container->make(CapacityManager::class);
     }
 
     public function submissions(string|AbstractForm $form, int|string|null $tenantId = null): SubmissionQuery

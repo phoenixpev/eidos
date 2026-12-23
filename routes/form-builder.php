@@ -48,6 +48,7 @@ use Eidos\Forms\Http\Controllers\TempUploadController;
 use Eidos\Forms\Http\Controllers\TimerController;
 use Eidos\Forms\Http\Controllers\TusUploadController;
 use Eidos\Forms\Http\Controllers\ValidateFormController;
+use Eidos\Forms\Http\Middleware\EnforceFormTimers;
 use Eidos\Forms\Http\Middleware\EnsureMcpEnabled;
 use Eidos\Forms\Http\Middleware\FormRateLimiter;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
@@ -170,6 +171,7 @@ Route::prefix($resolvedPrefix)
         Route::post('/{formKey}/validate', ValidateFormController::class)
             ->middleware([
                 VerifyFormContextToken::class,
+                EnforceFormTimers::class,
                 RunFormMiddleware::class,
                 FormRateLimiter::class.':validate',
             ])
@@ -305,6 +307,7 @@ Route::prefix($resolvedPrefix)
         Route::post('/{formKey}/autosave', [AutosaveController::class, 'store'])
             ->middleware([
                 VerifyFormContextToken::class,
+                EnforceFormTimers::class,
                 RunFormMiddleware::class,
                 FormRateLimiter::class.':autosave',
                 VerifyBotDetection::class.':autosave',

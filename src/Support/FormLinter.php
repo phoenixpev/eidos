@@ -37,6 +37,7 @@ use Eidos\Forms\Fields\CheckboxGroup;
 use Eidos\Forms\Fields\Combobox;
 use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Fields\LocationPicker;
 use Eidos\Forms\Fields\MorphToSelect;
 use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Fields\OtpInput;
@@ -136,6 +137,7 @@ final class FormLinter
             collectedNodes: $collectedNodes,
             diagnostics: $diagnostics,
             ancestorHasRestrictedCanSee: false,
+            form: $form,
         );
 
         /** @var array<string, list<string>> $graph */
@@ -352,6 +354,7 @@ final class FormLinter
         bool $ancestorHasRestrictedCanSee = false,
         array $inheritedPiiCategories = [],
         bool $inheritedNotPii = false,
+        ?AbstractForm $form = null,
     ): void {
         foreach ($nodes as $node) {
             if ($node instanceof ContainerContract) {
@@ -391,11 +394,12 @@ final class FormLinter
                         diagnostics: $diagnostics,
                     );
 
-                    if ($displayPath !== '') {
+                    if ($displayPath !== '' || $node instanceof Step || $node->shouldShuffleChildren()) {
+                        $effectivePath = $displayPath !== '' ? $displayPath : $node->getComponent();
                         $collectedNodes[] = [
                             'scopeId' => $scopeId,
-                            'path' => $displayPath,
-                            'graphId' => $this->qualifyGraphId($scopeId, $displayPath, $scopes),
+                            'path' => $effectivePath,
+                            'graphId' => $this->qualifyGraphId($scopeId, $effectivePath, $scopes),
                             'node' => $node,
                             'ancestorHasRestrictedCanSee' => $ancestorHasRestrictedCanSee,
                             'inheritedPiiCategories' => $inheritedPiiCategories,
@@ -453,6 +457,7 @@ final class FormLinter
                             ancestorHasRestrictedCanSee: $blockRestrictedCanSee,
                             inheritedPiiCategories: $nextInheritedPii,
                             inheritedNotPii: $nextInheritedNotPii,
+                            form: $form,
                         );
                     }
 
@@ -499,6 +504,7 @@ final class FormLinter
                         ancestorHasRestrictedCanSee: $containerRestrictedCanSee,
                         inheritedPiiCategories: $nextInheritedPii,
                         inheritedNotPii: $nextInheritedNotPii,
+                        form: $form,
                     );
 
                     continue;
@@ -525,6 +531,7 @@ final class FormLinter
                     ancestorHasRestrictedCanSee: $containerRestrictedCanSee,
                     inheritedPiiCategories: $nextInheritedPii,
                     inheritedNotPii: $nextInheritedNotPii,
+                    form: $form,
                 );
 
                 continue;
@@ -585,10 +592,15 @@ final class FormLinter
                 }
 
                 if ($node instanceof ProvidesLintChecks) {
-                    foreach ($node->lintIssues($path, [
+                    $lintContext = [
                         'scopeId' => $scopeId,
                         'gridColumns' => $gridColumns,
-                    ]) as $issue) {
+                    ];
+                    if ($form instanceof AbstractForm) {
+                        $lintContext['form'] = $form;
+                    }
+
+                    foreach ($node->lintIssues($path, $lintContext) as $issue) {
                         $diagnostics[] = $this->diagnostic(
                             rule: $issue['rule'],
                             severity: $issue['severity'],
@@ -2606,6 +2618,20 @@ final class FormLinter
         }
 
         $isGuestReachable = $config->allowsGuestLinks() || $config->getGuestResumeConfig()?->enabled === true;
+        $isProduction = in_array(strtolower($this->readLinterEnvironment()), ['production', 'prod'], true);
+        $rawDefaultGeocoder = $this->readLinterConfig('form-builder.location.geocoder.default', 'null');
+        $defaultGeocoder = is_string($rawDefaultGeocoder) && trim($rawDefaultGeocoder) !== ''
+            ? trim($rawDefaultGeocoder)
+            : 'null';
+        $rawNominatimConfig = $this->readLinterConfig('form-builder.location.geocoder.drivers.nominatim', []);
+        $nominatimConfig = is_array($rawNominatimConfig) ? $rawNominatimConfig : [];
+        $nominatimBaseUrl = isset($nominatimConfig['base_url']) && is_string($nominatimConfig['base_url']) && trim($nominatimConfig['base_url']) !== ''
+            ? trim($nominatimConfig['base_url'])
+            : 'https://nominatim.openstreetmap.org';
+        $nominatimHost = parse_url($nominatimBaseUrl, PHP_URL_HOST);
+        $isPublicNominatim = is_string($nominatimHost) && strtolower($nominatimHost) === 'nominatim.openstreetmap.org';
+        $hasNominatimUserAgent = isset($nominatimConfig['user_agent']) && is_string($nominatimConfig['user_agent']) && trim($nominatimConfig['user_agent']) !== '';
+        $hasNominatimEmail = isset($nominatimConfig['email']) && is_string($nominatimConfig['email']) && trim($nominatimConfig['email']) !== '';
 
         foreach ($collectedNodes as $entry) {
             $node = $entry['node'];
@@ -2701,7 +2727,8 @@ final class FormLinter
             }
 
             if ($node instanceof QuestionPool) {
-                $availableCount = count($node->getChildren());
+                $children = $node->getChildren();
+                $availableCount = count($children);
                 $draw = $node->getDraw();
                 if (is_int($draw) && $draw > $availableCount) {
                     $diagnostics[] = $this->diagnostic(
@@ -2710,14 +2737,52 @@ final class FormLinter
                         path: $path,
                         message: "QuestionPool [{$path}] draws {$draw} question(s) from only {$availableCount}.",
                     );
-                } elseif (is_array($draw) && array_sum($draw) > $availableCount) {
+                } elseif (is_array($draw)) {
                     $totalRequested = array_sum($draw);
-                    $diagnostics[] = $this->diagnostic(
-                        rule: 'E_POOL_TOO_SMALL',
-                        severity: 'error',
-                        path: $path,
-                        message: "QuestionPool [{$path}] draws {$totalRequested} tagged question(s) from only {$availableCount}.",
-                    );
+                    if ($totalRequested > $availableCount) {
+                        $diagnostics[] = $this->diagnostic(
+                            rule: 'E_POOL_TOO_SMALL',
+                            severity: 'error',
+                            path: $path,
+                            message: "QuestionPool [{$path}] draws {$totalRequested} tagged question(s) from only {$availableCount}.",
+                        );
+                    }
+
+                    /** @var array<int, true> $unionMatching */
+                    $unionMatching = [];
+                    foreach ($draw as $tag => $tagCount) {
+                        $tagMatches = 0;
+                        foreach ($children as $index => $child) {
+                            if (in_array($tag, $this->extractQuizTags($child), true)) {
+                                $tagMatches++;
+                                $unionMatching[$index] = true;
+                            }
+                        }
+
+                        if ($tagCount > $tagMatches) {
+                            $diagnostics[] = $this->diagnostic(
+                                rule: 'E_POOL_TOO_SMALL',
+                                severity: 'error',
+                                path: $path,
+                                message: "QuestionPool [{$path}] draws {$tagCount} question(s) for tag [{$tag}] from only {$tagMatches} matching child(ren).",
+                                meta: [
+                                    'tag' => $tag,
+                                    'requested' => $tagCount,
+                                    'available' => $tagMatches,
+                                ],
+                            );
+                        }
+                    }
+
+                    if ($totalRequested <= $availableCount && $totalRequested > count($unionMatching)) {
+                        $unionCount = count($unionMatching);
+                        $diagnostics[] = $this->diagnostic(
+                            rule: 'E_POOL_TOO_SMALL',
+                            severity: 'error',
+                            path: $path,
+                            message: "QuestionPool [{$path}] draws {$totalRequested} tagged question(s) across tags matching only {$unionCount} unique child(ren).",
+                        );
+                    }
                 }
             }
 
@@ -2757,6 +2822,18 @@ final class FormLinter
                 }
             }
 
+            if ($node instanceof LocationPicker && $isProduction && ($node->isSearchable() || $node->shouldReverseGeocode())) {
+                $effectiveGeocoder = $node->getGeocoderDriver() ?? $defaultGeocoder;
+                if ($effectiveGeocoder === 'nominatim' && $isPublicNominatim && ! $hasNominatimUserAgent && ! $hasNominatimEmail) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'location_nominatim_public_in_production',
+                        severity: 'warning',
+                        path: $path,
+                        message: "LocationPicker [{$path}] uses public nominatim.openstreetmap.org in production without a custom user_agent or email configured.",
+                    );
+                }
+            }
+
             if ($node instanceof PaymentField) {
                 if ($isGuestReachable && $config->getBotDetectionStack() === null) {
                     $diagnostics[] = $this->diagnostic(
@@ -2767,15 +2844,59 @@ final class FormLinter
                     );
                 }
 
-                if ($this->readLinterConfig('form-builder.payments.allow_redirect_methods', false) === true && ! $config->draftsEnabled()) {
+                if (
+                    $node->allowsRedirectMethods()
+                    && ! $config->draftsEnabled()
+                    && ! $config->autosaveEnabled()
+                    && ! $this->hasDiagnostic($diagnostics, 'payment_redirects_require_drafts', $path)
+                ) {
                     $diagnostics[] = $this->diagnostic(
-                        rule: 'payment_redirect_without_drafts',
-                        severity: 'warning',
+                        rule: 'payment_redirects_require_drafts',
+                        severity: 'error',
                         path: $path,
-                        message: "PaymentField [{$path}] enables redirect payment methods without drafts enabled to preserve user answers.",
+                        message: "PaymentField [{$path}] enables redirect payment methods without drafts or autosave.",
                     );
                 }
             }
         }
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function extractQuizTags(NodeContract $node): array
+    {
+        if (! method_exists($node, 'getQuizTags')) {
+            return [];
+        }
+
+        /** @var mixed $tags */
+        $tags = $node->getQuizTags();
+        if (! is_array($tags)) {
+            return [];
+        }
+
+        $result = [];
+        foreach ($tags as $tag) {
+            if (is_string($tag)) {
+                $result[] = $tag;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function hasDiagnostic(array $diagnostics, string $rule, ?string $path): bool
+    {
+        foreach ($diagnostics as $diagnostic) {
+            if ($diagnostic['rule'] === $rule && $diagnostic['path'] === $path) {
+                return true;
+            }
+        }
+
+        return false;
     }
 }
