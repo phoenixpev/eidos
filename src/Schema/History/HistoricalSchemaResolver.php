@@ -221,7 +221,7 @@ final class HistoricalSchemaResolver
      * @param  array<array-key, mixed>  $displaySnapshot
      * @param  list<string>  $removedFields
      * @param  array<int|string, mixed>  $rawValues
-     * @param  array<int|string, mixed>  $prunedValues
+     * @param  array<string, mixed>  $prunedValues
      * @return list<array<string, mixed>>
      */
     private function resolveNodes(

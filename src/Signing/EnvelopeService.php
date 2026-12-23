@@ -1187,7 +1187,7 @@ final class EnvelopeService
                     continue;
                 }
 
-                $formKey = $form?->id() ?? $this->resolveFormKeyForEnvelope($envelope);
+                $formKey = $form->id();
                 if ($this->suppressions->isHashSuppressed(SuppressionList::hashEmail($email), FormNotificationLog::CATEGORY_TRANSACTIONAL, $formKey, $envelope->tenant_id)) {
                     continue;
                 }

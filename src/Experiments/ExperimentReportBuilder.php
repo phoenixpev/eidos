@@ -209,7 +209,7 @@ final class ExperimentReportBuilder
                 'histogram' => HistogramEstimator::empty($bounds),
             ];
             $suppressed = $agg['starts'] < $minCohort;
-            $completionRate = (! $suppressed && $agg['starts'] > 0)
+            $completionRate = ! $suppressed
                 ? round($agg['submissions'] / $agg['starts'], 4)
                 : null;
             $medianCompletionMs = $suppressed
@@ -262,7 +262,7 @@ final class ExperimentReportBuilder
                     entered: $stepAgg['entered'],
                     completed: $stepAgg['completed'],
                     dropped: $stepAgg['dropped'],
-                    dropRate: $stepAgg['entered'] > 0 ? round($stepAgg['dropped'] / $stepAgg['entered'], 4) : null,
+                    dropRate: round($stepAgg['dropped'] / $stepAgg['entered'], 4),
                     medianMs: HistogramEstimator::percentile($stepAgg['histogram'], $bounds, 0.5),
                     suppressed: false,
                 ))->toArray();

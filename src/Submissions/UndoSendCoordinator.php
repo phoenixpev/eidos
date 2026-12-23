@@ -276,7 +276,7 @@ final class UndoSendCoordinator
                 nowString: $nowString,
             );
 
-            if ($hasTransitionsTable && $connection instanceof Connection) {
+            if ($hasTransitionsTable) {
                 $transition = new FormSubmissionTransition;
                 $connectionName = $connection->getName();
                 if ($connectionName !== null && $connectionName !== '') {
