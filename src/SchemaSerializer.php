@@ -76,6 +76,8 @@ use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Http\Controllers\DraftHandoffController;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\I18n\LangFilesTranslationStore;
+use Eidos\Forms\I18n\TranslationOverlayBuilder;
 use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\Block;
 use Eidos\Forms\Layouts\BlockBuilder;
@@ -89,6 +91,7 @@ use Eidos\Forms\Logic\ServerConditionEvaluator;
 use Eidos\Forms\Moderation\FieldModerationConfig;
 use Eidos\Forms\Persistence\EloquentPersister;
 use Eidos\Forms\Persistence\OptimisticLockGuard;
+use Eidos\Forms\Print\BlankPrintRenderer;
 use Eidos\Forms\Privacy\Masking\MaskedValue;
 use Eidos\Forms\Privacy\Masking\MaskStrategy;
 use Eidos\Forms\Privacy\Masking\MaskTokenService;
@@ -126,8 +129,10 @@ use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
+use InvalidArgumentException;
 use JsonException;
 use stdClass;
+use Throwable;
 use WeakMap;
 
 final class SchemaSerializer
@@ -1110,6 +1115,22 @@ final class SchemaSerializer
             $offlinePayload = $offlineConfig->toArray();
             $offlinePayload['offlineUntil'] ??= CarbonImmutable::createFromTimestampUTC($offlineUntilTs)->toIso8601ZuluString();
             $payload['offline'] = $offlinePayload;
+        }
+
+        $i18nPayload = $this->serializeI18nSchema($config, $request, $routePrefix, $formId, $engineLocale);
+        if ($i18nPayload !== null) {
+            $payload['i18n'] = $i18nPayload;
+        }
+
+        $printPayload = $this->serializeBlankPrintSchema(
+            form: $form,
+            config: $config,
+            expiresAt: $tokenExpiresAt,
+            tenantId: $tenantId,
+            locale: $i18nPayload['locale'] ?? ($engineLocale !== '' ? $engineLocale : 'en'),
+        );
+        if ($printPayload !== null) {
+            $payload['print'] = $printPayload;
         }
 
         if ($encryptHistory && $request !== null && $this->container->bound(InertiaHistoryEncryptor::class)) {
@@ -5505,6 +5526,174 @@ final class SchemaSerializer
         }
 
         return $resolver->resolve($form, $tenantId);
+    }
+
+    /**
+     * @return array{
+     *     enabled: true,
+     *     blankUrl: string|null,
+     *     public: bool,
+     * }|null
+     */
+    private function serializeBlankPrintSchema(
+        AbstractForm $form,
+        FormConfig $config,
+        int $expiresAt,
+        int|string|null $tenantId,
+        string $locale,
+    ): ?array {
+        if (! $config->isBlankPrintable()) {
+            return null;
+        }
+
+        $isPublic = $config->isBlankPrintablePublic();
+        $blankUrl = null;
+
+        if (
+            $this->readConfigBool('form-builder.print.blank.enabled', true)
+            && $this->container->bound('router')
+            && $this->container->bound('url')
+            && $this->container->make('router')->has('form-builder.print.blank')
+        ) {
+            $safeLocale = null;
+            if ($locale !== '') {
+                try {
+                    $safeLocale = LangFilesTranslationStore::assertValidLocale(str_replace('_', '-', $locale));
+                } catch (InvalidArgumentException) {
+                    $safeLocale = null;
+                }
+            }
+
+            try {
+                $renderer = $this->container->bound(BlankPrintRenderer::class)
+                    ? $this->container->make(BlankPrintRenderer::class)
+                    : new BlankPrintRenderer(serializer: $this, container: $this->container);
+
+                $blankUrl = $renderer->signedUrl(
+                    form: $form,
+                    expires: CarbonImmutable::createFromTimestampUTC($expiresAt),
+                    format: 'html',
+                    guest: $isPublic,
+                    locale: $safeLocale,
+                    tenantId: $tenantId,
+                );
+            } catch (Throwable) {
+                $blankUrl = null;
+            }
+        }
+
+        return [
+            'enabled' => true,
+            'blankUrl' => $blankUrl,
+            'public' => $isPublic,
+        ];
+    }
+
+    /**
+     * Serialize respondent locale metadata matching resources/js/types/ux.ts `I18nSchema`.
+     *
+     * @return array{
+     *     locale: string,
+     *     dir: 'ltr'|'rtl',
+     *     available: list<array{code: string, endonym: string}>,
+     *     switcher: bool,
+     *     endpoint: string,
+     * }|null
+     */
+    private function serializeI18nSchema(
+        FormConfig $config,
+        ?Request $request,
+        string $routePrefix,
+        string $formId,
+        string $engineLocale,
+    ): ?array {
+        $configuredLocales = $config->getAvailableLocales();
+        if ($configuredLocales === []) {
+            return null;
+        }
+
+        $validatedLocales = [];
+        foreach ($configuredLocales as $candidate) {
+            try {
+                $safe = LangFilesTranslationStore::assertValidLocale(str_replace('_', '-', $candidate));
+                if (! in_array($safe, $validatedLocales, true)) {
+                    $validatedLocales[] = $safe;
+                }
+            } catch (InvalidArgumentException) {
+                continue;
+            }
+        }
+
+        if ($validatedLocales === []) {
+            return null;
+        }
+
+        $activeLocale = null;
+        if ($request !== null && $request->hasSession()) {
+            $sessionLocale = $request->session()->get('form_builder.locale');
+            if (is_string($sessionLocale) && in_array($sessionLocale, $validatedLocales, true)) {
+                $activeLocale = $sessionLocale;
+            }
+        }
+
+        $normalizedEngineLocale = str_replace('_', '-', $engineLocale);
+        if ($activeLocale === null && $normalizedEngineLocale !== '' && in_array($normalizedEngineLocale, $validatedLocales, true)) {
+            $activeLocale = $normalizedEngineLocale;
+        }
+
+        $activeLocale ??= $validatedLocales[0];
+        $dir = (new TranslationOverlayBuilder(container: $this->container))->isRtl($activeLocale) ? 'rtl' : 'ltr';
+
+        $available = array_map(
+            static fn (string $code): array => [
+                'code' => $code,
+                'endonym' => self::resolveLocaleEndonym($code),
+            ],
+            $validatedLocales,
+        );
+
+        return [
+            'locale' => $activeLocale,
+            'dir' => $dir,
+            'available' => $available,
+            'switcher' => count($available) > 1,
+            'endpoint' => $this->routeUrl($routePrefix, "{$formId}/i18n/{locale}"),
+        ];
+    }
+
+    private static function resolveLocaleEndonym(string $code): string
+    {
+        $normalized = strtolower(str_replace('_', '-', trim($code)));
+        $base = explode('-', $normalized)[0];
+
+        return match ($normalized) {
+            'zh-hans', 'zh-cn', 'zh-sg' => '简体中文',
+            'zh-hant', 'zh-tw', 'zh-hk' => '繁體中文',
+            'pt-br' => 'Português (Brasil)',
+            default => match ($base) {
+                'ar' => 'العربية',
+                'de' => 'Deutsch',
+                'en' => 'English',
+                'es' => 'Español',
+                'fa' => 'فارسی',
+                'fr' => 'Français',
+                'he' => 'עברית',
+                'hi' => 'हिन्दी',
+                'it' => 'Italiano',
+                'ja' => '日本語',
+                'ko' => '한국어',
+                'nl' => 'Nederlands',
+                'pl' => 'Polski',
+                'pt' => 'Português',
+                'ru' => 'Русский',
+                'sv' => 'Svenska',
+                'tr' => 'Türkçe',
+                'uk' => 'Українська',
+                'ur' => 'اردو',
+                'zh' => '中文',
+                default => $code,
+            },
+        };
     }
 
     /**
