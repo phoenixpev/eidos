@@ -135,9 +135,11 @@ class MonthPicker extends AbstractField
         $this->assertValidConfiguration();
 
         return [
-            'min' => $this->minMonth,
-            'max' => $this->maxMonth,
-            'native' => $this->isNative(),
+            'month' => [
+                'min' => $this->minMonth,
+                'max' => $this->maxMonth,
+                'native' => $this->isNative(),
+            ],
         ];
     }
 

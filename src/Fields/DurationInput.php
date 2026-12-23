@@ -161,6 +161,11 @@ class DurationInput extends AbstractField implements ContextualNormalizesWireVal
                 return new WireNormalizationFailure('form-builder::validation.duration.invalid', original: $wire);
             }
 
+            $isZeroSeconds = count($parsed) === 1 && ($parsed['seconds'] ?? null) === 0;
+            if (! $isZeroSeconds && $this->hasDisallowedUnit($parsed)) {
+                return new WireNormalizationFailure('form-builder::validation.duration.invalid_unit', original: $wire);
+            }
+
             return $this->partsToCanonical($parsed, $daySeconds);
         }
 
@@ -172,7 +177,11 @@ class DurationInput extends AbstractField implements ContextualNormalizesWireVal
         $hasAnyValue = false;
 
         foreach ($wire as $unit => $raw) {
-            if (! is_string($unit) || ! in_array($unit, CalendarUnitFormatter::DURATION_UNITS, true)) {
+            if (
+                ! is_string($unit)
+                || ! in_array($unit, $this->units, true)
+                || ($this->storeAs === DurationStorage::Seconds && ($unit === 'years' || $unit === 'months'))
+            ) {
                 return new WireNormalizationFailure('form-builder::validation.duration.invalid_unit', original: $wire);
             }
 
@@ -288,13 +297,33 @@ class DurationInput extends AbstractField implements ContextualNormalizesWireVal
         $this->assertValidConfiguration();
 
         return [
-            'units' => $this->units,
-            'storeAs' => $this->storeAs->value,
-            'min' => $this->min,
-            'max' => $this->max,
-            'steps' => $this->steps,
-            'normalizeOnBlur' => $this->normalizeOnBlur,
+            'duration' => [
+                'units' => $this->units,
+                'storeAs' => $this->storeAs->value,
+                'min' => $this->min,
+                'max' => $this->max,
+                'steps' => $this->steps,
+                'normalizeOnBlur' => $this->normalizeOnBlur,
+            ],
         ];
+    }
+
+    /**
+     * @param  array<string, int>  $parts
+     */
+    private function hasDisallowedUnit(array $parts): bool
+    {
+        foreach (array_keys($parts) as $unit) {
+            if (! in_array($unit, $this->units, true)) {
+                return true;
+            }
+
+            if ($this->storeAs === DurationStorage::Seconds && ($unit === 'years' || $unit === 'months')) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

@@ -29,6 +29,29 @@ final readonly class ValidJson implements ValidationRule
 
         $decoded = null;
         if (is_array($value)) {
+            $maxDepth = max(1, $this->maxDepth);
+            try {
+                $encoded = json_encode($value, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR, $maxDepth);
+            } catch (JsonException $exception) {
+                $fail($this->message(
+                    'form-builder::validation.code.invalid_json',
+                    'Invalid JSON: :error.',
+                    ['error' => $exception->getMessage()],
+                ));
+
+                return;
+            }
+
+            if ($this->maxBytes !== null && strlen($encoded) > $this->maxBytes) {
+                $fail($this->message(
+                    'form-builder::validation.code.max_bytes',
+                    'The content exceeds the maximum size of :max bytes.',
+                    ['max' => $this->maxBytes],
+                ));
+
+                return;
+            }
+
             $decoded = $value;
         } elseif (is_string($value)) {
             if ($this->maxBytes !== null && strlen($value) > $this->maxBytes) {

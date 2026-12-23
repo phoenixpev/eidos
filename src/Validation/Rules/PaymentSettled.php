@@ -138,18 +138,24 @@ final class PaymentSettled implements ValidationRule
             return;
         }
 
+        if ($payment->gateway_intent_id === null || ! hash_equals($payment->gateway_intent_id, $intentId)) {
+            $fail($this->message('form-builder::validation.payment.invalid', 'The payment reference is invalid.'));
+
+            return;
+        }
+
         $manager = $this->resolvePaymentManager();
         $gateway = $manager->driver($payment->gateway);
 
         try {
-            $intent = $gateway->retrieveIntent($intentId);
+            $intent = $gateway->retrieveIntent($payment->gateway_intent_id);
         } catch (Throwable) {
             $fail($this->message('form-builder::validation.payment.not_completed', 'Your payment could not be verified.'));
 
             return;
         }
 
-        if ($payment->gateway_intent_id === null || ! hash_equals($payment->gateway_intent_id, $intent->id)) {
+        if (! hash_equals($payment->gateway_intent_id, $intent->id)) {
             $fail($this->message('form-builder::validation.payment.invalid', 'The payment reference is invalid.'));
 
             return;

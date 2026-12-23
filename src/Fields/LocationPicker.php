@@ -266,7 +266,11 @@ class LocationPicker extends AbstractField implements ContextualNormalizesWireVa
     {
         $formKey = isset($context['formId']) && is_string($context['formId']) ? $context['formId'] : '';
         $fieldPath = isset($context['path']) && is_string($context['path']) ? $context['path'] : $this->getPath();
-        $prefix = 'form-builder';
+        $prefix = '_form-builder';
+        $hasContextPrefix = isset($context['routePrefix']) && is_string($context['routePrefix']) && trim($context['routePrefix'], '/') !== '';
+        if ($hasContextPrefix) {
+            $prefix = trim($context['routePrefix'], '/');
+        }
         $tileConfig = [
             'type' => 'raster',
             'url' => 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
@@ -276,9 +280,11 @@ class LocationPicker extends AbstractField implements ContextualNormalizesWireVa
 
         try {
             if (function_exists('config')) {
-                $configuredPrefix = config('form-builder.route_prefix', 'form-builder');
-                if (is_string($configuredPrefix) && trim($configuredPrefix, '/') !== '') {
-                    $prefix = trim($configuredPrefix, '/');
+                if (! $hasContextPrefix) {
+                    $configuredPrefix = config('form-builder.route_prefix', '_form-builder');
+                    if (is_string($configuredPrefix) && trim($configuredPrefix, '/') !== '') {
+                        $prefix = trim($configuredPrefix, '/');
+                    }
                 }
                 $configuredTiles = config("form-builder.location.tiles.{$this->tilesKey}");
                 if (is_array($configuredTiles)) {

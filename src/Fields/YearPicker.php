@@ -132,9 +132,11 @@ class YearPicker extends AbstractField
         $this->assertValidConfiguration();
 
         return [
-            'min' => $this->getMinYear(),
-            'max' => $this->getMaxYear(),
-            'descending' => $this->descending,
+            'year' => [
+                'min' => $this->getMinYear(),
+                'max' => $this->getMaxYear(),
+                'descending' => $this->descending,
+            ],
         ];
     }
 }
