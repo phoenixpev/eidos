@@ -17,14 +17,22 @@ use Eidos\Forms\Ai\Drivers\FakeAiDriver;
 use Eidos\Forms\Analytics\AnalyticsManager;
 use Eidos\Forms\Branding\BrandingResolver;
 use Eidos\Forms\DevTools\Snapshot\SchemaSnapshotter;
+use Eidos\Forms\Embed\EmbedPolicy;
+use Eidos\Forms\Embed\OriginValidator;
 use Eidos\Forms\Experiments\ExperimentDefinition;
 use Eidos\Forms\Experiments\ExperimentsManager;
 use Eidos\Forms\Facades\FormBuilder;
+use Eidos\Forms\Http\Controllers\Inbox\InboxController;
+use Eidos\Forms\Http\Controllers\PlaygroundController;
 use Eidos\Forms\Models\FormFieldMetricDaily;
 use Eidos\Forms\Models\FormFunnelMetricDaily;
 use Eidos\Forms\Models\FormSubmission;
+use Eidos\Forms\Submissions\SubmissionQuery;
+use Eidos\Forms\Support\DevToolsGate;
 use Eidos\Forms\Support\Graph\DependencyGraph;
 use Eidos\Forms\Workflows\SubmissionWorkflow;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Route;
@@ -55,14 +63,37 @@ final class DemoWave4FController
     {
         $form = EmbedContactForm::make();
         $prefix = $this->routePrefix();
+        $embedEnabled = config('form-builder.embed.enabled', false) === true;
+        $embedEndpoint = "/{$prefix}/{$form->id()}/embed";
+        $matchedOrigin = null;
+        $embedUrl = null;
+
+        if ($embedEnabled) {
+            $policy = app(EmbedPolicy::class);
+            $tenantId = FormBuilder::resolveTenantId($request);
+            $candidateOrigin = OriginValidator::normalizeExactOrigin(
+                $request->getSchemeAndHttpHost(),
+                $policy->allowsHttpOrigins(),
+            );
+
+            if ($candidateOrigin !== null && $policy->allows($form, $candidateOrigin, $tenantId)) {
+                $matchedOrigin = $candidateOrigin;
+                $embedUrl = $embedEndpoint
+                    .'?origin='.rawurlencode($candidateOrigin)
+                    .'&instance=demo-instance-1';
+            }
+        }
 
         return Inertia::render('Demo/Embed', [
             'form' => $form->toInertiaProps($request),
             'formKey' => $form->id(),
+            'embedFormKey' => $form->id(),
+            'embedUrl' => $embedUrl,
+            'parentOrigin' => $matchedOrigin,
             'embedHostUrl' => '/embed-host.html?form='.rawurlencode($form->id()),
-            'embedEndpoint' => "/{$prefix}/{$form->id()}/embed",
+            'embedEndpoint' => $embedEndpoint,
             'embedSessionEndpoint' => "/{$prefix}/{$form->id()}/embed/session",
-            'embedEnabled' => config('form-builder.embed.enabled', false) === true,
+            'embedEnabled' => $embedEnabled,
             'allowedOrigins' => EmbedContactForm::DEMO_ALLOWED_ORIGINS,
         ]);
     }
@@ -128,10 +159,15 @@ final class DemoWave4FController
             ];
         }
 
-        $form = I18nShowcaseForm::make();
+        $form = I18nShowcaseForm::make()->withLocale($activeLocale);
+        $formProps = $form->toInertiaProps($request);
+        if (isset($formProps['i18n']) && is_array($formProps['i18n'])) {
+            $formProps['i18n']['locale'] = $activeLocale;
+            $formProps['i18n']['dir'] = $overlay['dir'];
+        }
 
         return Inertia::render('Demo/I18n', [
-            'form' => $form->toInertiaProps($request),
+            'form' => $formProps,
             'activeLocale' => $activeLocale,
             'dir' => $overlay['dir'],
             'availableLocales' => $available,
@@ -142,7 +178,10 @@ final class DemoWave4FController
 
     public function submitI18n(Request $request): mixed
     {
-        return I18nShowcaseForm::make()->submit($request);
+        $requested = $request->query('locale', 'en');
+        $locale = is_string($requested) ? $requested : 'en';
+
+        return I18nShowcaseForm::make()->withLocale($locale)->submit($request);
     }
 
     public function headless(Request $request): Response
@@ -312,8 +351,32 @@ final class DemoWave4FController
             ? $rawPersona
             : 'guest';
 
+        $playground = null;
+        if (DevToolsGate::isPlaygroundEnabled(app())) {
+            try {
+                $jsonRequest = $request->duplicate();
+                $jsonRequest->query->set('format', 'json');
+                $jsonRequest->headers->remove('X-Inertia');
+                $jsonRequest->headers->set('Accept', 'application/json');
+
+                $response = app(PlaygroundController::class)($jsonRequest);
+                if ($response instanceof JsonResponse) {
+                    $decoded = $response->getData(false);
+                    if (is_object($decoded)) {
+                        $playground = get_object_vars($decoded);
+                    }
+                }
+            } catch (Throwable $exception) {
+                Log::warning('Failed to build Wave 4F demo playground payload.', [
+                    'form_key' => $form->id(),
+                    'exception' => $exception::class,
+                ]);
+            }
+        }
+
         return Inertia::render('Demo/DevTooling', [
             'form' => $form->toInertiaProps($request),
+            'playground' => $playground,
             'snapshot' => $snapshot,
             'graph' => $graph,
             'personas' => $personas,
@@ -395,31 +458,186 @@ final class DemoWave4FController
             ];
         }
 
-        $formKey = WorkflowReviewForm::make()->id();
+        $form = WorkflowReviewForm::make();
+        $formKey = $form->id();
+        $formConfig = $form->getConfig();
+        $inboxLabel = method_exists($formConfig, 'getInboxLabel') && is_string($formConfig->getInboxLabel()) && trim($formConfig->getInboxLabel()) !== ''
+            ? trim($formConfig->getInboxLabel())
+            : 'Workflow Reviews';
+        $tenantId = FormBuilder::resolveTenantId($request);
+
+        $inboxColumns = array_map(
+            static fn (array $col): array => [
+                'path' => $col['path'],
+                'label' => $col['label'] ?? ucwords(str_replace(['_', '.'], ' ', $col['path'])),
+                'sortable' => false,
+                'component' => 'text',
+            ],
+            (new SubmissionQuery(formKey: $formKey, form: $form, tenantId: $tenantId))->columns(),
+        );
+
+        $rawStatus = $request->query('status');
+        $selectedStatuses = [];
+        if (is_string($rawStatus)) {
+            $candidate = trim($rawStatus);
+            if ($candidate !== '' && strlen($candidate) <= 64) {
+                $selectedStatuses[] = $candidate;
+            }
+        } elseif (is_array($rawStatus)) {
+            foreach ($rawStatus as $entry) {
+                if (is_string($entry)) {
+                    $candidate = trim($entry);
+                    if ($candidate !== '' && strlen($candidate) <= 64 && ! in_array($candidate, $selectedStatuses, true)) {
+                        $selectedStatuses[] = $candidate;
+                    }
+                }
+            }
+        }
+
+        $rawSearch = $request->query('q');
+        $searchTerm = is_string($rawSearch) && trim($rawSearch) !== '' ? substr(trim($rawSearch), 0, 200) : null;
+
+        $rawFrom = $request->query('from');
+        $fromValue = is_string($rawFrom) && trim($rawFrom) !== '' ? trim($rawFrom) : null;
+        $fromDate = null;
+        if ($fromValue !== null) {
+            try {
+                $fromDate = CarbonImmutable::parse($fromValue)->startOfDay();
+            } catch (Throwable) {
+                $fromValue = null;
+            }
+        }
+
+        $rawTo = $request->query('to');
+        $toValue = is_string($rawTo) && trim($rawTo) !== '' ? trim($rawTo) : null;
+        $toDate = null;
+        if ($toValue !== null) {
+            try {
+                $toDate = CarbonImmutable::parse($toValue)->endOfDay();
+            } catch (Throwable) {
+                $toValue = null;
+            }
+        }
+
+        $overdue = $request->boolean('overdue');
+
+        $allowedSorts = ['submitted_at', 'reference', 'status', 'stage_due_at'];
+        $rawSort = $request->query('sort', 'submitted_at');
+        $sort = is_string($rawSort) && in_array($rawSort, $allowedSorts, true) ? $rawSort : 'submitted_at';
+
+        $dir = $request->query('dir') === 'asc' ? 'asc' : 'desc';
+        $perPage = max(1, min(100, $request->integer('per_page', 25)));
+        $page = max(1, $request->integer('page', 1));
+
+        $inboxFilters = [];
+        if ($selectedStatuses !== []) {
+            $inboxFilters['status'] = $selectedStatuses;
+        }
+        if ($searchTerm !== null) {
+            $inboxFilters['q'] = $searchTerm;
+        }
+        if ($fromValue !== null) {
+            $inboxFilters['from'] = $fromValue;
+        }
+        if ($toValue !== null) {
+            $inboxFilters['to'] = $toValue;
+        }
+        if ($overdue) {
+            $inboxFilters['overdue'] = true;
+        }
+        if ($sort !== 'submitted_at') {
+            $inboxFilters['sort'] = $sort;
+        }
+        if ($dir !== 'desc') {
+            $inboxFilters['dir'] = $dir;
+        }
+        if ($page > 1) {
+            $inboxFilters['page'] = $page;
+        }
+
+        $statusCounts = [];
+        $inboxRows = [];
         $submissions = [];
         $seeded = false;
+        $paginationMeta = [
+            'current_page' => $page,
+            'last_page' => 1,
+            'per_page' => $perPage,
+            'total' => 0,
+        ];
 
         try {
             $table = $this->tableName('form-builder.submissions.table', 'form_submissions');
             if (Schema::hasTable($table)) {
-                $rows = FormSubmission::query()
-                    ->where('form_key', $formKey)
-                    ->orderByDesc('submitted_at')
-                    ->limit(25)
-                    ->get([
-                        'id',
-                        'reference',
-                        'form_key',
-                        'status',
-                        'processing_status',
-                        'workflow_stage',
-                        'submitted_at',
-                        'edit_count',
-                        'lock_version',
-                    ]);
+                $baseQuery = FormSubmission::query()
+                    ->forTenant($tenantId)
+                    ->where('form_key', $formKey);
 
-                $seeded = $rows->isNotEmpty();
-                foreach ($rows as $row) {
+                $rawCounts = (clone $baseQuery)
+                    ->selectRaw('status, COUNT(*) as aggregate')
+                    ->groupBy('status')
+                    ->pluck('aggregate', 'status');
+
+                foreach ($rawCounts as $statusName => $aggregate) {
+                    if (is_string($statusName)) {
+                        $statusCounts[$statusName] = is_int($aggregate)
+                            ? $aggregate
+                            : (is_numeric($aggregate) ? (int) $aggregate : 0);
+                    }
+                }
+
+                $seeded = array_sum($statusCounts) > 0;
+                $filteredQuery = clone $baseQuery;
+
+                if ($selectedStatuses !== []) {
+                    $filteredQuery->whereIn('status', $selectedStatuses);
+                }
+                if ($searchTerm !== null) {
+                    $pattern = '%'.addcslashes($searchTerm, '\\%_').'%';
+                    $filteredQuery->where(static function (Builder $builder) use ($pattern): void {
+                        $builder->whereRaw('reference LIKE ? ESCAPE ?', [$pattern, '\\'])
+                            ->orWhereRaw('search_text LIKE ? ESCAPE ?', [$pattern, '\\']);
+                    });
+                }
+                if ($fromDate !== null) {
+                    $filteredQuery->where('submitted_at', '>=', $fromDate);
+                }
+                if ($toDate !== null) {
+                    $filteredQuery->where('submitted_at', '<=', $toDate);
+                }
+                if ($overdue) {
+                    $filteredQuery->whereNotNull('stage_due_at')
+                        ->where('stage_due_at', '<', CarbonImmutable::now('UTC'))
+                        ->whereNull('closed_at');
+                }
+
+                $paginator = $filteredQuery
+                    ->orderBy($sort, $dir)
+                    ->paginate(
+                        $perPage,
+                        [
+                            'id',
+                            'reference',
+                            'form_key',
+                            'status',
+                            'processing_status',
+                            'workflow_stage',
+                            'stage_due_at',
+                            'closed_at',
+                            'submitter_id',
+                            'guest_email_hash',
+                            'index_data',
+                            'submitted_at',
+                            'edit_count',
+                            'lock_version',
+                        ],
+                        'page',
+                        $page,
+                    );
+
+                $now = CarbonImmutable::now('UTC');
+                foreach ($paginator->items() as $row) {
+                    $inboxRows[] = InboxController::summarizeSubmission($row, $workflow, $now);
                     $submissions[] = [
                         'id' => $row->id,
                         'reference' => $row->reference,
@@ -432,6 +650,13 @@ final class DemoWave4FController
                         'lockVersion' => $row->lock_version,
                     ];
                 }
+
+                $paginationMeta = [
+                    'current_page' => $paginator->currentPage(),
+                    'last_page' => $paginator->lastPage(),
+                    'per_page' => $paginator->perPage(),
+                    'total' => $paginator->total(),
+                ];
             }
         } catch (Throwable $exception) {
             Log::warning('Failed to load Wave 4F demo inbox submissions.', [
@@ -440,12 +665,40 @@ final class DemoWave4FController
             ]);
         }
 
+        $inboxStatuses = [];
+        foreach ($workflow->statesMap() as $stateName => $state) {
+            $inboxStatuses[] = [
+                'value' => $stateName,
+                'label' => $state->label,
+                'count' => $statusCounts[$stateName] ?? 0,
+            ];
+        }
+
         $rawAdminPrefix = config('form-builder.admin.prefix', 'form-builder/admin');
         $adminPrefix = is_string($rawAdminPrefix) && trim($rawAdminPrefix) !== ''
             ? trim($rawAdminPrefix, '/')
             : 'form-builder/admin';
 
         return Inertia::render('Demo/Inbox', [
+            'inbox' => [
+                'form' => [
+                    'key' => $formKey,
+                    'label' => $inboxLabel,
+                ],
+                'columns' => $inboxColumns,
+                'statuses' => $inboxStatuses,
+                'filters' => $inboxFilters === [] ? (object) [] : $inboxFilters,
+                'submissions' => [
+                    'data' => $inboxRows,
+                    'meta' => $paginationMeta,
+                ],
+                'can' => [
+                    'export' => false,
+                    'exportSensitive' => false,
+                    'delete' => false,
+                ],
+            ],
+            'reloadUrl' => '/demo/inbox',
             'formKey' => $formKey,
             'adminEnabled' => config('form-builder.admin.enabled', false) === true,
             'adminInboxUrl' => "/{$adminPrefix}/inbox/{$formKey}",
