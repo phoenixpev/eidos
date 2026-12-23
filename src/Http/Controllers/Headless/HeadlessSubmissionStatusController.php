@@ -45,11 +45,25 @@ final class HeadlessSubmissionStatusController
             );
         }
 
+        $ownerKey = $context->ownerKey;
+        if (str_starts_with($context->ownerKey, HeadlessRequestGuard::GUEST_OWNER_PREFIX)) {
+            $mappedOwnerKey = HeadlessRequestGuard::mapGuestOwnerKey($context, $this->guard->resolveConfig());
+            if ($mappedOwnerKey === null) {
+                return HeadlessErrorResponse::make(
+                    FormErrorCode::InvalidContextToken,
+                    'The form context token is invalid.',
+                    403,
+                    schemaFormat: $schemaFormat,
+                );
+            }
+            $ownerKey = $mappedOwnerKey;
+        }
+
         $row = $this->submissions->findScoped(
             submissionId: $submissionId,
             tenantId: $context->tenantId,
             formKey: $context->formId,
-            ownerKey: $context->ownerKey,
+            ownerKey: $ownerKey,
         );
 
         if ($row === null) {

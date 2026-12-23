@@ -38,6 +38,10 @@ final class AnalyticsController
 
     public function show(Request $request, string $formKey): Response
     {
+        if (! $this->isDomainEnabled('form-builder.analytics.enabled')) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Analytics is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $authorized = $this->authorizeAndScope($request, 'view', 'form-builder.analytics.view');
         if ($authorized instanceof JsonResponse) {
             return $authorized;
@@ -86,6 +90,10 @@ final class AnalyticsController
 
     public function exportCsv(Request $request, string $formKey): StreamedResponse|JsonResponse
     {
+        if (! $this->isDomainEnabled('form-builder.analytics.enabled')) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Analytics is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $authorized = $this->authorizeAndScope($request, 'export', 'form-builder.analytics.export');
         if ($authorized instanceof JsonResponse) {
             return $authorized;
@@ -134,6 +142,10 @@ final class AnalyticsController
 
     public function experiment(Request $request, string $formKey, string $key): Response
     {
+        if (! $this->isDomainEnabled('form-builder.experiments.enabled')) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Experiments are disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $authorized = $this->authorizeAndScope($request, 'view', 'form-builder.analytics.view');
         if ($authorized instanceof JsonResponse) {
             return $authorized;
@@ -271,6 +283,12 @@ final class AnalyticsController
         }
 
         return [$user, $tenantId];
+    }
+
+    private function isDomainEnabled(string $configKey): bool
+    {
+        return $this->container->bound('config')
+            && $this->container->make('config')->get($configKey, false) === true;
     }
 
     private function resolveAbility(string $key, string $default): string

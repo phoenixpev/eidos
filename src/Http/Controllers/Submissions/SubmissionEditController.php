@@ -5,14 +5,23 @@ declare(strict_types=1);
 namespace Eidos\Forms\Http\Controllers\Submissions;
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Contracts\ContainerContract;
+use Eidos\Forms\Contracts\FieldContract;
+use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Events\Submissions\SubmissionEdited;
 use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
+use Eidos\Forms\Exceptions\InvalidUploadTokenException;
 use Eidos\Forms\Exceptions\OptimisticLockException;
+use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\Layouts\BlockBuilder;
+use Eidos\Forms\Layouts\Group;
+use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Models\FormSubmission;
+use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Schema\History\HistoricalSchemaResolver;
 use Eidos\Forms\Schema\History\SchemaArchive;
 use Eidos\Forms\Submissions\EditGrant;
@@ -25,6 +34,7 @@ use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\StateDiffer;
 use Eidos\Forms\Support\TenantContext;
+use Eidos\Forms\Validation\FormValidator;
 use Eidos\Forms\Workflows\SubmissionWorkflow;
 use Eidos\Forms\Workflows\WorkflowEngine;
 use Eidos\Forms\Workflows\WorkflowException;
@@ -35,6 +45,7 @@ use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
@@ -259,23 +270,20 @@ final class SubmissionEditController
         $nodes = $form->resolvedSchema();
         $authContext = [
             'user' => $user,
-            'record' => null,
+            'record' => $form->getRecord(),
             'form' => $form,
             'request' => $request,
         ];
-        $capabilities = CapabilityAllowlistCollector::collect($nodes, $authContext);
-        $protectedPaths = [];
-        foreach ($capabilities['fieldEditability'] as $path => $editable) {
-            if (! $editable) {
-                $protectedPaths[] = $path;
-            }
-        }
+        /** @var list<string> $extraProtectedPaths */
+        $extraProtectedPaths = [];
         if ($isGuest) {
             $guestEmailField = $form->getConfig()->getSubmissionConfig()?->guestEmailField;
-            if (is_string($guestEmailField) && $guestEmailField !== '' && ! in_array($guestEmailField, $protectedPaths, true)) {
-                $protectedPaths[] = $guestEmailField;
+            if (is_string($guestEmailField) && $guestEmailField !== '') {
+                $extraProtectedPaths[] = $guestEmailField;
             }
         }
+
+        $expandedSubmitted = $this->expandSubmittedValues($submittedValues);
 
         $connection = $record->getConnection();
         $redactedPaths = $form->getRedactedPaths();
@@ -289,15 +297,16 @@ final class SubmissionEditController
                 $record,
                 $form,
                 $nodes,
-                $submittedValues,
-                $protectedPaths,
+                $expandedSubmitted,
+                $extraProtectedPaths,
+                $authContext,
                 $redactedPaths,
                 $expectedLockVersion,
                 $allowedStatuses,
                 $grant,
                 $context,
                 $newSchemaHash,
-                $user,
+                $tenantId,
                 $now,
             ): array {
                 $locked = FormSubmission::query()
@@ -313,33 +322,93 @@ final class SubmissionEditController
                 $grant->assertValidFor($locked, $allowedStatuses, $this->hasActiveSigningEnvelope($locked), $now);
 
                 if ($locked->lock_version !== $expectedLockVersion) {
-                    throw new OptimisticLockException(
-                        currentUpdatedAt: $locked->updated_at?->utc()->toIso8601String(),
-                        context: ['submission_id' => $locked->id, 'current_lock_version' => $locked->lock_version],
-                    );
+                    throw OptimisticLockException::forVersionMismatch($locked);
                 }
 
                 $rawOld = $locked->getAttribute('payload');
                 /** @var array<string, mixed> $oldPayload */
                 $oldPayload = is_array($rawOld) ? $rawOld : [];
 
-                // Preserve untouched canSee(false)/canEdit(false) fields and locked guestEmailField.
+                // Verify temp upload ownership for any newly submitted FileUpload tokens.
+                $this->verifySubmittedUploadOwnership(
+                    nodes: $nodes,
+                    oldData: $oldPayload,
+                    submittedData: $expandedSubmitted,
+                    authContext: $authContext,
+                    extraProtectedPaths: $extraProtectedPaths,
+                    formId: $form->id(),
+                    ownerKey: $context->ownerKey,
+                    tenantId: $tenantId,
+                    prefix: null,
+                    trackingPrefix: null,
+                    ancestorCannotSee: false,
+                    ancestorCannotEdit: false,
+                );
+
+                // Deep-merge only declared editable paths, keeping sibling keys and
+                // wildcard-aware canSee(false)/canEdit(false)/readonly/disabled fields intact.
+                $candidatePayload = $oldPayload;
+                $this->mergeEditableNodes(
+                    nodes: $nodes,
+                    oldData: $oldPayload,
+                    submittedData: $expandedSubmitted,
+                    mergedData: $candidatePayload,
+                    authContext: $authContext,
+                    extraProtectedPaths: $extraProtectedPaths,
+                    prefix: null,
+                    ancestorCannotSee: false,
+                    ancestorCannotEdit: false,
+                );
+
+                $formValidator = $this->container->bound(FormValidator::class)
+                    ? $this->container->make(FormValidator::class)
+                    : new FormValidator(container: $this->container);
+
+                $validation = $formValidator->validate(
+                    nodes: $nodes,
+                    data: $candidatePayload,
+                    formId: $form->id(),
+                    formMessages: $form->messages(),
+                    originalState: $oldPayload,
+                    context: $authContext,
+                    bailByDefault: $form->getConfig()->bailsByDefault(),
+                    isSubmit: true,
+                    computedVariables: $form->getConfig()->getComputedVariables(),
+                    today: CarbonImmutable::now($form->getConfig()->getTimezone())->toDateString(),
+                    formSoftRules: $form->softRules(),
+                    formSoftMessages: $form->softMessages(),
+                    formActionableMessages: $form->actionableMessages(),
+                    softValidationMode: $form->getConfig()->getSoftValidationMode(),
+                );
+
+                if (! $validation['valid']) {
+                    throw new FormBuilderException(
+                        'The given data was invalid.',
+                        FormErrorCode::ValidationFailed->value,
+                        422,
+                        details: ['errors' => $validation['errors']],
+                    );
+                }
+
+                // Re-apply allowlisted editable deep-merge from sanitized/validated output onto $oldPayload
+                // so removed historical keys and protected sibling/wildcard fields are preserved verbatim.
                 $mergedPayload = $oldPayload;
-                foreach ($submittedValues as $key => $value) {
-                    $mergedPayload[$key] = $value;
-                }
-                foreach ($protectedPaths as $protectedPath) {
-                    if (PathResolver::exists($oldPayload, $protectedPath)) {
-                        PathResolver::set($mergedPayload, $protectedPath, PathResolver::get($oldPayload, $protectedPath));
-                    } else {
-                        PathResolver::forget($mergedPayload, $protectedPath);
-                    }
-                }
+                $this->mergeEditableNodes(
+                    nodes: $nodes,
+                    oldData: $oldPayload,
+                    submittedData: $validation['data'],
+                    mergedData: $mergedPayload,
+                    authContext: $authContext,
+                    extraProtectedPaths: $extraProtectedPaths,
+                    prefix: null,
+                    ancestorCannotSee: false,
+                    ancestorCannotEdit: false,
+                );
 
                 $changes = StateDiffer::diff($oldPayload, $mergedPayload, $redactedPaths);
 
                 if ($this->readBoolConfig('form-builder.submissions.edit.revisions', true)) {
-                    $this->writeRevisionSnapshot($locked, $oldPayload, $changes, $context, $user, $now);
+                    $this->writeRevisionSnapshot($locked, $oldPayload, $changes, $context, $authContext['user'] instanceof Authenticatable ? $authContext['user'] : null, $now);
                 }
 
                 $indexResult = $this->indexer->buildIndex($nodes, $mergedPayload);
@@ -381,8 +450,17 @@ final class SubmissionEditController
                     editGrant: $grant,
                     meta: ['changed_fields' => array_keys($changes)],
                 );
-            } catch (WorkflowException|OptimisticLockException) {
-                $this->workflowEngine->recordSystemTransition($updated, 'edited', meta: ['changed_fields' => array_keys($changes)]);
+            } catch (WorkflowException|OptimisticLockException $exception) {
+                if ($this->container->bound('log')) {
+                    Log::error('form_builder.submission_edit.resubmit_failed', [
+                        'submission_id' => $updated->id,
+                        'form_key' => $formKey,
+                        'error_code' => $exception->errorCode,
+                        'exception' => $exception::class,
+                    ]);
+                }
+
+                return new JsonResponse($exception->toArray(), $exception->statusCode, self::SECURITY_HEADERS);
             }
         } else {
             $this->workflowEngine->recordSystemTransition($updated, 'edited', meta: ['changed_fields' => array_keys($changes)]);
@@ -494,6 +572,547 @@ final class SubmissionEditController
             : '/';
 
         return new RedirectResponse($target, 303, self::SECURITY_HEADERS);
+    }
+
+    /**
+     * Expand safe dotted keys into nested arrays while preserving already-nested arrays.
+     *
+     * @param  array<array-key, mixed>  $values
+     * @return array<string, mixed>
+     */
+    private function expandSubmittedValues(array $values): array
+    {
+        $forbidden = ['__proto__', 'constructor', 'prototype'];
+        /** @var array<string, mixed> $expanded */
+        $expanded = [];
+
+        foreach ($values as $key => $value) {
+            if (! is_string($key) || $key === '') {
+                continue;
+            }
+
+            if (! str_contains($key, '.')) {
+                if (in_array($key, $forbidden, true)) {
+                    continue;
+                }
+                $expanded[$key] = $value;
+
+                continue;
+            }
+
+            $segments = explode('.', $key);
+            $unsafe = false;
+            foreach ($segments as $segment) {
+                if ($segment === '' || in_array($segment, $forbidden, true)) {
+                    $unsafe = true;
+
+                    break;
+                }
+            }
+            if ($unsafe) {
+                continue;
+            }
+
+            PathResolver::set($expanded, $key, $value);
+        }
+
+        return $expanded;
+    }
+
+    /**
+     * Deep-merge only declared editable schema paths from `$submittedData` onto `$mergedData`
+     * (seeded from `$oldData`), enforcing wildcard-aware protection for Repeaters and BlockBuilders.
+     *
+     * @param  list<NodeContract>  $nodes
+     * @param  array<int|string, mixed>  $oldData
+     * @param  array<int|string, mixed>  $submittedData
+     * @param  array<int|string, mixed>  $mergedData
+     * @param  array<string, mixed>  $authContext
+     * @param  list<string>  $extraProtectedPaths
+     */
+    private function mergeEditableNodes(
+        array $nodes,
+        array $oldData,
+        array $submittedData,
+        array &$mergedData,
+        array $authContext,
+        array $extraProtectedPaths,
+        ?string $prefix,
+        bool $ancestorCannotSee,
+        bool $ancestorCannotEdit,
+    ): void {
+        foreach ($nodes as $node) {
+            $cannotSee = $ancestorCannotSee || ! CapabilityAllowlistCollector::nodeCanBeSeen($node, $authContext);
+            $cannotEdit = $ancestorCannotEdit || ! CapabilityAllowlistCollector::nodeCanBeEdited($node, $authContext);
+
+            if ($node instanceof BlockBuilder) {
+                $name = $node->getName();
+                $fullPath = CapabilityAllowlistCollector::joinPath($prefix, $name);
+                if ($cannotSee || $cannotEdit || $this->isProtectedPath($fullPath, $extraProtectedPaths)) {
+                    continue;
+                }
+
+                if (! array_key_exists($name, $submittedData) || ! is_array($submittedData[$name])) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                $oldRows = isset($oldData[$name]) && is_array($oldData[$name]) ? $oldData[$name] : [];
+                $newRows = [];
+
+                foreach ($submittedData[$name] as $idx => $subRow) {
+                    if (! is_array($subRow)) {
+                        continue;
+                    }
+
+                    $blockType = isset($subRow[$typeKey]) && is_string($subRow[$typeKey]) ? $subRow[$typeKey] : null;
+                    if ($blockType === null || $blockType === '') {
+                        continue;
+                    }
+
+                    $oldRow = isset($oldRows[$idx]) && is_array($oldRows[$idx]) ? $oldRows[$idx] : [];
+                    $block = $node->getBlock($blockType);
+                    if ($block === null || ! $block->canBeSeen($authContext)) {
+                        if ($oldRow !== [] && ($oldRow[$typeKey] ?? null) === $blockType) {
+                            $newRows[] = $oldRow;
+                        }
+
+                        continue;
+                    }
+
+                    $oldBlockData = isset($oldRow[$dataKey]) && is_array($oldRow[$dataKey]) && ($oldRow[$typeKey] ?? null) === $blockType
+                        ? $oldRow[$dataKey]
+                        : [];
+                    $subBlockData = isset($subRow[$dataKey]) && is_array($subRow[$dataKey])
+                        ? $subRow[$dataKey]
+                        : [];
+                    $mergedBlockData = $oldBlockData;
+
+                    $this->mergeEditableNodes(
+                        nodes: $block->getSchema(),
+                        oldData: $oldBlockData,
+                        submittedData: $subBlockData,
+                        mergedData: $mergedBlockData,
+                        authContext: $authContext,
+                        extraProtectedPaths: $extraProtectedPaths,
+                        prefix: "{$fullPath}.{$blockType}.{$dataKey}",
+                        ancestorCannotSee: false,
+                        ancestorCannotEdit: false,
+                    );
+
+                    $rowOut = $oldRow;
+                    $rowOut[$typeKey] = $blockType;
+                    $rowOut[$dataKey] = $mergedBlockData;
+                    $newRows[] = $rowOut;
+                }
+
+                // Preserve any hidden block rows that existed in the stored submission.
+                foreach ($oldRows as $idx => $oldRow) {
+                    if (! is_array($oldRow) || array_key_exists($idx, $submittedData[$name])) {
+                        continue;
+                    }
+                    $oldBlockType = isset($oldRow[$typeKey]) && is_string($oldRow[$typeKey]) ? $oldRow[$typeKey] : null;
+                    if ($oldBlockType === null) {
+                        continue;
+                    }
+                    $block = $node->getBlock($oldBlockType);
+                    if ($block !== null && ! $block->canBeSeen($authContext)) {
+                        $newRows[] = $oldRow;
+                    }
+                }
+
+                $mergedData[$name] = array_values($newRows);
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $name = $node->getName();
+                $fullPath = CapabilityAllowlistCollector::joinPath($prefix, $name);
+                if ($cannotSee || $cannotEdit || $this->isProtectedPath($fullPath, $extraProtectedPaths)) {
+                    continue;
+                }
+
+                if (! array_key_exists($name, $submittedData) || ! is_array($submittedData[$name])) {
+                    continue;
+                }
+
+                $oldRows = isset($oldData[$name]) && is_array($oldData[$name]) ? $oldData[$name] : [];
+                $newRows = [];
+                $rowSchema = [...$node->getChildren(), ...$node->getPivotSchema()];
+
+                foreach ($submittedData[$name] as $idx => $subRow) {
+                    if (! is_array($subRow)) {
+                        continue;
+                    }
+
+                    $oldRow = isset($oldRows[$idx]) && is_array($oldRows[$idx]) ? $oldRows[$idx] : [];
+                    $mergedRow = $oldRow;
+
+                    $this->mergeEditableNodes(
+                        nodes: $rowSchema,
+                        oldData: $oldRow,
+                        submittedData: $subRow,
+                        mergedData: $mergedRow,
+                        authContext: $authContext,
+                        extraProtectedPaths: $extraProtectedPaths,
+                        prefix: "{$fullPath}.*",
+                        ancestorCannotSee: false,
+                        ancestorCannotEdit: false,
+                    );
+
+                    $newRows[] = $mergedRow;
+                }
+
+                $mergedData[$name] = array_values($newRows);
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                if ($groupPrefix !== null && $groupPrefix !== '') {
+                    $fullPath = CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix);
+                    if ($cannotSee || $cannotEdit || $this->isProtectedPath($fullPath, $extraProtectedPaths)) {
+                        continue;
+                    }
+
+                    if (! array_key_exists($groupPrefix, $submittedData) || ! is_array($submittedData[$groupPrefix])) {
+                        continue;
+                    }
+
+                    $oldChild = isset($oldData[$groupPrefix]) && is_array($oldData[$groupPrefix]) ? $oldData[$groupPrefix] : [];
+                    $mergedChild = $oldChild;
+
+                    $this->mergeEditableNodes(
+                        nodes: $node->getChildren(),
+                        oldData: $oldChild,
+                        submittedData: $submittedData[$groupPrefix],
+                        mergedData: $mergedChild,
+                        authContext: $authContext,
+                        extraProtectedPaths: $extraProtectedPaths,
+                        prefix: $fullPath,
+                        ancestorCannotSee: false,
+                        ancestorCannotEdit: false,
+                    );
+
+                    $mergedData[$groupPrefix] = $mergedChild;
+
+                    continue;
+                }
+
+                if ($cannotSee || $cannotEdit) {
+                    continue;
+                }
+
+                $this->mergeEditableNodes(
+                    nodes: $node->getChildren(),
+                    oldData: $oldData,
+                    submittedData: $submittedData,
+                    mergedData: $mergedData,
+                    authContext: $authContext,
+                    extraProtectedPaths: $extraProtectedPaths,
+                    prefix: $prefix,
+                    ancestorCannotSee: false,
+                    ancestorCannotEdit: false,
+                );
+
+                continue;
+            }
+
+            if (! $node instanceof FieldContract) {
+                continue;
+            }
+
+            $name = $node->getName();
+            $fullPath = CapabilityAllowlistCollector::joinPath($prefix, $name);
+            $isReadonly = method_exists($node, 'isReadonly') && $node->isReadonly();
+            $isDisabled = method_exists($node, 'isDisabled') && $node->isDisabled();
+
+            if ($cannotSee || $cannotEdit || $isReadonly || $isDisabled || $this->isProtectedPath($fullPath, $extraProtectedPaths)) {
+                continue;
+            }
+
+            if (array_key_exists($name, $submittedData)) {
+                $mergedData[$name] = $submittedData[$name];
+            }
+        }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<int|string, mixed>  $oldData
+     * @param  array<int|string, mixed>  $submittedData
+     * @param  array<string, mixed>  $authContext
+     * @param  list<string>  $extraProtectedPaths
+     */
+    private function verifySubmittedUploadOwnership(
+        array $nodes,
+        array $oldData,
+        array $submittedData,
+        array $authContext,
+        array $extraProtectedPaths,
+        string $formId,
+        string $ownerKey,
+        ?string $tenantId,
+        ?string $prefix,
+        ?string $trackingPrefix,
+        bool $ancestorCannotSee,
+        bool $ancestorCannotEdit,
+    ): void {
+        foreach ($nodes as $node) {
+            $cannotSee = $ancestorCannotSee || ! CapabilityAllowlistCollector::nodeCanBeSeen($node, $authContext);
+            $cannotEdit = $ancestorCannotEdit || ! CapabilityAllowlistCollector::nodeCanBeEdited($node, $authContext);
+
+            if ($node instanceof BlockBuilder) {
+                $name = $node->getName();
+                $fullPath = CapabilityAllowlistCollector::joinPath($prefix, $name);
+                $nextTracking = CapabilityAllowlistCollector::joinPath($trackingPrefix, $name);
+                if ($cannotSee || $cannotEdit || $this->isProtectedPath($fullPath, $extraProtectedPaths)) {
+                    continue;
+                }
+                if (! isset($submittedData[$name]) || ! is_array($submittedData[$name])) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                $oldRows = isset($oldData[$name]) && is_array($oldData[$name]) ? $oldData[$name] : [];
+
+                foreach ($submittedData[$name] as $idx => $subRow) {
+                    if (! is_array($subRow)) {
+                        continue;
+                    }
+                    $blockType = isset($subRow[$typeKey]) && is_string($subRow[$typeKey]) ? $subRow[$typeKey] : null;
+                    if ($blockType === null) {
+                        continue;
+                    }
+                    $block = $node->getBlock($blockType);
+                    if ($block === null || ! $block->canBeSeen($authContext)) {
+                        continue;
+                    }
+                    $oldRow = isset($oldRows[$idx]) && is_array($oldRows[$idx]) && ($oldRows[$idx][$typeKey] ?? null) === $blockType
+                        ? $oldRows[$idx]
+                        : [];
+                    $oldBlockData = isset($oldRow[$dataKey]) && is_array($oldRow[$dataKey]) ? $oldRow[$dataKey] : [];
+                    $subBlockData = isset($subRow[$dataKey]) && is_array($subRow[$dataKey]) ? $subRow[$dataKey] : [];
+
+                    $this->verifySubmittedUploadOwnership(
+                        nodes: $block->getSchema(),
+                        oldData: $oldBlockData,
+                        submittedData: $subBlockData,
+                        authContext: $authContext,
+                        extraProtectedPaths: $extraProtectedPaths,
+                        formId: $formId,
+                        ownerKey: $ownerKey,
+                        tenantId: $tenantId,
+                        prefix: "{$fullPath}.*.{$dataKey}",
+                        trackingPrefix: "{$nextTracking}.{$blockType}.{$dataKey}",
+                        ancestorCannotSee: false,
+                        ancestorCannotEdit: false,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $name = $node->getName();
+                $fullPath = CapabilityAllowlistCollector::joinPath($prefix, $name);
+                $nextTracking = CapabilityAllowlistCollector::joinPath($trackingPrefix, $name);
+                if ($cannotSee || $cannotEdit || $this->isProtectedPath($fullPath, $extraProtectedPaths)) {
+                    continue;
+                }
+                if (! isset($submittedData[$name]) || ! is_array($submittedData[$name])) {
+                    continue;
+                }
+
+                $oldRows = isset($oldData[$name]) && is_array($oldData[$name]) ? $oldData[$name] : [];
+                $rowSchema = [...$node->getChildren(), ...$node->getPivotSchema()];
+
+                foreach ($submittedData[$name] as $idx => $subRow) {
+                    if (! is_array($subRow)) {
+                        continue;
+                    }
+                    $oldRow = isset($oldRows[$idx]) && is_array($oldRows[$idx]) ? $oldRows[$idx] : [];
+
+                    $this->verifySubmittedUploadOwnership(
+                        nodes: $rowSchema,
+                        oldData: $oldRow,
+                        submittedData: $subRow,
+                        authContext: $authContext,
+                        extraProtectedPaths: $extraProtectedPaths,
+                        formId: $formId,
+                        ownerKey: $ownerKey,
+                        tenantId: $tenantId,
+                        prefix: "{$fullPath}.*",
+                        trackingPrefix: $nextTracking,
+                        ancestorCannotSee: false,
+                        ancestorCannotEdit: false,
+                    );
+                }
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                if ($groupPrefix !== null && $groupPrefix !== '') {
+                    $fullPath = CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix);
+                    $nextTracking = CapabilityAllowlistCollector::joinPath($trackingPrefix, $groupPrefix);
+                    if ($cannotSee || $cannotEdit || $this->isProtectedPath($fullPath, $extraProtectedPaths)) {
+                        continue;
+                    }
+                    if (! isset($submittedData[$groupPrefix]) || ! is_array($submittedData[$groupPrefix])) {
+                        continue;
+                    }
+                    $oldChild = isset($oldData[$groupPrefix]) && is_array($oldData[$groupPrefix]) ? $oldData[$groupPrefix] : [];
+
+                    $this->verifySubmittedUploadOwnership(
+                        nodes: $node->getChildren(),
+                        oldData: $oldChild,
+                        submittedData: $submittedData[$groupPrefix],
+                        authContext: $authContext,
+                        extraProtectedPaths: $extraProtectedPaths,
+                        formId: $formId,
+                        ownerKey: $ownerKey,
+                        tenantId: $tenantId,
+                        prefix: $fullPath,
+                        trackingPrefix: $nextTracking,
+                        ancestorCannotSee: false,
+                        ancestorCannotEdit: false,
+                    );
+
+                    continue;
+                }
+
+                if ($cannotSee || $cannotEdit) {
+                    continue;
+                }
+
+                $this->verifySubmittedUploadOwnership(
+                    nodes: $node->getChildren(),
+                    oldData: $oldData,
+                    submittedData: $submittedData,
+                    authContext: $authContext,
+                    extraProtectedPaths: $extraProtectedPaths,
+                    formId: $formId,
+                    ownerKey: $ownerKey,
+                    tenantId: $tenantId,
+                    prefix: $prefix,
+                    trackingPrefix: $trackingPrefix,
+                    ancestorCannotSee: false,
+                    ancestorCannotEdit: false,
+                );
+
+                continue;
+            }
+
+            if (! $node instanceof FileUpload) {
+                continue;
+            }
+
+            $name = $node->getName();
+            $fullPath = CapabilityAllowlistCollector::joinPath($prefix, $name);
+            $fieldTracking = CapabilityAllowlistCollector::joinPath($trackingPrefix, $name);
+            if ($cannotSee || $cannotEdit || $node->isReadonly() || $node->isDisabled() || $this->isProtectedPath($fullPath, $extraProtectedPaths)) {
+                continue;
+            }
+
+            if (! array_key_exists($name, $submittedData)) {
+                continue;
+            }
+
+            $newTokens = [];
+            $existingTokens = [];
+            $this->extractTempUploadTokens($submittedData[$name], $newTokens);
+            $this->extractTempUploadTokens($oldData[$name] ?? null, $existingTokens);
+            $existingLookup = array_fill_keys($existingTokens, true);
+
+            $tokensToVerify = array_values(array_filter(
+                array_unique($newTokens),
+                static fn (string $token): bool => ! isset($existingLookup[$token]),
+            ));
+
+            if ($tokensToVerify === []) {
+                continue;
+            }
+
+            $tempUploads = $this->container->bound(TempUploadStore::class)
+                ? $this->container->make(TempUploadStore::class)
+                : new TempUploadStore($this->container);
+
+            foreach ($tokensToVerify as $token) {
+                try {
+                    $meta = $tempUploads->find($token, $ownerKey, $formId, $tenantId);
+                } catch (InvalidUploadTokenException) {
+                    throw new FormBuilderException(
+                        'The uploaded file token is invalid or does not belong to this session.',
+                        FormErrorCode::ValidationFailed->value,
+                        422,
+                        details: ['errors' => [$fullPath => ['The uploaded file token is invalid or expired.']]],
+                    );
+                }
+
+                $storedField = is_string($meta['fieldPath'] ?? null) ? $meta['fieldPath'] : '';
+                if ($storedField !== '' && $storedField !== $fieldTracking && $storedField !== $fullPath) {
+                    throw new FormBuilderException(
+                        'The uploaded file does not match this field.',
+                        FormErrorCode::ValidationFailed->value,
+                        422,
+                        details: ['errors' => [$fullPath => ['The uploaded file does not match this field.']]],
+                    );
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  list<string>  $tokens
+     */
+    private function extractTempUploadTokens(mixed $value, array &$tokens): void
+    {
+        if (is_string($value)) {
+            if (preg_match('/\Atmp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $value) === 1) {
+                $tokens[] = $value;
+            }
+
+            return;
+        }
+
+        if (is_array($value)) {
+            if (isset($value['token']) && is_string($value['token'])) {
+                $this->extractTempUploadTokens($value['token'], $tokens);
+            }
+
+            foreach ($value as $entry) {
+                if (is_string($entry) || is_array($entry)) {
+                    $this->extractTempUploadTokens($entry, $tokens);
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  list<string>  $protectedPaths
+     */
+    private function isProtectedPath(string $path, array $protectedPaths): bool
+    {
+        if ($path === '' || $protectedPaths === []) {
+            return false;
+        }
+
+        $normalized = preg_replace('/\.\d+(?=\.|\z)/', '.*', $path) ?? $path;
+        $stripped = preg_replace('/\.\*(?=\.|\z)/', '', $normalized) ?? $normalized;
+
+        foreach ($protectedPaths as $protected) {
+            if ($protected === $path || $protected === $normalized || $protected === $stripped) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

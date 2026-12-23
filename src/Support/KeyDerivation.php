@@ -18,6 +18,8 @@ final class KeyDerivation
 
     public const INFO_SIGNING_CHAIN = 'fb-signing-chain-v1';
 
+    public const INFO_UNDO_CANCEL_IDEM = 'fb-undo-cancel-idem-v1';
+
     private const DEV_FALLBACK_INFO = 'fb-dev-fallback';
 
     private const KEY_LENGTH_BYTES = 32;

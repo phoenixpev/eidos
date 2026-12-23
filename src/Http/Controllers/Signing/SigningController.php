@@ -61,6 +61,10 @@ final class SigningController
      */
     public function start(Request $request, string $formKey, #[SensitiveParameter] string $token): Response
     {
+        if (! $this->isSigningEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Signing is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $tenantId = $this->resolveTenantOrNull($request);
         $preview = $this->envelopes->previewToken($formKey, $token, $tenantId);
 
@@ -86,6 +90,10 @@ final class SigningController
      */
     public function open(Request $request, string $formKey, #[SensitiveParameter] string $token): Response
     {
+        if (! $this->isSigningEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Signing is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         try {
             $tenantId = ($this->tenantContext ?? new TenantContext($this->container))->resolveNormalized($request);
         } catch (InvalidTenantContextException) {
@@ -110,6 +118,10 @@ final class SigningController
      */
     public function show(Request $request, string $formKey, string $signer): Response
     {
+        if (! $this->isSigningEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Signing is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $resolved = $this->resolveAuthorizedSession($request, $formKey, $signer);
         if ($resolved instanceof JsonResponse) {
             return $resolved;
@@ -206,6 +218,10 @@ final class SigningController
      */
     public function document(Request $request, string $formKey, string $signer): Response
     {
+        if (! $this->isSigningEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Signing is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $resolved = $this->resolveAuthorizedSession($request, $formKey, $signer);
         if ($resolved instanceof JsonResponse) {
             return $resolved;
@@ -261,6 +277,10 @@ final class SigningController
      */
     public function sign(Request $request, string $formKey, string $signer): Response
     {
+        if (! $this->isSigningEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Signing is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $resolved = $this->resolveAuthorizedSession($request, $formKey, $signer);
         if ($resolved instanceof JsonResponse) {
             return $resolved;
@@ -329,6 +349,10 @@ final class SigningController
      */
     public function decline(Request $request, string $formKey, string $signer): Response
     {
+        if (! $this->isSigningEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Signing is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $resolved = $this->resolveAuthorizedSession($request, $formKey, $signer);
         if ($resolved instanceof JsonResponse) {
             return $resolved;
@@ -512,6 +536,12 @@ final class SigningController
         }
 
         return null;
+    }
+
+    private function isSigningEnabled(): bool
+    {
+        return $this->container->bound('config')
+            && $this->container->make('config')->get('form-builder.signing.enabled', false) === true;
     }
 
     private function routePrefix(): string

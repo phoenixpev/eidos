@@ -21,9 +21,13 @@ use Eidos\Forms\Events\Signing\SignerReminded;
 use Eidos\Forms\Events\Signing\SignerSigned;
 use Eidos\Forms\Events\Signing\SignerViewed;
 use Eidos\Forms\Exceptions\FormBuilderException;
+use Eidos\Forms\Exceptions\InvalidUploadTokenException;
+use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
+use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Models\FormGeneratedDocument;
 use Eidos\Forms\Models\FormSigningEnvelope;
 use Eidos\Forms\Models\FormSigningEvent;
@@ -31,20 +35,24 @@ use Eidos\Forms\Models\FormSigningSigner;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Notifications\Models\FormNotificationLog;
 use Eidos\Forms\Notifications\SuppressionList;
+use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Reminders\QuietHours;
 use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\Resume\ResumeToken;
 use Eidos\Forms\Support\CapabilityAllowlistCollector;
+use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\KeyDerivation;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\TenantContext;
+use Eidos\Forms\Validation\FormValidator;
 use Eidos\Forms\Workflows\Resolvers\AbilityApproverResolver;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Mail\Factory as MailFactory;
+use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -586,7 +594,20 @@ final class EnvelopeService
                 now: $now,
             );
 
-            $lockedSigner->field_values = $values;
+            $rawPayload = $submission->getAttribute('payload');
+            /** @var array<string, mixed> $existingPayload */
+            $existingPayload = is_array($rawPayload) ? $rawPayload : [];
+
+            $validatedValues = $this->validateAndSanitizeSignerValues(
+                form: $form,
+                role: $lockedSigner->role,
+                submittedValues: $values,
+                existingPayload: $existingPayload,
+                request: $request,
+                tenantId: $lockedEnvelope->tenant_id,
+            );
+
+            $lockedSigner->field_values = $validatedValues;
             $lockedSigner->consent_text = $consentText;
             $lockedSigner->status = FormSigningSigner::STATUS_SIGNED;
             $lockedSigner->signed_at = $now;
@@ -596,12 +617,10 @@ final class EnvelopeService
             $lockedSigner->user_agent = $this->truncateUserAgent($request->userAgent());
             $lockedSigner->save();
 
-            // Merge this signer's declared values into the submission payload.
-            if ($values !== []) {
-                $rawPayload = $submission->getAttribute('payload');
-                /** @var array<string, mixed> $merged */
-                $merged = is_array($rawPayload) ? $rawPayload : [];
-                foreach ($values as $path => $val) {
+            // Merge only this signer role's allowlisted, validated values into the submission payload.
+            if ($validatedValues !== []) {
+                $merged = $existingPayload;
+                foreach ($validatedValues as $path => $val) {
                     PathResolver::set($merged, $path, $val);
                 }
                 $submission->setAttribute('payload', $merged);
@@ -1118,117 +1137,123 @@ final class EnvelopeService
         $activeSignersQuery = FormSigningSigner::query()
             ->withoutTenantScope()
             ->whereIn('status', FormSigningSigner::ACTIONABLE_STATUSES)
-            ->orderBy('notified_at');
+            ->with('envelope');
 
         if ($tenantFilter !== null) {
             $normalized = TenantContext::normalize($tenantFilter);
             $normalized === null ? $activeSignersQuery->whereNull('tenant_id') : $activeSignersQuery->where('tenant_id', $normalized);
         }
 
-        foreach ($activeSignersQuery->cursor() as $signer) {
-            if ($remindedCount >= $maxReminders) {
-                break;
-            }
-
-            $envelope = FormSigningEnvelope::query()
-                ->withoutTenantScope()
-                ->whereKey($signer->envelope_id)
-                ->first();
-
-            if (! $envelope instanceof FormSigningEnvelope || $envelope->status !== FormSigningEnvelope::STATUS_IN_PROGRESS || $envelope->isExpired($referenceNow)) {
-                continue;
-            }
-
-            if ($signer->order !== $envelope->current_order) {
-                continue;
-            }
-
-            $form = $this->resolveFormForEnvelope($envelope);
-            $definition = $form !== null ? $this->resolveEnvelopeDefinition($form, $envelope->baseEnvelopeKey()) : null;
-            $every = $definition?->getReminderEvery();
-            $max = $definition?->getReminderMax() ?? 0;
-
-            if ($every === null || $max <= 0 || $signer->reminder_count >= $max) {
-                continue;
-            }
-
-            $anchor = $signer->last_reminded_at ?? $signer->notified_at;
-            if ($anchor === null || $anchor->add($every)->greaterThan($referenceNow)) {
-                continue;
-            }
-
-            if ($quietHours !== null && $quietHours->isQuietAt($referenceNow, $this->defaultTimezone())) {
-                continue;
-            }
-
-            $email = $this->safeDecryptEmail($signer);
-            if ($email === null) {
-                continue;
-            }
-
-            if ($this->suppressions->isHashSuppressed(SuppressionList::hashEmail($email), FormNotificationLog::CATEGORY_TRANSACTIONAL, $form->id(), $envelope->tenant_id)) {
-                continue;
-            }
-
-            /** @var array{signer: FormSigningSigner, rawToken: string}|null $updated */
-            $updated = DB::transaction(function () use ($envelope, $signer, $referenceNow, $max): ?array {
-                $lockedEnvelope = FormSigningEnvelope::query()
-                    ->withoutTenantScope()
-                    ->whereKey($envelope->id)
-                    ->lockForUpdate()
-                    ->first();
-
-                $lockedSigner = FormSigningSigner::query()
-                    ->withoutTenantScope()
-                    ->whereKey($signer->id)
-                    ->first();
-
-                if (
-                    ! $lockedEnvelope instanceof FormSigningEnvelope
-                    || ! $lockedSigner instanceof FormSigningSigner
-                    || $lockedEnvelope->status !== FormSigningEnvelope::STATUS_IN_PROGRESS
-                    || ! $lockedSigner->isActionable()
-                    || $lockedSigner->reminder_count >= $max
-                ) {
-                    return null;
+        $activeSignersQuery->chunkById(200, function (EloquentCollection $signers) use (
+            $maxReminders,
+            $referenceNow,
+            $quietHours,
+            &$remindedCount,
+        ): bool {
+            foreach ($signers as $signer) {
+                if ($remindedCount >= $maxReminders) {
+                    return false;
                 }
 
-                $token = ResumeToken::generate();
-                $lockedSigner->selector = $token->selector;
-                $lockedSigner->verifier_hash = $token->verifierHash;
-                $lockedSigner->token_expires_at = $this->computeTokenExpiry($lockedEnvelope, $referenceNow);
-                $lockedSigner->reminder_count = $lockedSigner->reminder_count + 1;
-                $lockedSigner->last_reminded_at = $referenceNow;
-                $lockedSigner->save();
+                $envelope = $signer->envelope;
+                if (! $envelope instanceof FormSigningEnvelope || $envelope->status !== FormSigningEnvelope::STATUS_IN_PROGRESS || $envelope->isExpired($referenceNow)) {
+                    continue;
+                }
 
-                $this->auditLog->append(
-                    envelope: $lockedEnvelope,
-                    type: FormSigningEvent::TYPE_REMINDED,
-                    signer: $lockedSigner,
-                    actorLabel: 'system',
-                    meta: ['reminder_count' => $lockedSigner->reminder_count],
-                );
+                if ($signer->order !== $envelope->current_order) {
+                    continue;
+                }
 
-                return [
-                    'signer' => $lockedSigner,
-                    'rawToken' => $token->raw(),
-                ];
-            });
+                $form = $this->resolveFormForEnvelope($envelope);
+                $definition = $form !== null ? $this->resolveEnvelopeDefinition($form, $envelope->baseEnvelopeKey()) : null;
+                $every = $definition?->getReminderEvery();
+                $max = $definition?->getReminderMax() ?? 0;
 
-            if ($updated !== null) {
-                $this->sendInviteEmail($form, $envelope, $definition, $updated['signer'], $updated['rawToken'], isReminder: true);
-                $remindedCount++;
+                if ($every === null || $max <= 0 || $signer->reminder_count >= $max) {
+                    continue;
+                }
 
-                Event::dispatch(new SignerReminded(
-                    envelopeId: $envelope->id,
-                    signerId: $updated['signer']->id,
-                    role: $updated['signer']->role,
-                    reminderCount: $updated['signer']->reminder_count,
-                    remindedAt: $referenceNow->toIso8601String(),
-                    tenantId: $envelope->tenant_id,
-                ));
+                $anchor = $signer->last_reminded_at ?? $signer->notified_at;
+                if ($anchor === null || $anchor->add($every)->greaterThan($referenceNow)) {
+                    continue;
+                }
+
+                if ($quietHours !== null && $quietHours->isQuietAt($referenceNow, $this->defaultTimezone())) {
+                    continue;
+                }
+
+                $email = $this->safeDecryptEmail($signer);
+                if ($email === null) {
+                    continue;
+                }
+
+                $formKey = $form?->id() ?? $this->resolveFormKeyForEnvelope($envelope);
+                if ($this->suppressions->isHashSuppressed(SuppressionList::hashEmail($email), FormNotificationLog::CATEGORY_TRANSACTIONAL, $formKey, $envelope->tenant_id)) {
+                    continue;
+                }
+
+                /** @var array{signer: FormSigningSigner, rawToken: string}|null $updated */
+                $updated = DB::transaction(function () use ($envelope, $signer, $referenceNow, $max): ?array {
+                    $lockedEnvelope = FormSigningEnvelope::query()
+                        ->withoutTenantScope()
+                        ->whereKey($envelope->id)
+                        ->lockForUpdate()
+                        ->first();
+
+                    $lockedSigner = FormSigningSigner::query()
+                        ->withoutTenantScope()
+                        ->whereKey($signer->id)
+                        ->first();
+
+                    if (
+                        ! $lockedEnvelope instanceof FormSigningEnvelope
+                        || ! $lockedSigner instanceof FormSigningSigner
+                        || $lockedEnvelope->status !== FormSigningEnvelope::STATUS_IN_PROGRESS
+                        || ! $lockedSigner->isActionable()
+                        || $lockedSigner->reminder_count >= $max
+                    ) {
+                        return null;
+                    }
+
+                    $token = ResumeToken::generate();
+                    $lockedSigner->selector = $token->selector;
+                    $lockedSigner->verifier_hash = $token->verifierHash;
+                    $lockedSigner->token_expires_at = $this->computeTokenExpiry($lockedEnvelope, $referenceNow);
+                    $lockedSigner->reminder_count = $lockedSigner->reminder_count + 1;
+                    $lockedSigner->last_reminded_at = $referenceNow;
+                    $lockedSigner->save();
+
+                    $this->auditLog->append(
+                        envelope: $lockedEnvelope,
+                        type: FormSigningEvent::TYPE_REMINDED,
+                        signer: $lockedSigner,
+                        actorLabel: 'system',
+                        meta: ['reminder_count' => $lockedSigner->reminder_count],
+                    );
+
+                    return [
+                        'signer' => $lockedSigner,
+                        'rawToken' => $token->raw(),
+                    ];
+                });
+
+                if ($updated !== null) {
+                    $this->sendInviteEmail($form, $envelope, $definition, $updated['signer'], $updated['rawToken'], isReminder: true);
+                    $remindedCount++;
+
+                    Event::dispatch(new SignerReminded(
+                        envelopeId: $envelope->id,
+                        signerId: $updated['signer']->id,
+                        role: $updated['signer']->role,
+                        reminderCount: $updated['signer']->reminder_count,
+                        remindedAt: $referenceNow->toIso8601String(),
+                        tenantId: $envelope->tenant_id,
+                    ));
+                }
             }
-        }
+
+            return true;
+        });
 
         Log::info('form_builder.signing.processed_due', [
             'expired' => $expiredCount,
@@ -1613,12 +1638,314 @@ final class EnvelopeService
     }
 
     /**
+     * Validate and sanitize submitted signing values strictly against the fields assigned
+     * to `$role` (and editable/visible) in `$form->resolvedSchema()`.
+     *
+     * @param  array<string, mixed>  $submittedValues
+     * @param  array<string, mixed>  $existingPayload
+     * @return array<string, mixed>
+     */
+    private function validateAndSanitizeSignerValues(
+        AbstractForm $form,
+        string $role,
+        array $submittedValues,
+        array $existingPayload,
+        Request $request,
+        ?string $tenantId,
+    ): array {
+        $nodes = $form->resolvedSchema();
+        $authContext = [
+            'user' => $request->user(),
+            'record' => $form->getRecord(),
+            'form' => $form,
+            'request' => $request,
+        ];
+
+        /** @var array<string, NodeContract> $allowedFields */
+        $allowedFields = [];
+        $this->walkEditableSignerFieldsForRole($nodes, $role, $authContext, null, false, false, $allowedFields);
+
+        $flattened = $this->flattenAndAssertAllowedSignerValues($submittedValues, $allowedFields);
+
+        if ($allowedFields === []) {
+            return [];
+        }
+
+        // Verify ownership for any temp upload tokens submitted on signer FileUpload fields.
+        $this->verifySignerUploadTokens($flattened, $allowedFields, $form, $request, $tenantId);
+
+        $validationInput = $existingPayload;
+        foreach ($flattened as $path => $value) {
+            PathResolver::set($validationInput, $path, $value);
+        }
+
+        $validator = $this->container->bound(FormValidator::class)
+            ? $this->container->make(FormValidator::class)
+            : new FormValidator(container: $this->container);
+
+        $validation = $validator->validate(
+            nodes: $nodes,
+            data: $validationInput,
+            formId: $form->id(),
+            formMessages: $form->messages(),
+            originalState: $existingPayload,
+            context: $authContext,
+            onlyKeys: array_keys($allowedFields),
+            bailByDefault: $form->getConfig()->bailsByDefault(),
+            isSubmit: true,
+            computedVariables: $form->getConfig()->getComputedVariables(),
+            today: CarbonImmutable::now($form->getConfig()->getTimezone())->toDateString(),
+            formSoftRules: $form->softRules(),
+            formSoftMessages: $form->softMessages(),
+            formActionableMessages: $form->actionableMessages(),
+            softValidationMode: $form->getConfig()->getSoftValidationMode(),
+        );
+
+        if (! $validation['valid']) {
+            throw new FormBuilderException(
+                'The submitted signing values failed validation.',
+                FormErrorCode::ValidationFailed->value,
+                422,
+                details: ['errors' => $validation['errors']],
+            );
+        }
+
+        /** @var array<string, mixed> $clean */
+        $clean = [];
+        foreach (array_keys($flattened) as $allowedPath) {
+            if (PathResolver::exists($validation['data'], $allowedPath)) {
+                $clean[$allowedPath] = PathResolver::get($validation['data'], $allowedPath);
+            }
+        }
+
+        return $clean;
+    }
+
+    /**
+     * @param  array<array-key, mixed>  $values
+     * @param  array<string, NodeContract>  $allowedFields
+     * @return array<string, mixed>
+     */
+    private function flattenAndAssertAllowedSignerValues(array $values, array $allowedFields, string $prefix = ''): array
+    {
+        $forbiddenSegments = ['__proto__', 'constructor', 'prototype'];
+        /** @var array<string, mixed> $flattened */
+        $flattened = [];
+
+        foreach ($values as $key => $value) {
+            if (! is_string($key) || $key === '') {
+                throw new FormBuilderException(
+                    'Signing field keys must be non-empty strings.',
+                    FormErrorCode::ValidationFailed->value,
+                    422,
+                );
+            }
+
+            foreach (explode('.', $key) as $segment) {
+                if ($segment === '' || in_array($segment, $forbiddenSegments, true)) {
+                    throw new FormBuilderException(
+                        "Field [{$key}] is not allowed for signing.",
+                        FormErrorCode::ValidationFailed->value,
+                        422,
+                        details: ['field' => $key],
+                    );
+                }
+            }
+
+            $fullPath = $prefix === '' ? $key : $prefix.'.'.$key;
+            if (array_key_exists($fullPath, $allowedFields)) {
+                $flattened[$fullPath] = $value;
+
+                continue;
+            }
+
+            if (is_array($value) && $value !== [] && ! array_is_list($value)) {
+                $nestedPrefix = $fullPath.'.';
+                $hasAllowedDescendant = false;
+                foreach (array_keys($allowedFields) as $allowedPath) {
+                    if (str_starts_with($allowedPath, $nestedPrefix)) {
+                        $hasAllowedDescendant = true;
+
+                        break;
+                    }
+                }
+
+                if ($hasAllowedDescendant) {
+                    $flattened = [...$flattened, ...$this->flattenAndAssertAllowedSignerValues($value, $allowedFields, $fullPath)];
+
+                    continue;
+                }
+            }
+
+            throw new FormBuilderException(
+                "Field [{$fullPath}] is not assigned to this signer role or cannot be edited.",
+                FormErrorCode::ValidationFailed->value,
+                422,
+                details: ['field' => $fullPath],
+            );
+        }
+
+        return $flattened;
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $authContext
+     * @param  array<string, NodeContract>  $allowedFields
+     */
+    private function walkEditableSignerFieldsForRole(
+        array $nodes,
+        string $role,
+        array $authContext,
+        ?string $prefix,
+        bool $ancestorCannotSee,
+        bool $ancestorCannotEdit,
+        array &$allowedFields,
+    ): void {
+        foreach ($nodes as $node) {
+            $cannotSee = $ancestorCannotSee || ! CapabilityAllowlistCollector::nodeCanBeSeen($node, $authContext);
+            $cannotEdit = $ancestorCannotEdit || ! CapabilityAllowlistCollector::nodeCanBeEdited($node, $authContext);
+
+            if ($node instanceof Repeater || $node instanceof BlockBuilder) {
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
+                    : $prefix;
+
+                $this->walkEditableSignerFieldsForRole(
+                    nodes: $node->getChildren(),
+                    role: $role,
+                    authContext: $authContext,
+                    prefix: $nextPrefix,
+                    ancestorCannotSee: $cannotSee,
+                    ancestorCannotEdit: $cannotEdit,
+                    allowedFields: $allowedFields,
+                );
+
+                continue;
+            }
+
+            if (! method_exists($node, 'getSignerRole') || $node->getSignerRole() !== $role) {
+                continue;
+            }
+
+            if ($cannotSee || $cannotEdit) {
+                continue;
+            }
+
+            if (method_exists($node, 'isReadonly') && $node->isReadonly()) {
+                continue;
+            }
+
+            if (method_exists($node, 'isDisabled') && $node->isDisabled()) {
+                continue;
+            }
+
+            $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+            if ($path !== '') {
+                $allowedFields[$path] = $node;
+            }
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $flattened
+     * @param  array<string, NodeContract>  $allowedFields
+     */
+    private function verifySignerUploadTokens(
+        array $flattened,
+        array $allowedFields,
+        AbstractForm $form,
+        Request $request,
+        ?string $tenantId,
+    ): void {
+        $tokensToCheck = [];
+        foreach ($flattened as $path => $value) {
+            if (! ($allowedFields[$path] ?? null) instanceof FileUpload) {
+                continue;
+            }
+
+            $extracted = [];
+            $this->collectTempUploadTokens($value, $extracted);
+            foreach ($extracted as $token) {
+                $tokensToCheck[] = ['path' => $path, 'token' => $token];
+            }
+        }
+
+        if ($tokensToCheck === []) {
+            return;
+        }
+
+        $ownerKey = ContextSigner::resolveOwnerKey($request);
+        $tempUploads = $this->container->bound(TempUploadStore::class)
+            ? $this->container->make(TempUploadStore::class)
+            : new TempUploadStore($this->container);
+
+        foreach ($tokensToCheck as $item) {
+            try {
+                $meta = $tempUploads->find($item['token'], $ownerKey, $form->id(), $tenantId);
+            } catch (InvalidUploadTokenException) {
+                throw new FormBuilderException(
+                    'The uploaded file token is invalid or does not belong to this signing session.',
+                    FormErrorCode::ValidationFailed->value,
+                    422,
+                    details: ['errors' => [$item['path'] => ['The uploaded file token is invalid or expired.']]],
+                );
+            }
+
+            $storedFieldPath = is_string($meta['fieldPath'] ?? null) ? $meta['fieldPath'] : '';
+            if ($storedFieldPath !== '' && $storedFieldPath !== $item['path']) {
+                throw new FormBuilderException(
+                    'The uploaded file does not match this field.',
+                    FormErrorCode::ValidationFailed->value,
+                    422,
+                    details: ['errors' => [$item['path'] => ['The uploaded file does not match this field.']]],
+                );
+            }
+        }
+    }
+
+    /**
+     * @param  list<string>  $tokens
+     */
+    private function collectTempUploadTokens(mixed $value, array &$tokens): void
+    {
+        if (is_string($value)) {
+            if (preg_match('/\Atmp_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\z/i', $value) === 1) {
+                $tokens[] = $value;
+            }
+
+            return;
+        }
+
+        if (is_array($value)) {
+            if (isset($value['token']) && is_string($value['token'])) {
+                $this->collectTempUploadTokens($value['token'], $tokens);
+            }
+
+            foreach ($value as $entry) {
+                if (is_string($entry) || is_array($entry)) {
+                    $this->collectTempUploadTokens($entry, $tokens);
+                }
+            }
+        }
+    }
+
+    /**
      * @param  list<NodeContract>  $nodes
      * @param  list<string>  $paths
      */
     private function walkSignerFieldPaths(array $nodes, ?string $prefix, array &$paths): void
     {
         foreach ($nodes as $node) {
+            if ($node instanceof Repeater || $node instanceof BlockBuilder) {
+                continue;
+            }
+
             if ($node instanceof ContainerContract) {
                 $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''

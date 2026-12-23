@@ -49,7 +49,9 @@ final class HeadlessFormsController
             );
         }
 
-        $user = $request->user();
+        /** @var array<string, Authenticatable|null> $usersByGuard */
+        $usersByGuard = [];
+        $hasAnyAuthenticatedUser = false;
         $hasAnyNonGuest = false;
         $items = [];
 
@@ -60,6 +62,14 @@ final class HeadlessFormsController
             }
 
             $headlessConfig = HeadlessConfig::fromForm($form, $config);
+            if (! array_key_exists($headlessConfig->guard, $usersByGuard)) {
+                $usersByGuard[$headlessConfig->guard] = $this->guard->resolveAuthenticatedUser($request, $headlessConfig->guard);
+            }
+            $user = $usersByGuard[$headlessConfig->guard];
+            if ($user instanceof Authenticatable) {
+                $hasAnyAuthenticatedUser = true;
+            }
+
             if (! $headlessConfig->guest) {
                 $hasAnyNonGuest = true;
                 if (! $user instanceof Authenticatable) {
@@ -86,7 +96,7 @@ final class HeadlessFormsController
             ];
         }
 
-        if ($items === [] && $hasAnyNonGuest && ! $user instanceof Authenticatable) {
+        if ($items === [] && $hasAnyNonGuest && ! $hasAnyAuthenticatedUser) {
             return HeadlessErrorResponse::make(
                 FormErrorCode::Unauthenticated,
                 'Authentication is required.',

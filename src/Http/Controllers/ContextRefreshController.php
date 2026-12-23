@@ -74,7 +74,11 @@ final class ContextRefreshController
                 token: $token,
                 expectedFormId: $formKey,
                 expectedFormClassResolver: fn (ContextTokenPayload $candidate): ?string => $this->resolveExpectedFormClass($formKey, $candidate),
-                expectedOwnerKeyResolver: static fn (ContextTokenPayload $candidate): string => str_starts_with($candidate->ownerKey, ContextSigner::GUEST_LINK_PREFIX)
+                expectedOwnerKeyResolver: static fn (ContextTokenPayload $candidate): string => (
+                    str_starts_with($candidate->ownerKey, ContextSigner::GUEST_LINK_PREFIX)
+                    || str_starts_with($candidate->ownerKey, ContextSigner::HEADLESS_GUEST_PREFIX)
+                    || str_starts_with($candidate->ownerKey, ContextSigner::EMBED_OWNER_PREFIX)
+                )
                     ? $candidate->ownerKey
                     : ContextSigner::resolveOwnerKey($request),
                 expectedTenantId: $expectedTenantId,
@@ -261,6 +265,11 @@ final class ContextRefreshController
         $headerToken = $request->header('X-Form-Context-Token');
         if (is_string($headerToken) && trim($headerToken) !== '') {
             return trim($headerToken);
+        }
+
+        $headlessToken = $request->header('X-Form-Context');
+        if (is_string($headlessToken) && trim($headlessToken) !== '') {
+            return trim($headlessToken);
         }
 
         if (! $request->isMethod('GET') && ! $request->isMethod('HEAD')) {

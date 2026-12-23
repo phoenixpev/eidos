@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Http\Controllers;
 
 use Closure;
+use Eidos\Forms\DataProviders\SelectedHydrator;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
@@ -70,6 +71,7 @@ final class LocaleOverlayController
                 ],
             ], Response::HTTP_CONFLICT, [
                 'Cache-Control' => 'no-store',
+                'Vary' => 'X-Form-Context-Token, X-Form-Structure-Hash',
                 'X-Content-Type-Options' => 'nosniff',
             ]);
         }
@@ -82,11 +84,12 @@ final class LocaleOverlayController
             'Content-Type' => 'application/json',
             'Cache-Control' => 'private, max-age=300',
             'ETag' => $etag,
+            'Vary' => 'X-Form-Context-Token, X-Form-Structure-Hash',
             'X-Content-Type-Options' => 'nosniff',
         ];
 
         $ifNoneMatch = $request->header('If-None-Match');
-        if (is_string($ifNoneMatch) && hash_equals($etag, trim($ifNoneMatch))) {
+        if (SelectedHydrator::etagMatches(is_string($ifNoneMatch) ? $ifNoneMatch : null, $etag)) {
             return new Response('', Response::HTTP_NOT_MODIFIED, $headers);
         }
 

@@ -34,6 +34,10 @@ final class FilterPresetController
 
     public function index(Request $request, string $formKey): JsonResponse
     {
+        if (! $this->isFilterPresetsEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Filter presets are disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $resolved = $this->requireAuthenticatedContext($request, $formKey);
         if ($resolved instanceof JsonResponse) {
             return $resolved;
@@ -65,6 +69,10 @@ final class FilterPresetController
 
     public function store(Request $request, string $formKey): JsonResponse
     {
+        if (! $this->isFilterPresetsEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Filter presets are disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $resolved = $this->requireAuthenticatedContext($request, $formKey);
         if ($resolved instanceof JsonResponse) {
             return $resolved;
@@ -125,6 +133,10 @@ final class FilterPresetController
 
     public function update(Request $request, string $formKey, string $preset): JsonResponse
     {
+        if (! $this->isFilterPresetsEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Filter presets are disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $resolved = $this->requireAuthenticatedContext($request, $formKey);
         if ($resolved instanceof JsonResponse) {
             return $resolved;
@@ -197,6 +209,10 @@ final class FilterPresetController
 
     public function destroy(Request $request, string $formKey, string $preset): Response
     {
+        if (! $this->isFilterPresetsEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Filter presets are disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $resolved = $this->requireAuthenticatedContext($request, $formKey);
         if ($resolved instanceof JsonResponse) {
             return $resolved;
@@ -219,6 +235,10 @@ final class FilterPresetController
 
     public function setDefault(Request $request, string $formKey): Response
     {
+        if (! $this->isFilterPresetsEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Filter presets are disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $resolved = $this->requireAuthenticatedContext($request, $formKey);
         if ($resolved instanceof JsonResponse) {
             return $resolved;
@@ -343,6 +363,12 @@ final class FilterPresetController
         }
 
         return $presets;
+    }
+
+    private function isFilterPresetsEnabled(): bool
+    {
+        return $this->container->bound('config')
+            && $this->container->make('config')->get('form-builder.filter_presets.enabled', false) === true;
     }
 
     private function isSharedAllowed(object $config): bool

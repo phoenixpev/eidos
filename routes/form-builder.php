@@ -81,12 +81,16 @@ use Eidos\Forms\Http\Controllers\TimerController;
 use Eidos\Forms\Http\Controllers\TusUploadController;
 use Eidos\Forms\Http\Controllers\ValidateFormController;
 use Eidos\Forms\Http\Middleware\EnforceFormTimers;
+use Eidos\Forms\Http\Middleware\EnsureAdminEnabled;
+use Eidos\Forms\Http\Middleware\EnsureAnalyticsEnabled;
 use Eidos\Forms\Http\Middleware\EnsureMcpEnabled;
 use Eidos\Forms\Http\Middleware\FormRateLimiter;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyBotDetection;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\Http\Middleware\VerifyHeadlessRequest;
 use Eidos\Forms\Http\Middleware\VerifyOfflineReplay;
+use Eidos\Forms\Observability\AttachFormBuilderContext;
 use Eidos\Forms\Support\DevToolsGate;
 use Illuminate\Foundation\Http\Middleware\ValidateCsrfToken;
 use Illuminate\Support\Facades\Route;
@@ -134,7 +138,10 @@ Route::prefix($resolvedPrefix)
     });
 
 Route::prefix($resolvedPrefix)
-    ->middleware(is_array($middleware) ? $middleware : ['web'])
+    ->middleware([
+        ...(is_array($middleware) ? $middleware : ['web']),
+        AttachFormBuilderContext::class.':inertia',
+    ])
     ->name('form-builder.')
     ->group(static function (): void {
         // Static-prefixed signed routes registered before wildcard /{formKey}/... routes.
@@ -747,6 +754,7 @@ Route::prefix($resolvedPrefix)
         Route::put('/{formKey}/submissions/{submission}', [SubmissionEditController::class, 'update'])
             ->whereUlid('submission')
             ->middleware([
+                VerifyFormContextToken::class,
                 FormRateLimiter::class.':submission-edit',
             ])
             ->name('submissions.update');
@@ -754,6 +762,7 @@ Route::prefix($resolvedPrefix)
         Route::post('/{formKey}/submissions/{submission}/withdraw', [SubmissionEditController::class, 'withdraw'])
             ->whereUlid('submission')
             ->middleware([
+                VerifyFormContextToken::class,
                 FormRateLimiter::class.':transitions',
             ])
             ->name('submissions.withdraw');
@@ -793,6 +802,7 @@ Route::prefix($resolvedPrefix)
         // Wave 4F: Opt-in CSRF-exempt beacon alias delegating to canonical TelemetryController.
         Route::post('/{formKey}/analytics/events', TelemetryController::class)
             ->middleware([
+                EnsureAnalyticsEnabled::class,
                 VerifyFormContextToken::class,
                 RunFormMiddleware::class,
                 FormRateLimiter::class.':analytics',
@@ -838,6 +848,7 @@ Route::prefix($resolvedPrefix)
         Route::post('/{formKey}/signing/{signer}', [SigningController::class, 'sign'])
             ->whereUlid('signer')
             ->middleware([
+                VerifyFormContextToken::class,
                 FormRateLimiter::class.':signing',
             ])
             ->name('signing.sign');
@@ -845,6 +856,7 @@ Route::prefix($resolvedPrefix)
         Route::post('/{formKey}/signing/{signer}/decline', [SigningController::class, 'decline'])
             ->whereUlid('signer')
             ->middleware([
+                VerifyFormContextToken::class,
                 FormRateLimiter::class.':signing',
             ])
             ->name('signing.decline');
@@ -1074,6 +1086,8 @@ if (config('form-builder.admin.enabled') === true) {
     Route::prefix($resolvedAdminPrefix)
         ->middleware([
             ...$resolvedAdminMiddleware,
+            EnsureAdminEnabled::class,
+            AttachFormBuilderContext::class.':inertia',
             FormRateLimiter::class.':admin',
         ])
         ->name('form-builder.admin.')
@@ -1260,6 +1274,7 @@ if (config('form-builder.admin.enabled') === true) {
 // Wave 4F: Stateless Embed routes (no web/CSRF middleware).
 if (config('form-builder.embed.enabled') === true) {
     Route::prefix($resolvedPrefix)
+        ->middleware([AttachFormBuilderContext::class.':embed'])
         ->name('form-builder.embed.')
         ->group(static function (): void {
             Route::get('/{formKey}/embed', [EmbedController::class, 'document'])
@@ -1314,25 +1329,25 @@ if (config('form-builder.headless.enabled') === true) {
                 ->middleware([FormRateLimiter::class.':options'])
                 ->name('lookup');
             Route::post('/{formKey}/uploads/temp', [TempUploadController::class, 'store'])
-                ->middleware([VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':uploads'])
+                ->middleware([VerifyHeadlessRequest::class.':uploads', VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':uploads', VerifyBotDetection::class.':uploads'])
                 ->name('uploads.store');
             Route::delete('/{formKey}/uploads/temp/{token}', [TempUploadController::class, 'destroy'])
-                ->middleware([VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':uploads'])
+                ->middleware([VerifyHeadlessRequest::class, VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':uploads'])
                 ->name('uploads.destroy');
             Route::get('/{formKey}/drafts', [DraftController::class, 'index'])
-                ->middleware([VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':drafts'])
+                ->middleware([VerifyHeadlessRequest::class, VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':drafts'])
                 ->name('drafts.index');
             Route::post('/{formKey}/drafts', [DraftController::class, 'store'])
-                ->middleware([VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':drafts'])
+                ->middleware([VerifyHeadlessRequest::class, VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':drafts', VerifyBotDetection::class.':drafts'])
                 ->name('drafts.store');
             Route::delete('/{formKey}/drafts/{draftId}', [DraftController::class, 'destroy'])
-                ->middleware([VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':drafts'])
+                ->middleware([VerifyHeadlessRequest::class, VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':drafts'])
                 ->name('drafts.destroy');
             Route::get('/{formKey}/i18n/{locale}', [LocaleOverlayController::class, 'show'])
-                ->middleware([VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':i18n'])
+                ->middleware([VerifyHeadlessRequest::class, VerifyFormContextToken::class, RunFormMiddleware::class, FormRateLimiter::class.':i18n'])
                 ->name('i18n.overlay');
             Route::post('/{formKey}/context/refresh', ContextRefreshController::class)
-                ->middleware([FormRateLimiter::class.':context-refresh'])
+                ->middleware([VerifyHeadlessRequest::class.':refresh', FormRateLimiter::class.':context-refresh'])
                 ->name('context.refresh');
         });
 }
