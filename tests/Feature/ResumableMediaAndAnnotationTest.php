@@ -812,6 +812,7 @@ it('serves full tus 1.0 protocol lifecycle including CORS, error codes, checksum
     $fullContent = $chunk1.$chunk2;
 
     // POST creates tus session
+    $this->flushHeaders();
     $create = $this->actingAs($owner)
         ->withHeaders([
             'X-Form-Context-Token' => $ownerToken,
@@ -844,54 +845,61 @@ it('serves full tus 1.0 protocol lifecycle including CORS, error codes, checksum
 
     // HEAD by foreign owner returns 404 WITHOUT Upload-Offset
     $foreignHead = $this->actingAs($foreign)
-        ->withHeaders([
+        ->call('HEAD', $location, [], [], [], $this->transformHeadersToServerVars([
             'X-Form-Context-Token' => $foreignToken,
             'Tus-Resumable' => '1.0.0',
-        ])
-        ->call('HEAD', $location);
+        ]));
     $foreignHead->assertStatus(404);
     expect($foreignHead->headers->has('Upload-Offset'))->toBeFalse();
 
     // Bad Tus-Resumable returns 412 with Tus-Version
     $this->actingAs($owner)
-        ->withHeaders([
-            'X-Form-Context-Token' => $ownerToken,
-            'Tus-Resumable' => '0.2.2',
-        ])
-        ->call('PATCH', $location, [], [], [], ['CONTENT_TYPE' => 'application/offset+octet-stream'], $chunk1)
+        ->call('PATCH', $location, [], [], [], array_merge(
+            $this->transformHeadersToServerVars([
+                'X-Form-Context-Token' => $ownerToken,
+                'Tus-Resumable' => '0.2.2',
+            ]),
+            ['CONTENT_TYPE' => 'application/offset+octet-stream'],
+        ), $chunk1)
         ->assertStatus(412)
         ->assertHeader('Tus-Version', '1.0.0');
 
     // Wrong Content-Type returns 415
     $this->actingAs($owner)
-        ->withHeaders([
-            'X-Form-Context-Token' => $ownerToken,
-            'Tus-Resumable' => '1.0.0',
-            'Upload-Offset' => '0',
-        ])
-        ->call('PATCH', $location, [], [], [], ['CONTENT_TYPE' => 'application/octet-stream'], $chunk1)
+        ->call('PATCH', $location, [], [], [], array_merge(
+            $this->transformHeadersToServerVars([
+                'X-Form-Context-Token' => $ownerToken,
+                'Tus-Resumable' => '1.0.0',
+                'Upload-Offset' => '0',
+            ]),
+            ['CONTENT_TYPE' => 'application/octet-stream'],
+        ), $chunk1)
         ->assertStatus(415);
 
     // Offset mismatch returns 409 leaving offset unchanged
     $this->actingAs($owner)
-        ->withHeaders([
-            'X-Form-Context-Token' => $ownerToken,
-            'Tus-Resumable' => '1.0.0',
-            'Upload-Offset' => '5',
-        ])
-        ->call('PATCH', $location, [], [], [], ['CONTENT_TYPE' => 'application/offset+octet-stream'], $chunk1)
+        ->call('PATCH', $location, [], [], [], array_merge(
+            $this->transformHeadersToServerVars([
+                'X-Form-Context-Token' => $ownerToken,
+                'Tus-Resumable' => '1.0.0',
+                'Upload-Offset' => '5',
+            ]),
+            ['CONTENT_TYPE' => 'application/offset+octet-stream'],
+        ), $chunk1)
         ->assertStatus(409);
 
     // Bad Upload-Checksum returns 460 checksum_mismatch and leaves offset unchanged
     $badChecksum = 'sha256 '.base64_encode(hash('sha256', 'wrong-bytes', true));
     $badPatch = $this->actingAs($owner)
-        ->withHeaders([
-            'X-Form-Context-Token' => $ownerToken,
-            'Tus-Resumable' => '1.0.0',
-            'Upload-Offset' => '0',
-            'Upload-Checksum' => $badChecksum,
-        ])
-        ->call('PATCH', $location, [], [], [], ['CONTENT_TYPE' => 'application/offset+octet-stream'], $chunk1);
+        ->call('PATCH', $location, [], [], [], array_merge(
+            $this->transformHeadersToServerVars([
+                'X-Form-Context-Token' => $ownerToken,
+                'Tus-Resumable' => '1.0.0',
+                'Upload-Offset' => '0',
+                'Upload-Checksum' => $badChecksum,
+            ]),
+            ['CONTENT_TYPE' => 'application/offset+octet-stream'],
+        ), $chunk1);
     $badPatch->assertStatus(460);
     $badPatch->assertJsonPath('code', FormErrorCode::ChecksumMismatch->value);
     $badPatch->assertHeader('Upload-Offset', '0');
@@ -899,24 +907,25 @@ it('serves full tus 1.0 protocol lifecycle including CORS, error codes, checksum
     // Valid chunk 1 PATCH -> 204 offset 7
     $goodChecksum1 = 'sha256 '.base64_encode(hash('sha256', $chunk1, true));
     $patch1 = $this->actingAs($owner)
-        ->withHeaders([
-            'X-Form-Context-Token' => $ownerToken,
-            'Tus-Resumable' => '1.0.0',
-            'Upload-Offset' => '0',
-            'Upload-Checksum' => $goodChecksum1,
-        ])
-        ->call('PATCH', $location, [], [], [], ['CONTENT_TYPE' => 'application/offset+octet-stream'], $chunk1);
+        ->call('PATCH', $location, [], [], [], array_merge(
+            $this->transformHeadersToServerVars([
+                'X-Form-Context-Token' => $ownerToken,
+                'Tus-Resumable' => '1.0.0',
+                'Upload-Offset' => '0',
+                'Upload-Checksum' => $goodChecksum1,
+            ]),
+            ['CONTENT_TYPE' => 'application/offset+octet-stream'],
+        ), $chunk1);
     $patch1->assertStatus(204);
     $patch1->assertHeader('Upload-Offset', (string) strlen($chunk1));
     expect((string) $patch1->headers->get('Upload-Expires'))->not->toBe('');
 
     // HEAD confirms persisted offset
     $this->actingAs($owner)
-        ->withHeaders([
+        ->call('HEAD', $location, [], [], [], $this->transformHeadersToServerVars([
             'X-Form-Context-Token' => $ownerToken,
             'Tus-Resumable' => '1.0.0',
-        ])
-        ->call('HEAD', $location)
+        ]))
         ->assertStatus(200)
         ->assertHeader('Upload-Offset', (string) strlen($chunk1))
         ->assertHeader('Upload-Length', (string) strlen($fullContent));
@@ -924,13 +933,15 @@ it('serves full tus 1.0 protocol lifecycle including CORS, error codes, checksum
     // Final chunk PATCH triggers finalization + scan
     $goodChecksum2 = 'sha256 '.base64_encode(hash('sha256', $chunk2, true));
     $this->actingAs($owner)
-        ->withHeaders([
-            'X-Form-Context-Token' => $ownerToken,
-            'Tus-Resumable' => '1.0.0',
-            'Upload-Offset' => (string) strlen($chunk1),
-            'Upload-Checksum' => $goodChecksum2,
-        ])
-        ->call('PATCH', $location, [], [], [], ['CONTENT_TYPE' => 'application/offset+octet-stream'], $chunk2)
+        ->call('PATCH', $location, [], [], [], array_merge(
+            $this->transformHeadersToServerVars([
+                'X-Form-Context-Token' => $ownerToken,
+                'Tus-Resumable' => '1.0.0',
+                'Upload-Offset' => (string) strlen($chunk1),
+                'Upload-Checksum' => $goodChecksum2,
+            ]),
+            ['CONTENT_TYPE' => 'application/offset+octet-stream'],
+        ), $chunk2)
         ->assertStatus(204)
         ->assertHeader('Upload-Offset', (string) strlen($fullContent));
 
@@ -1279,8 +1290,10 @@ it('enforces strict expired-token tolerance rules for resumable_existing session
 
     // Accepted for existing non-expired session with matching owner & context_idempotency_hash
     $this->actingAs($owner)
-        ->withHeaders(['X-Form-Context-Token' => $expiredMatchingToken, 'Tus-Resumable' => '1.0.0'])
-        ->call('HEAD', $location)
+        ->call('HEAD', $location, [], [], [], $this->transformHeadersToServerVars([
+            'X-Form-Context-Token' => $expiredMatchingToken,
+            'Tus-Resumable' => '1.0.0',
+        ]))
         ->assertStatus(200)
         ->assertHeader('Upload-Offset', '0');
 
@@ -1299,38 +1312,74 @@ it('enforces strict expired-token tolerance rules for resumable_existing session
         ->post('/_form-builder/e08-tus-upload/uploads/tus')
         ->assertStatus(403);
 
-    // Rejected for mismatched idempotency hash
+    $this->flushHeaders();
+
+    // Rejected for mismatched idempotency hash (HEAD has no body per RFC 9110; verify JSON code via /result)
     $this->actingAs($owner)
-        ->withHeaders(['X-Form-Context-Token' => $expiredWrongIdemToken, 'Tus-Resumable' => '1.0.0'])
-        ->call('HEAD', $location)
+        ->call('HEAD', $location, [], [], [], $this->transformHeadersToServerVars([
+            'X-Form-Context-Token' => $expiredWrongIdemToken,
+            'Tus-Resumable' => '1.0.0',
+        ]))
+        ->assertStatus(403);
+    $this->actingAs($owner)
+        ->getJson($location.'/result', [
+            'X-Form-Context-Token' => $expiredWrongIdemToken,
+            'Tus-Resumable' => '1.0.0',
+        ])
         ->assertStatus(403)
         ->assertJsonPath('code', FormErrorCode::ContextTokenExpired->value);
 
     // Rejected for preview token
     $this->actingAs($owner)
-        ->withHeaders(['X-Form-Context-Token' => $expiredPreviewToken, 'Tus-Resumable' => '1.0.0'])
-        ->call('HEAD', $location)
+        ->call('HEAD', $location, [], [], [], $this->transformHeadersToServerVars([
+            'X-Form-Context-Token' => $expiredPreviewToken,
+            'Tus-Resumable' => '1.0.0',
+        ]))
+        ->assertStatus(403);
+    $this->actingAs($owner)
+        ->getJson($location.'/result', [
+            'X-Form-Context-Token' => $expiredPreviewToken,
+            'Tus-Resumable' => '1.0.0',
+        ])
         ->assertStatus(403)
         ->assertJsonPath('code', FormErrorCode::PreviewTokenReadOnly->value);
 
     // Rejected for locked token
     $this->actingAs($owner)
-        ->withHeaders(['X-Form-Context-Token' => $expiredLockedToken, 'Tus-Resumable' => '1.0.0'])
-        ->call('HEAD', $location)
+        ->call('HEAD', $location, [], [], [], $this->transformHeadersToServerVars([
+            'X-Form-Context-Token' => $expiredLockedToken,
+            'Tus-Resumable' => '1.0.0',
+        ]))
+        ->assertStatus(403);
+    $this->actingAs($owner)
+        ->getJson($location.'/result', [
+            'X-Form-Context-Token' => $expiredLockedToken,
+            'Tus-Resumable' => '1.0.0',
+        ])
         ->assertStatus(403)
         ->assertJsonPath('code', FormErrorCode::AccessLocked->value);
 
     // Rejected for foreign owner
     $this->actingAs($foreign)
-        ->withHeaders(['X-Form-Context-Token' => $expiredForeignToken, 'Tus-Resumable' => '1.0.0'])
-        ->call('HEAD', $location)
+        ->call('HEAD', $location, [], [], [], $this->transformHeadersToServerVars([
+            'X-Form-Context-Token' => $expiredForeignToken,
+            'Tus-Resumable' => '1.0.0',
+        ]))
         ->assertStatus(403);
 
     // Rejected once the session itself expires
     FormUploadSession::query()->whereKey($sessionId)->update(['expires_at' => $now->subSecond()]);
     $this->actingAs($owner)
-        ->withHeaders(['X-Form-Context-Token' => $expiredMatchingToken, 'Tus-Resumable' => '1.0.0'])
-        ->call('HEAD', $location)
+        ->call('HEAD', $location, [], [], [], $this->transformHeadersToServerVars([
+            'X-Form-Context-Token' => $expiredMatchingToken,
+            'Tus-Resumable' => '1.0.0',
+        ]))
+        ->assertStatus(403);
+    $this->actingAs($owner)
+        ->getJson($location.'/result', [
+            'X-Form-Context-Token' => $expiredMatchingToken,
+            'Tus-Resumable' => '1.0.0',
+        ])
         ->assertStatus(403)
         ->assertJsonPath('code', FormErrorCode::ContextTokenExpired->value);
 });
@@ -1511,8 +1560,10 @@ it('wires VerifyBotDetection:uploads on creation routes only and VerifyBotDetect
     // Subsequent HEAD & result do NOT require X-Form-Bot-Clearance
     $tusLocation = (string) $tusCreate->headers->get('Location');
     $this->actingAs($owner)
-        ->withHeaders(['X-Form-Context-Token' => $token, 'Tus-Resumable' => '1.0.0'])
-        ->call('HEAD', $tusLocation)
+        ->call('HEAD', $tusLocation, [], [], [], $this->transformHeadersToServerVars([
+            'X-Form-Context-Token' => $token,
+            'Tus-Resumable' => '1.0.0',
+        ]))
         ->assertStatus(200);
 
     $this->actingAs($owner)

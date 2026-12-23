@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Address\Address;
+use Eidos\Forms\Address\AddressProviderManager;
 use Eidos\Forms\Address\AddressQuery;
 use Eidos\Forms\Address\AddressSuggestion;
 use Eidos\Forms\Address\GooglePlacesAddressProvider;
@@ -789,10 +790,11 @@ it('prunes canEdit/canSee fields on retrieve, returns 404 address_not_found for 
         provider: 'fake',
         providerRef: 'addr_gb_1',
     );
-    $fakeProvider = AddressLookup::fake([
+    $fakeAddresses = [
         'addr_gb_1' => $fakeAddress,
         'addr_fr_1' => Address::make(line1: '1 Rue de Rivoli', locality: 'Paris', countryCode: 'FR', provider: 'fake'),
-    ]);
+    ];
+    $fakeProvider = AddressLookup::fake($fakeAddresses);
 
     $retrieveResp = $this->actingAs($user)
         ->withHeader('X-Form-Context-Token', $token)
@@ -844,6 +846,8 @@ it('prunes canEdit/canSee fields on retrieve, returns 404 address_not_found for 
     // VerifyBotDetection:address enforces clearance token (428 when missing, 200 with valid clearance).
     config()->set('form-builder.bot_detection.detectors.fake_verify', ['driver' => 'fake']);
     $this->app->forgetScopedInstances();
+    AddressLookup::clearResolvedInstance(AddressProviderManager::class);
+    $fakeProvider = AddressLookup::fake($fakeAddresses);
     FormBuilder::register(E07T2AddressBotForm::class);
 
     $botToken = (string) E07T2AddressBotForm::make()->toInertiaProps(e07t2RequestFor($user))['contextToken'];
