@@ -70,11 +70,13 @@ final class DemoAnalyticsSeedCommand extends Command
             ['path' => 'rare_coupon_code', 'baseSessions' => 1, 'errRate' => 0.5, 'abandoned' => 0, 'dwellBucket' => 2, 'rule' => 'exists'],
         ];
 
+        // Cumulative share of (starts - submissions) still remaining after each step.
+        // Guarantees views >= starts >= step1 >= step2 >= step3 >= step4 === submissions.
         $steps = [
-            ['step' => 'account', 'position' => 1, 'retain' => 0.92],
-            ['step' => 'company', 'position' => 2, 'retain' => 0.78],
-            ['step' => 'preferences', 'position' => 3, 'retain' => 0.70],
-            ['step' => 'review', 'position' => 4, 'retain' => 0.64],
+            ['step' => 'account', 'position' => 1, 'remainingDropRatio' => 0.70],
+            ['step' => 'company', 'position' => 2, 'remainingDropRatio' => 0.16],
+            ['step' => 'preferences', 'position' => 3, 'remainingDropRatio' => 0.06],
+            ['step' => 'review', 'position' => 4, 'remainingDropRatio' => 0.0],
         ];
 
         $fieldRows = 0;
@@ -145,8 +147,9 @@ final class DemoAnalyticsSeedCommand extends Command
 
             foreach ($series as $entry) {
                 $views = $entry['viewsBase'] + ($daySeed % 9);
-                $starts = (int) round($views * $entry['startRatio']);
-                $submissions = (int) round($views * $entry['submitRatio']);
+                $starts = min($views, max(0, (int) round($views * $entry['startRatio'])));
+                $submissions = min($starts, max(0, (int) round($views * $entry['submitRatio'])));
+                $totalDrop = $starts - $submissions;
                 $durationBucket = $entry['variant'] === 'v2' ? 3 : 4;
 
                 $formScopeHash = FormFunnelMetricDaily::computeScopeHash(
@@ -180,10 +183,12 @@ final class DemoAnalyticsSeedCommand extends Command
 
                 $previousCompleted = $starts;
                 foreach ($steps as $stepDef) {
-                    $boost = $entry['variant'] === 'v2' ? 0.04 : 0.0;
-                    $entered = max($submissions, $previousCompleted);
-                    $completed = max($submissions, (int) round($views * min(0.95, $stepDef['retain'] + $boost)));
-                    $dropped = max(0, $entered - $completed);
+                    $entered = $previousCompleted;
+                    $targetCompleted = $stepDef['remainingDropRatio'] === 0.0
+                        ? $submissions
+                        : $submissions + (int) round($totalDrop * $stepDef['remainingDropRatio']);
+                    $completed = max($submissions, min($entered, $targetCompleted));
+                    $dropped = $entered - $completed;
 
                     $stepScopeHash = FormFunnelMetricDaily::computeScopeHash(
                         tenantId: $tenantId,
