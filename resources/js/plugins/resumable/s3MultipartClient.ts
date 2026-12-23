@@ -648,34 +648,103 @@ export function createS3MultipartClient(options: S3MultipartClientOptions): S3Mu
             return file.slice(start, end);
         };
 
+        const concurrency = Math.max(1, Math.min(parallelParts, pendingPartNumbers.length));
+        const presignBatchSize = Math.min(maxBatch, Math.max(concurrency * 2, 8));
+        const presignedMap = new Map<number, S3PresignedPart>();
         const checksumCache = new Map<number, string | undefined>();
-        const buildPresignEntry = async (partNumber: number): Promise<S3PresignPartRequest> => {
+        let presignCursor = 0;
+        let inFlightPresign: Promise<void> | null = null;
+
+        const buildPresignEntry = async (
+            partNumber: number,
+            activeSignal: AbortSignal,
+        ): Promise<S3PresignPartRequest> => {
+            if (activeSignal.aborted) {
+                throw buildAbortError();
+            }
             if (checksumAlgorithm !== 'SHA256') {
                 return { partNumber };
             }
             let cached = checksumCache.get(partNumber);
             if (!checksumCache.has(partNumber)) {
                 cached = await computePartSha256Base64(getChunk(partNumber));
+                if (activeSignal.aborted) {
+                    throw buildAbortError();
+                }
                 checksumCache.set(partNumber, cached);
             }
             return cached !== undefined ? { partNumber, checksum: cached } : { partNumber };
         };
 
-        // Pre-compute checksums and fetch initial presigned URLs in batches.
-        const presignedMap = new Map<number, S3PresignedPart>();
-        for (let offset = 0; offset < pendingPartNumbers.length; offset += maxBatch) {
-            if (signal?.aborted) {
-                throw buildAbortError();
-            }
-            const slice = pendingPartNumbers.slice(offset, offset + maxBatch);
-            const requests = await Promise.all(slice.map((pn) => buildPresignEntry(pn)));
-            const signedBatch = await presignParts(sessionId, requests, signal);
-            for (const entry of signedBatch) {
-                presignedMap.set(entry.partNumber, entry);
-            }
-        }
+        const ensurePresigned = async (
+            partNumber: number,
+            activeSignal: AbortSignal,
+        ): Promise<S3PresignedPart> => {
+            while (!presignedMap.has(partNumber)) {
+                if (activeSignal.aborted) {
+                    throw buildAbortError();
+                }
+                if (inFlightPresign !== null) {
+                    await inFlightPresign;
+                    continue;
+                }
+                const batch: number[] = [];
+                while (
+                    presignCursor < pendingPartNumbers.length &&
+                    batch.length < presignBatchSize
+                ) {
+                    const candidate = pendingPartNumbers[presignCursor];
+                    presignCursor += 1;
+                    if (
+                        candidate !== undefined &&
+                        !completedMap.has(candidate) &&
+                        !presignedMap.has(candidate)
+                    ) {
+                        batch.push(candidate);
+                    }
+                }
+                if (!batch.includes(partNumber)) {
+                    batch.push(partNumber);
+                }
 
-        const concurrency = Math.max(1, Math.min(parallelParts, pendingPartNumbers.length));
+                const task = (async (): Promise<void> => {
+                    // Hash sequentially so peak memory stays bounded by active uploads.
+                    const requests: S3PresignPartRequest[] = [];
+                    for (const pn of batch) {
+                        requests.push(await buildPresignEntry(pn, activeSignal));
+                    }
+                    const signedBatch = await presignParts(sessionId, requests, activeSignal);
+                    for (const entry of signedBatch) {
+                        presignedMap.set(entry.partNumber, entry);
+                    }
+                })();
+                inFlightPresign = task;
+                try {
+                    await task;
+                } finally {
+                    if (inFlightPresign === task) {
+                        inFlightPresign = null;
+                    }
+                }
+                if (!presignedMap.has(partNumber)) {
+                    throw new FormHttpError(
+                        `Unable to presign part ${partNumber}.`,
+                        0,
+                        'presign_failed',
+                    );
+                }
+            }
+            const resolved = presignedMap.get(partNumber);
+            if (!resolved) {
+                throw new FormHttpError(
+                    `Unable to presign part ${partNumber}.`,
+                    0,
+                    'presign_failed',
+                );
+            }
+            return resolved;
+        };
+
         let cursor = 0;
         let firstError: unknown = null;
         const internalController = new AbortController();
@@ -692,26 +761,12 @@ export function createS3MultipartClient(options: S3MultipartClientOptions): S3Mu
 
         async function uploadSingleWithRetry(partNumber: number): Promise<void> {
             const chunk = getChunk(partNumber);
-            let presigned = presignedMap.get(partNumber);
+            let presigned = await ensurePresigned(partNumber, internalController.signal);
             let repersignedAfter403 = false;
 
             for (let attempt = 0; attempt <= maxRetries; attempt += 1) {
                 if (internalController.signal.aborted) {
                     throw buildAbortError();
-                }
-
-                if (!presigned) {
-                    const req = await buildPresignEntry(partNumber);
-                    const [fresh] = await presignParts(sessionId, [req], internalController.signal);
-                    if (!fresh) {
-                        throw new FormHttpError(
-                            `Unable to presign part ${partNumber}.`,
-                            0,
-                            'presign_failed',
-                        );
-                    }
-                    presigned = fresh;
-                    presignedMap.set(partNumber, fresh);
                 }
 
                 try {
@@ -724,6 +779,8 @@ export function createS3MultipartClient(options: S3MultipartClientOptions): S3Mu
                     });
                     completedMap.set(partNumber, etag);
                     bytesByPart.set(partNumber, chunk.size);
+                    checksumCache.delete(partNumber);
+                    presignedMap.delete(partNumber);
                     reportAggregate();
                     return;
                 } catch (err) {
@@ -736,7 +793,7 @@ export function createS3MultipartClient(options: S3MultipartClientOptions): S3Mu
                     // Re-presign immediately on HTTP 403 (expired presigned URL).
                     if (err instanceof FormHttpError && err.status === 403 && !repersignedAfter403) {
                         repersignedAfter403 = true;
-                        const req = await buildPresignEntry(partNumber);
+                        const req = await buildPresignEntry(partNumber, internalController.signal);
                         const [fresh] = await presignParts(
                             sessionId,
                             [req],

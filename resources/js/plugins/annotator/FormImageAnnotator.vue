@@ -1,3 +1,12 @@
+<script lang="ts">
+import type { AnnotationLayer } from './useImageAnnotator';
+
+export interface AnnotationSavePayload {
+    token: string;
+    annotation: AnnotationLayer | null;
+}
+</script>
+
 <script setup lang="ts">
 import {
     DialogContent,
@@ -16,6 +25,8 @@ import {
     computed,
     getCurrentInstance,
     inject,
+    nextTick,
+    onBeforeUnmount,
     provide,
     shallowRef,
     useId,
@@ -38,8 +49,6 @@ import {
     getColorLabel,
     useImageAnnotator,
     type AnnotatableSchema,
-    type AnnotatedImageWire,
-    type AnnotationLayer,
     type AnnotationShape,
     type AnnotationTool,
     type ImageAnnotationMeta,
@@ -66,6 +75,7 @@ const props = withDefaults(
         initialLayer?: AnnotationLayer | null;
         annotation?: Partial<AnnotatableSchema> | null;
         disabled?: boolean;
+        hideTrigger?: boolean;
     }>(),
     {
         open: false,
@@ -74,14 +84,15 @@ const props = withDefaults(
         initialLayer: null,
         annotation: null,
         disabled: false,
+        hideTrigger: false,
     },
 );
 
 const emit = defineEmits<{
     'update:open': [value: boolean];
-    save: [payload: AnnotatedImageWire];
+    save: [payload: AnnotationSavePayload];
     cancel: [];
-    'annotation-saved': [payload: { field: string; index: number; shapeCount: number }];
+    'annotation-saved': [payload: { path: string; token: string; layerHash?: string | null }];
 }>();
 
 const titleId = useId();
@@ -89,6 +100,8 @@ const strokeWidthId = useId();
 const textInputId = useId();
 const editTextInputId = useId();
 const svgRef = useTemplateRef<SVGSVGElement>('overlaySvg');
+const textInputRef = useTemplateRef<HTMLInputElement>('textInputEl');
+const editTextInputRefs = useTemplateRef<HTMLInputElement[]>('editTextInputEl');
 
 const parentModalDepth = getCurrentInstance() ? inject(FORM_MODAL_DEPTH_KEY, 0) : 0;
 provide(FORM_MODAL_DEPTH_KEY, parentModalDepth + 1);
@@ -245,14 +258,51 @@ const selectedShapeBounds = computed<{ x: number; y: number; width: number; heig
 
 const hasRedactionTool = computed<boolean>(() => props.annotation?.redactOriginal === true);
 
+function capturePointerSafe(pointerId: number): void {
+    const svg = svgRef.value;
+    if (!svg || typeof svg.setPointerCapture !== 'function') {
+        return;
+    }
+    try {
+        svg.setPointerCapture(pointerId);
+    } catch {
+        // Synthetic or detached pointers may reject pointer capture.
+    }
+}
+
+function releasePointerSafe(pointerId: number): void {
+    const svg = svgRef.value;
+    if (!svg || typeof svg.releasePointerCapture !== 'function') {
+        return;
+    }
+    try {
+        if (typeof svg.hasPointerCapture !== 'function' || svg.hasPointerCapture(pointerId)) {
+            svg.releasePointerCapture(pointerId);
+        }
+    } catch {
+        // Ignore release failures when capture has already been dropped.
+    }
+}
+
+function clearPointerState(): void {
+    for (const pointerId of activePointers.keys()) {
+        releasePointerSafe(pointerId);
+    }
+    activePointers.clear();
+    activeDrawPointerId = null;
+    pinchStartDistance = null;
+    penPoints = [];
+    draftShape.value = null;
+}
+
 watch(
     () => props.open,
     (nextOpen) => {
+        clearPointerState();
         if (nextOpen) {
             annotator.reset(props.initialLayer);
             zoom.value = 1;
             pendingStart.value = null;
-            draftShape.value = null;
             pendingTextPos.value = null;
             pendingTextValue.value = '';
             editingTextId.value = null;
@@ -262,6 +312,18 @@ watch(
         }
     },
 );
+
+watch(pendingTextPos, (pos) => {
+    if (pos) {
+        void nextTick(() => {
+            textInputRef.value?.focus();
+        });
+    }
+});
+
+onBeforeUnmount(() => {
+    clearPointerState();
+});
 
 function nextShapeId(): string {
     shapeCounter += 1;
@@ -373,6 +435,37 @@ function selectTool(nextTool: AnnotationTool): void {
     localAnnouncement.value = `${ANNOTATION_TOOL_LABELS[nextTool]} tool selected.`;
 }
 
+function insertCenteredShape(): void {
+    if (!isCleanAndReady.value || isSaving.value) {
+        return;
+    }
+    const activeTool = annotator.tool.value;
+    if (activeTool === 'pen') {
+        return;
+    }
+    const cx = Math.round(imageWidth.value / 2);
+    const cy = Math.round(imageHeight.value / 2);
+    if (activeTool === 'text') {
+        pendingStart.value = null;
+        draftShape.value = null;
+        pendingTextPos.value = { x: cx, y: cy };
+        pendingTextValue.value = '';
+        localAnnouncement.value = 'Enter annotation text and press Add text.';
+        return;
+    }
+    const halfW = Math.max(20, Math.round(imageWidth.value * 0.15));
+    const halfH = Math.max(20, Math.round(imageHeight.value * 0.15));
+    const x1 = Math.max(0, cx - halfW);
+    const y1 = Math.max(0, cy - halfH);
+    const x2 = Math.min(imageWidth.value, cx + halfW);
+    const y2 = Math.min(imageHeight.value, cy + halfH);
+    const created = buildShapeBetweenPoints(activeTool, x1, y1, x2, y2, nextShapeId());
+    if (created) {
+        annotator.addShape(created);
+        localAnnouncement.value = '';
+    }
+}
+
 function pointerDistance(
     a: { x: number; y: number },
     b: { x: number; y: number },
@@ -410,6 +503,7 @@ function handleSvgPointerDown(event: PointerEvent): void {
     }
 
     activeDrawPointerId = event.pointerId;
+    capturePointerSafe(event.pointerId);
     dragOriginClientX = event.clientX;
     dragOriginClientY = event.clientY;
     dragOriginImageX = pt.x;
@@ -483,6 +577,7 @@ function handleSvgPointerMove(event: PointerEvent): void {
 }
 
 function handleSvgPointerUp(event: PointerEvent): void {
+    releasePointerSafe(event.pointerId);
     activePointers.delete(event.pointerId);
     if (activePointers.size < 2) {
         pinchStartDistance = null;
@@ -556,7 +651,11 @@ function handleSvgPointerUp(event: PointerEvent): void {
 }
 
 function handleSvgPointerCancel(event: PointerEvent): void {
+    releasePointerSafe(event.pointerId);
     activePointers.delete(event.pointerId);
+    if (activePointers.size < 2) {
+        pinchStartDistance = null;
+    }
     if (activeDrawPointerId === event.pointerId) {
         activeDrawPointerId = null;
         draftShape.value = null;
@@ -600,6 +699,9 @@ function startEditingText(shape: AnnotationShape): void {
     annotator.selectShape(shape.id);
     editingTextId.value = shape.id;
     editingTextValue.value = shape.text;
+    void nextTick(() => {
+        editTextInputRefs.value?.[0]?.focus();
+    });
 }
 
 function saveEditedText(): void {
@@ -685,16 +787,17 @@ function handleSave(): void {
     saveError.value = null;
     isSaving.value = true;
 
-    const payload: AnnotatedImageWire = {
-        original: props.token,
-        layer: shapeCount === 0 ? null : cloneAnnotationLayer(annotator.layer.value),
+    const layer = shapeCount === 0 ? null : cloneAnnotationLayer(annotator.layer.value);
+    const payload: AnnotationSavePayload = {
+        token: props.token,
+        annotation: layer,
     };
 
     emit('save', payload);
     emit('annotation-saved', {
-        field: props.fieldPath,
-        index: props.index,
-        shapeCount,
+        path: props.fieldPath,
+        token: props.token,
+        layerHash: null,
     });
     isSaving.value = false;
     emit('update:open', false);
@@ -723,8 +826,9 @@ function handleColorChange(value: unknown): void {
 </script>
 
 <template>
-    <div class="inline-flex">
+    <div :class="props.hideTrigger ? 'contents' : 'inline-flex'">
         <button
+            v-if="!props.hideTrigger"
             type="button"
             data-slot="annotator-trigger"
             :disabled="triggerDisabled"
@@ -826,6 +930,17 @@ function handleColorChange(value: unknown): void {
                             @click="selectTool(toolName)"
                         >
                             {{ ANNOTATION_TOOL_LABELS[toolName] }}
+                        </ToolbarButton>
+
+                        <ToolbarButton
+                            v-if="annotator.tool.value !== 'pen'"
+                            type="button"
+                            data-slot="annotator-insert-centered"
+                            :disabled="!isCleanAndReady || isSaving"
+                            class="fb-touch-target inline-flex items-center justify-center rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-2.5 py-1 text-xs font-medium text-fb-foreground disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                            @click="insertCenteredShape"
+                        >
+                            Insert {{ ANNOTATION_TOOL_LABELS[annotator.tool.value] }}
                         </ToolbarButton>
 
                         <ToolbarSeparator class="mx-1 h-6 w-px bg-fb-border-subtle" />
@@ -932,7 +1047,7 @@ function handleColorChange(value: unknown): void {
                                 <span>Start point set. Click or tap the end point.</span>
                                 <button
                                     type="button"
-                                    class="underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                                    class="fb-touch-target rounded px-1.5 py-0.5 underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                                     @click="cancelPendingPlacement"
                                 >
                                     Cancel placement
@@ -948,6 +1063,7 @@ function handleColorChange(value: unknown): void {
                                 </label>
                                 <input
                                     :id="textInputId"
+                                    ref="textInputEl"
                                     v-model="pendingTextValue"
                                     dir="auto"
                                     :maxlength="MAX_TEXT_LENGTH"
@@ -958,7 +1074,7 @@ function handleColorChange(value: unknown): void {
                                     type="button"
                                     :class="
                                         cn(
-                                            'rounded-[var(--radius-fb-input)] px-2.5 py-1 font-medium',
+                                            'fb-touch-target rounded-[var(--radius-fb-input)] px-2.5 py-1 font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring',
                                             ACTION_VARIANT_CLASSES.primary,
                                         )
                                     "
@@ -968,7 +1084,7 @@ function handleColorChange(value: unknown): void {
                                 </button>
                                 <button
                                     type="button"
-                                    class="rounded-[var(--radius-fb-input)] px-2 py-1 text-fb-muted underline"
+                                    class="fb-touch-target rounded-[var(--radius-fb-input)] px-2 py-1 text-fb-muted underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                                     @click="cancelPendingPlacement"
                                 >
                                     Cancel
@@ -1208,6 +1324,7 @@ function handleColorChange(value: unknown): void {
                                             <div class="flex shrink-0 items-center gap-1">
                                                 <button
                                                     type="button"
+                                                    :aria-label="`Select ${describeAnnotationShape(shape, idx)}`"
                                                     class="fb-touch-target rounded px-1.5 py-0.5 text-fb-primary underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                                                     @click="annotator.selectShape(shape.id)"
                                                 >
@@ -1216,6 +1333,7 @@ function handleColorChange(value: unknown): void {
                                                 <button
                                                     v-if="shape.type === 'text'"
                                                     type="button"
+                                                    :aria-label="`Edit text for ${describeAnnotationShape(shape, idx)}`"
                                                     class="fb-touch-target rounded px-1.5 py-0.5 text-fb-foreground underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                                                     @click="startEditingText(shape)"
                                                 >
@@ -1223,6 +1341,7 @@ function handleColorChange(value: unknown): void {
                                                 </button>
                                                 <button
                                                     type="button"
+                                                    :aria-label="`Delete ${describeAnnotationShape(shape, idx)}`"
                                                     class="fb-touch-target rounded px-1.5 py-0.5 text-fb-danger underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                                                     @click="annotator.removeShape(shape.id)"
                                                 >
@@ -1240,15 +1359,16 @@ function handleColorChange(value: unknown): void {
                                             </label>
                                             <input
                                                 :id="editTextInputId"
+                                                ref="editTextInputEl"
                                                 v-model="editingTextValue"
                                                 dir="auto"
                                                 :maxlength="MAX_TEXT_LENGTH"
                                                 type="text"
-                                                class="min-w-0 flex-1 rounded border border-fb-border bg-fb-surface px-2 py-1 text-xs text-fb-foreground"
+                                                class="min-w-0 flex-1 rounded border border-fb-border bg-fb-surface px-2 py-1 text-xs text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                                             />
                                             <button
                                                 type="button"
-                                                class="rounded bg-fb-primary px-2 py-1 text-xs text-fb-primary-foreground"
+                                                class="fb-touch-target rounded bg-fb-primary px-2 py-1 text-xs text-fb-primary-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                                                 @click="saveEditedText"
                                             >
                                                 Apply

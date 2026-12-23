@@ -1,3 +1,13 @@
+<script lang="ts">
+import type { LocationValue, MapAdapter } from '../../types/fields-additional';
+import type { FieldComponentProps } from '../../types/schema';
+
+export interface LocationPickerComponentProps extends FieldComponentProps<LocationValue | null> {
+    mapAdapter?: MapAdapter;
+    fetchImpl?: typeof fetch;
+}
+</script>
+
 <script setup lang="ts">
 import {
     computed,
@@ -12,18 +22,11 @@ import FieldWrapper from '../../components/fields/shared/FieldWrapper.vue';
 import { useFormBuilderRegistry, useOptionalFormRuntime } from '../../composables/context';
 import type {
     LocationConfig,
-    LocationValue,
-    MapAdapter,
     MapAdapterInstance,
 } from '../../types/fields-additional';
-import type { FieldComponentProps, FieldSchema } from '../../types/schema';
+import type { FieldSchema } from '../../types/schema';
 import { decodeBasicEntities, resolveMapAdapterFromRegistry } from './mapAdapters';
 import { useLocationPicker } from './useLocationPicker';
-
-interface LocationPickerComponentProps extends FieldComponentProps<LocationValue | null> {
-    mapAdapter?: MapAdapter;
-    fetchImpl?: typeof fetch;
-}
 
 const props = defineProps<LocationPickerComponentProps>();
 
@@ -269,7 +272,7 @@ const viewText = computed<string>(() => {
 
             <div v-else class="w-full space-y-2.5" :aria-describedby="describedBy" data-slot="location-picker">
                 <!-- Forward geocode search (explicit submit only; never nested <form>) -->
-                <div v-if="config.searchable && config.geocodeEndpoint" role="search" class="space-y-1.5">
+                <div v-if="config.searchable && config.geocodeEndpoint" role="search" :aria-label="`Search ${resolvedLabel}`" class="space-y-1.5">
                     <div class="flex items-stretch gap-2">
                         <label :for="searchInputId" class="sr-only">Search location</label>
                         <input
@@ -417,6 +420,7 @@ const viewText = computed<string>(() => {
                             step="any"
                             min="-90"
                             max="90"
+                            :aria-invalid="picker.error.value ? 'true' : undefined"
                             :disabled="isControlDisabled"
                             data-slot="location-lat-input"
                             class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-2.5 py-1.5 text-sm tabular-nums disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"
@@ -433,6 +437,7 @@ const viewText = computed<string>(() => {
                             step="any"
                             min="-180"
                             max="180"
+                            :aria-invalid="picker.error.value ? 'true' : undefined"
                             :disabled="isControlDisabled"
                             data-slot="location-lng-input"
                             class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring w-full rounded-[var(--radius-fb-input)] border px-2.5 py-1.5 text-sm tabular-nums disabled:cursor-not-allowed disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"

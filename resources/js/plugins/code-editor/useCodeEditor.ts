@@ -104,6 +104,7 @@ export interface UseCodeEditorReturn {
     handlePlainInput: (nextDoc: string) => void;
     handlePlainPaste: (event: ClipboardEvent, currentValue: string, selectionStart: number, selectionEnd: number) => boolean;
     flushPendingChange: () => void;
+    syncAriaAttributes: (fallbackContentEl?: HTMLElement | null) => void;
     lintValue: (source: string) => readonly CodeLintDiagnostic[];
     destroy: () => void;
 }
@@ -201,7 +202,7 @@ async function importOptional<T extends object>(specifier: string): Promise<T | 
 }
 
 async function defaultLoadLanguage(language: CodeLanguage): Promise<unknown | null> {
-    if (language === 'plaintext') {
+    if (language === 'plaintext' || !Object.hasOwn(LANGUAGE_PACKAGE_MAP, language)) {
         return null;
     }
     const spec = LANGUAGE_PACKAGE_MAP[language];
@@ -296,8 +297,10 @@ export function useCodeEditor(
     const byteError = shallowRef<string | null>(null);
 
     let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let lintDebounceTimer: ReturnType<typeof setTimeout> | null = null;
     let pendingDoc: string | null = null;
     let lastKnownDoc = '';
+    let mountSeq = 0;
     let disposed = false;
 
     const language = computed<CodeLanguage>(() => toValue(options.language) ?? 'plaintext');
@@ -325,6 +328,23 @@ export function useCodeEditor(
         }
     }
 
+    function clearLintDebounce(): void {
+        if (lintDebounceTimer !== null) {
+            clearTimeout(lintDebounceTimer);
+            lintDebounceTimer = null;
+        }
+    }
+
+    function scheduleLint(source: string): void {
+        clearLintDebounce();
+        lintDebounceTimer = setTimeout(() => {
+            lintDebounceTimer = null;
+            if (!disposed) {
+                lintValue(source);
+            }
+        }, 200);
+    }
+
     function flushPendingChange(): void {
         clearDebounce();
         if (pendingDoc !== null) {
@@ -344,6 +364,7 @@ export function useCodeEditor(
     }
 
     function lintValue(source: string): readonly CodeLintDiagnostic[] {
+        clearLintDebounce();
         if (language.value !== 'json') {
             lintDiagnostics.value = [];
             return [];
@@ -351,6 +372,37 @@ export function useCodeEditor(
         const diagnostics = lintJsonSource(source, resolvedJsonMaxDepth.value);
         lintDiagnostics.value = diagnostics;
         return diagnostics;
+    }
+
+    function syncAriaAttributes(fallbackContentEl?: HTMLElement | null): void {
+        const contentEl = view.value?.contentDOM ?? fallbackContentEl;
+        if (!contentEl) {
+            return;
+        }
+        const invalidVal = toValue(options.ariaInvalid) ? 'true' : 'false';
+        if (contentEl.getAttribute('aria-invalid') !== invalidVal) {
+            contentEl.setAttribute('aria-invalid', invalidVal);
+        }
+        const requiredVal = toValue(options.ariaRequired) ? 'true' : 'false';
+        if (contentEl.getAttribute('aria-required') !== requiredVal) {
+            contentEl.setAttribute('aria-required', requiredVal);
+        }
+        const labelledBy = toValue(options.ariaLabelledBy);
+        if (labelledBy) {
+            if (contentEl.getAttribute('aria-labelledby') !== labelledBy) {
+                contentEl.setAttribute('aria-labelledby', labelledBy);
+            }
+        } else if (contentEl.hasAttribute('aria-labelledby')) {
+            contentEl.removeAttribute('aria-labelledby');
+        }
+        const describedBy = toValue(options.ariaDescribedBy);
+        if (describedBy) {
+            if (contentEl.getAttribute('aria-describedby') !== describedBy) {
+                contentEl.setAttribute('aria-describedby', describedBy);
+            }
+        } else if (contentEl.hasAttribute('aria-describedby')) {
+            contentEl.removeAttribute('aria-describedby');
+        }
     }
 
     function checkByteLimit(nextDoc: string): boolean {
@@ -369,7 +421,7 @@ export function useCodeEditor(
             return;
         }
         lastKnownDoc = nextDoc;
-        lintValue(nextDoc);
+        scheduleLint(nextDoc);
         scheduleChange(nextDoc);
     }
 
@@ -398,6 +450,8 @@ export function useCodeEditor(
     }
 
     function destroy(): void {
+        mountSeq += 1;
+        clearLintDebounce();
         flushPendingChange();
         if (view.value) {
             view.value.destroy();
@@ -408,6 +462,7 @@ export function useCodeEditor(
 
     async function mount(el: HTMLElement | null, initialDoc: string): Promise<boolean> {
         destroy();
+        const seq = ++mountSeq;
         lastKnownDoc = initialDoc;
         byteLength.value = getUtf8ByteLength(initialDoc);
         lintValue(initialDoc);
@@ -418,7 +473,10 @@ export function useCodeEditor(
 
         const loader = options.loadCodeMirror ?? defaultLoadCodeMirror;
         const bundle = await loader();
-        if (disposed || !bundle) {
+        if (disposed || seq !== mountSeq) {
+            return false;
+        }
+        if (!bundle) {
             usingPlainFallback.value = true;
             return false;
         }
@@ -429,6 +487,9 @@ export function useCodeEditor(
             if (bundle.loadLanguage) {
                 try {
                     const langExt = await bundle.loadLanguage(language.value);
+                    if (disposed || seq !== mountSeq) {
+                        return false;
+                    }
                     if (langExt) {
                         extensions.push(langExt);
                         languageWarning.value = null;
@@ -437,6 +498,9 @@ export function useCodeEditor(
                         languageWarning.value = `Syntax highlighting for ${language.value} is unavailable; using plain text.`;
                     }
                 } catch {
+                    if (disposed || seq !== mountSeq) {
+                        return false;
+                    }
                     usingPlainFallback.value = true;
                     languageWarning.value = `Syntax highlighting for ${language.value} could not load; using plain text.`;
                 }
@@ -545,7 +609,7 @@ export function useCodeEditor(
                         return;
                     }
                     lastKnownDoc = nextDoc;
-                    lintValue(nextDoc);
+                    scheduleLint(nextDoc);
                     scheduleChange(nextDoc);
                 }),
             );
@@ -556,6 +620,7 @@ export function useCodeEditor(
                 bundle.EditorView.domEventHandlers({
                     blur: () => {
                         flushPendingChange();
+                        lintValue(lastKnownDoc);
                         options.onBlur?.();
                     },
                     paste: (evt) => {
@@ -576,12 +641,12 @@ export function useCodeEditor(
             );
         }
 
-        if (disposed) {
+        if (disposed || seq !== mountSeq) {
             return false;
         }
 
         const state = bundle.EditorState.create({
-            doc: initialDoc,
+            doc: lastKnownDoc,
             extensions,
         });
         view.value = new bundle.EditorView({
@@ -631,6 +696,7 @@ export function useCodeEditor(
         handlePlainInput,
         handlePlainPaste,
         flushPendingChange,
+        syncAriaAttributes,
         lintValue,
         destroy,
     };

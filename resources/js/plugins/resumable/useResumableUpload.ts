@@ -183,6 +183,7 @@ export function useResumableUpload(
     let activeFingerprint: string | null = null;
     let activeRecordKey: string | null = null;
     let activeSessionId: string | null = null;
+    let activeSessionCreatedAt: string | null = null;
     let activeUploadUrl: string | null = null;
     let activeProtocol: ResumableProtocol | null = null;
     let activeController: AbortController | null = null;
@@ -304,10 +305,12 @@ export function useResumableUpload(
         protocol: ResumableProtocol,
         id: string,
         uploadUrl?: string,
+        includeBlob = true,
     ): Promise<void> {
         const formKey = toValue(options.formKey);
         const key = store.buildKey(formKey, fieldPath, fingerprint);
         activeRecordKey = key;
+        const createdAt = activeSessionCreatedAt ?? (activeSessionCreatedAt = new Date().toISOString());
         const record: UploadIndexedDbRecord = {
             key,
             protocol,
@@ -316,11 +319,11 @@ export function useResumableUpload(
             fieldPath,
             formKey,
             fingerprint,
-            createdAt: new Date().toISOString(),
+            createdAt,
             filename: file.name,
             size: file.size,
             lastPercent: progress.value.percent,
-            ...(cfg.persistBlobs ? { blob: file } : {}),
+            ...(includeBlob && cfg.persistBlobs ? { blob: file } : {}),
         };
         await store.put(record);
     }
@@ -387,6 +390,7 @@ export function useResumableUpload(
                 uploadUrl = saved.uploadUrl;
                 sessionId = saved.id;
                 activeRecordKey = saved.key;
+                activeSessionCreatedAt = saved.createdAt;
             }
         }
 
@@ -422,8 +426,9 @@ export function useResumableUpload(
             offset = created.offset;
             activeUploadUrl = uploadUrl;
             activeSessionId = sessionId;
+            activeSessionCreatedAt = new Date().toISOString();
             activeProtocol = 'tus';
-            await persistSession(cfg, file, fingerprint, 'tus', sessionId, uploadUrl);
+            await persistSession(cfg, file, fingerprint, 'tus', sessionId, uploadUrl, true);
         } else {
             activeUploadUrl = uploadUrl;
             activeSessionId = sessionId;
@@ -468,15 +473,32 @@ export function useResumableUpload(
                 offset = nextOffset;
                 retryCount = 0;
                 updateProgress(offset, file.size);
-                await persistSession(cfg, file, fingerprint, 'tus', sessionId ?? '', uploadUrl);
+                await persistSession(cfg, file, fingerprint, 'tus', sessionId ?? '', uploadUrl, false);
             } catch (err) {
                 if (isAbortError(err)) {
                     throw err;
                 }
                 if (err instanceof FormHttpError && err.status === 409) {
                     const headInfo = await client.head(uploadUrl, { signal });
-                    offset = Math.min(headInfo.offset, file.size);
+                    const serverOffset = Math.min(headInfo.offset, file.size);
+                    if (serverOffset > offset) {
+                        offset = serverOffset;
+                        retryCount = 0;
+                        updateProgress(offset, file.size);
+                        continue;
+                    }
+                    offset = serverOffset;
                     updateProgress(offset, file.size);
+                    if (retryCount >= retryDelays.length) {
+                        throw new FormHttpError(
+                            'Upload did not advance past the current offset.',
+                            409,
+                            'offset_stalled',
+                        );
+                    }
+                    const delay = retryDelays[retryCount] ?? 1000;
+                    retryCount += 1;
+                    await sleep(delay, signal);
                     continue;
                 }
                 if (err instanceof FormHttpError && (err.status === 404 || err.status === 410)) {
@@ -524,6 +546,7 @@ export function useResumableUpload(
             if (saved && saved.protocol === 's3_multipart' && saved.id) {
                 sessionId = saved.id;
                 activeRecordKey = saved.key;
+                activeSessionCreatedAt = saved.createdAt;
             }
         }
 
@@ -562,8 +585,9 @@ export function useResumableUpload(
             partSize = began.partSize;
             partCount = began.partCount;
             activeSessionId = sessionId;
+            activeSessionCreatedAt = new Date().toISOString();
             activeProtocol = 's3_multipart';
-            await persistSession(cfg, file, fingerprint, 's3_multipart', sessionId);
+            await persistSession(cfg, file, fingerprint, 's3_multipart', sessionId, undefined, true);
         } else {
             activeSessionId = sessionId;
             activeProtocol = 's3_multipart';
@@ -719,6 +743,7 @@ export function useResumableUpload(
         if (overrideFile !== undefined && overrideFile !== activeFile) {
             activeFingerprint = null;
             activeSessionId = null;
+            activeSessionCreatedAt = null;
             activeUploadUrl = null;
             activeProtocol = null;
             activeRecordKey = null;
@@ -748,6 +773,7 @@ export function useResumableUpload(
         const protocolToAbort = activeProtocol ?? cfg.transport;
 
         activeSessionId = null;
+        activeSessionCreatedAt = null;
         activeUploadUrl = null;
         activeProtocol = null;
         activeFingerprint = null;
