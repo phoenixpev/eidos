@@ -359,7 +359,7 @@ final class TimerService
             : max(0, $timerConfig->grace ?? ($parentConfig !== null ? $parentConfig->graceSeconds() : $this->defaultGraceSeconds()));
 
         /** @var array{session: FormTimedSession, expired: bool, didExpire: bool, addedSeconds: int, deadlineAt: string} $outcome */
-        $outcome = DB::transaction(function () use ($session, $timerConfig, $effectiveExtendable, $graceSeconds, $availableUntil, $now): array {
+        $outcome = DB::transaction(function () use ($session, $timerConfig, $effectiveExtendable, $graceSeconds, $availableUntil, $parentConfig, $now): array {
             $locked = FormTimedSession::query()
                 ->whereKey($session->id)
                 ->lockForUpdate()
@@ -417,10 +417,25 @@ final class TimerService
                 );
                 $parentSession = FormTimedSession::query()
                     ->where('scope_hash', $parentScopeHash)
-                    ->whereIn('status', [TimerStatus::Running->value, TimerStatus::Paused->value])
                     ->first();
-                if ($parentSession !== null && $parentSession->deadline_at !== null && $newDeadline->greaterThan($parentSession->deadline_at)) {
-                    $newDeadline = $parentSession->deadline_at;
+                if ($parentSession !== null) {
+                    if (
+                        $parentSession->status === TimerStatus::Submitted->value
+                        || (
+                            $parentSession->status === TimerStatus::Expired->value
+                            && $parentConfig?->onExpire !== TimerExpiry::WarnOnly
+                        )
+                    ) {
+                        throw new FormBuilderException(
+                            message: 'Parent form timer is no longer active.',
+                            errorCode: FormErrorCode::TimerExpired->value,
+                            statusCode: 409,
+                        );
+                    }
+
+                    if ($parentSession->deadline_at !== null && $newDeadline->greaterThan($parentSession->deadline_at)) {
+                        $newDeadline = $parentSession->deadline_at;
+                    }
                 }
             }
 
@@ -480,9 +495,10 @@ final class TimerService
         array $values,
         array $allowedStepFields,
         StepTimerConfig $stepConfig,
+        ?TimerConfig $parentConfig = null,
     ): FormTimedSession {
         $now = CarbonImmutable::now('UTC');
-        $grace = max(0, $stepConfig->grace ?? $this->defaultGraceSeconds());
+        $grace = max(0, $stepConfig->grace ?? ($parentConfig !== null ? $parentConfig->graceSeconds() : $this->defaultGraceSeconds()));
         $allowedMap = array_fill_keys($allowedStepFields, true);
 
         /** @var array{session: FormTimedSession, expired: bool, didExpire: bool, notRunning: bool} $outcome */

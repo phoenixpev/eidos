@@ -398,10 +398,12 @@ final class QuizService
             );
         });
 
-        if (is_array($events)) {
-            foreach ($events as $event) {
-                $this->dispatchEvent($event);
-            }
+        if (is_array($events) && $events !== []) {
+            DB::afterCommit(function () use ($events): void {
+                foreach ($events as $event) {
+                    $this->dispatchEvent($event);
+                }
+            });
         }
 
         return $result;

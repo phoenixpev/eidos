@@ -391,12 +391,15 @@ final class TimerController
             );
         }
 
+        $formTimerConfig = $this->resolveTimerConfig($form);
+
         try {
             $updated = $this->timers->commitStep(
                 session: $session,
                 values: $values,
                 allowedStepFields: $stepEntry['fields'],
                 stepConfig: $stepEntry['config'],
+                parentConfig: $formTimerConfig,
             );
         } catch (FormBuilderException $exception) {
             return $this->withServerTime(new JsonResponse($exception->toArray(), $exception->statusCode));
@@ -406,7 +409,7 @@ final class TimerController
 
         return $this->withServerTime(new JsonResponse([
             'committedAt' => $now->toIso8601String(),
-            'timer' => $this->timers->toState($updated, $stepEntry['config'], $this->resolveTimerConfig($form))->toArray(),
+            'timer' => $this->timers->toState($updated, $stepEntry['config'], $formTimerConfig)->toArray(),
         ], 200), $now);
     }
 

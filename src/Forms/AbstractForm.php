@@ -79,6 +79,7 @@ use Eidos\Forms\Exceptions\FormValidationException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidUploadTokenException;
 use Eidos\Forms\Exceptions\OptimisticLockException;
+use Eidos\Forms\Exceptions\QuizAttemptException;
 use Eidos\Forms\Exceptions\QuotaExceededException;
 use Eidos\Forms\Exceptions\UploadScanBlockedException;
 use Eidos\Forms\Export\FormHtmlRenderer;
@@ -1471,6 +1472,7 @@ abstract class AbstractForm
                     FormErrorCode::ResumeSessionSuperseded->value,
                     FormErrorCode::IdempotencyInProgress->value,
                     FormErrorCode::IdempotencyPayloadMismatch->value,
+                    FormErrorCode::AttemptClosed->value,
                 ], true)
             ) {
                 if ($request->expectsJson() && ! $request->header('X-Inertia')) {
@@ -2895,9 +2897,13 @@ abstract class AbstractForm
                 // Lock quiz attempt row and sync locked immediate-check answers before persistence.
                 $quizConfig = $config->getQuizConfig();
                 $lockedQuizAttempt = null;
-                if ($quizConfig !== null && $container->bound(QuizService::class) && $payload->attemptId !== null) {
+                if ($quizConfig !== null && $payload->attemptId !== null) {
                     $lockedQuizAttempt = $this->lockQuizAttemptForSubmission($payload);
-                    if ($lockedQuizAttempt instanceof FormQuizAttempt && $lockedQuizAttempt->status === 'in_progress') {
+                    if (! $lockedQuizAttempt instanceof FormQuizAttempt || $lockedQuizAttempt->status !== 'in_progress') {
+                        throw QuizAttemptException::attemptClosed();
+                    }
+
+                    if ($container->bound(QuizService::class)) {
                         $lockedAnswers = $lockedQuizAttempt->locked_answers;
                         if (is_array($lockedAnswers) && $lockedAnswers !== []) {
                             $quizService = $container->make(QuizService::class);
@@ -2971,7 +2977,7 @@ abstract class AbstractForm
                 }
 
                 // Grade Wave 4E quiz attempt after submission persistence so QuizAttemptSubmitted carries submissionId.
-                if ($lockedQuizAttempt instanceof FormQuizAttempt && $lockedQuizAttempt->status === 'in_progress') {
+                if ($lockedQuizAttempt instanceof FormQuizAttempt) {
                     $this->gradeQuizForSubmission(
                         $container,
                         $config,
@@ -5829,7 +5835,7 @@ abstract class AbstractForm
             invitationId: $previous->invitationId,
             locked: $previous->locked,
             seed: $previous->seed,
-            attemptId: $previous->attemptId,
+            attemptId: $config->getQuizConfig() !== null ? null : $previous->attemptId,
             vars: $previous->vars,
             varsHash: $previous->varsHash,
         ));
