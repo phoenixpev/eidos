@@ -5,7 +5,13 @@ import type {
     LookupTableSpec,
 } from '../../resources/js/types/engine';
 
-export type ParityCaseKind = 'condition' | 'formula' | 'normalize' | 'canonical_number';
+export type ParityCaseKind =
+    | 'condition'
+    | 'formula'
+    | 'normalize'
+    | 'canonical_number'
+    | 'unit_convert'
+    | 'recurrence_summary';
 
 export interface ParityLookupTableSpec {
     type: 'map' | 'ranges';
@@ -42,15 +48,18 @@ export interface ParitySkipMap {
     ts?: string;
 }
 
-interface ParityCaseBase {
+interface ParityCaseMeta {
     id: string;
     description?: string;
-    state: Record<string, EngineJsonValue>;
     env?: ParityEnv;
     tags?: string[];
     since?: number;
     until?: number;
     skip?: ParitySkipMap;
+}
+
+interface ParityCaseBase extends ParityCaseMeta {
+    state: Record<string, EngineJsonValue>;
 }
 
 export interface ConditionParityCase extends ParityCaseBase {
@@ -89,11 +98,35 @@ export interface CanonicalNumberParityCase extends ParityCaseBase {
     expect: string;
 }
 
+export interface UnitConvertParityCase extends ParityCaseMeta {
+    kind: 'unit_convert';
+    value: number;
+    from: string;
+    to: string;
+    dimension?: string;
+    precision?: number;
+    tolerance?: number;
+    expect: number;
+    state?: Record<string, EngineJsonValue>;
+}
+
+export interface RecurrenceSummaryParityCase extends ParityCaseMeta {
+    kind: 'recurrence_summary';
+    rrule: string;
+    allDay?: boolean;
+    tzid?: string | null;
+    exdatesCount?: number;
+    expect: string;
+    state?: Record<string, EngineJsonValue>;
+}
+
 export type ParityCase =
     | ConditionParityCase
     | FormulaParityCase
     | NormalizeParityCase
-    | CanonicalNumberParityCase;
+    | CanonicalNumberParityCase
+    | UnitConvertParityCase
+    | RecurrenceSummaryParityCase;
 
 export interface ParityFixtureFile {
     format: 'fb-parity/1';
