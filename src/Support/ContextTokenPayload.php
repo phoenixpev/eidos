@@ -18,6 +18,7 @@ final readonly class ContextTokenPayload
      * @param  array<string, array{provider: class-string<LookupProviderContract>, mapsTo: list<string>}>  $allowedLookups
      * @param  array<string, class-string<AbstractForm>>  $allowedCreateForms
      * @param  array<string, mixed>|null  $vars
+     * @param  array<string, string>|null  $experiments
      */
     public function __construct(
         public int $v,
@@ -52,6 +53,10 @@ final readonly class ContextTokenPayload
         public ?string $attemptId = null,
         public ?array $vars = null,
         public ?string $varsHash = null,
+        public ?string $envelopeId = null,
+        public ?string $signerId = null,
+        public ?string $contentHash = null,
+        public ?array $experiments = null,
     ) {}
 
     /**
@@ -88,6 +93,10 @@ final readonly class ContextTokenPayload
      *     attemptId?: string,
      *     vars?: array<string, mixed>,
      *     varsHash?: string,
+     *     envelopeId?: string,
+     *     signerId?: string,
+     *     contentHash?: string,
+     *     experiments?: array<string, string>,
      * }
      */
     public function toArray(): array
@@ -155,6 +164,18 @@ final readonly class ContextTokenPayload
         }
         if ($this->varsHash !== null) {
             $payload['varsHash'] = $this->varsHash;
+        }
+        if ($this->envelopeId !== null) {
+            $payload['envelopeId'] = $this->envelopeId;
+        }
+        if ($this->signerId !== null) {
+            $payload['signerId'] = $this->signerId;
+        }
+        if ($this->contentHash !== null) {
+            $payload['contentHash'] = $this->contentHash;
+        }
+        if ($this->experiments !== null) {
+            $payload['experiments'] = $this->experiments;
         }
 
         return $payload;
@@ -283,6 +304,9 @@ final readonly class ContextTokenPayload
         $seed = self::optionalString($data, 'seed');
         $attemptId = self::optionalString($data, 'attemptId');
         $varsHash = self::optionalString($data, 'varsHash');
+        $envelopeId = self::optionalString($data, 'envelopeId');
+        $signerId = self::optionalString($data, 'signerId');
+        $contentHash = self::optionalString($data, 'contentHash');
 
         $vars = null;
         if (array_key_exists('vars', $data) && $data['vars'] !== null) {
@@ -296,6 +320,21 @@ final readonly class ContextTokenPayload
                     throw new InvalidContextTokenException('Invalid vars claim in form context token.');
                 }
                 $vars[$varKey] = $varValue;
+            }
+        }
+
+        $experiments = null;
+        if (array_key_exists('experiments', $data) && $data['experiments'] !== null) {
+            if (! is_array($data['experiments'])) {
+                throw new InvalidContextTokenException('Malformed experiments claim in form context token.');
+            }
+
+            $experiments = [];
+            foreach ($data['experiments'] as $experimentKey => $variant) {
+                if (! is_string($experimentKey) || $experimentKey === '' || ! is_string($variant)) {
+                    throw new InvalidContextTokenException('Invalid experiments claim in form context token.');
+                }
+                $experiments[$experimentKey] = $variant;
             }
         }
 
@@ -332,6 +371,10 @@ final readonly class ContextTokenPayload
             attemptId: $attemptId,
             vars: $vars,
             varsHash: $varsHash,
+            envelopeId: $envelopeId,
+            signerId: $signerId,
+            contentHash: $contentHash,
+            experiments: $experiments,
         );
     }
 
