@@ -83,10 +83,14 @@ function handleUpdate(raw: unknown): void {
                 data-slot="field-input"
                 :class="
                     cn(
-                        'border-fb-border bg-fb-surface-muted inline-flex flex-wrap gap-1 rounded-[var(--radius-fb-input)] border p-1',
+                        'bg-fb-surface-muted inline-flex flex-wrap gap-1 rounded-[var(--radius-fb-input)] border p-1',
                         fullWidth && 'flex w-full',
-                        invalid && 'border-fb-danger',
-                        (disabled || readonly) && 'opacity-60',
+                        invalid
+                            ? 'border-fb-danger'
+                            : disabled || readonly
+                              ? 'border-fb-border-subtle'
+                              : 'border-fb-border',
+                        (disabled || readonly) && 'cursor-not-allowed',
                     )
                 "
                 @update:model-value="handleUpdate"
