@@ -1,6 +1,7 @@
 /Specs/
 /vendor/
 /node_modules/
+/packages/*/node_modules/
 /dist/
 /demo/vendor/
 /demo/node_modules/

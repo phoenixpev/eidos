@@ -39,7 +39,7 @@ test.describe('Wave 4F UX reach, embed, branding, and i18n/RTL', () => {
         await expect(errorSummary).toBeVisible();
         await expect(errorSummary).toContainText('Complete all required sections before submitting');
         await expect(errorSummary.getByRole('link', { name: 'Incident summary' })).toHaveCount(0);
-        await expect(errorSummary.getByText(/Incident summary/)).toBeVisible();
+        await expect(errorSummary.getByText(/^Incident summary/)).toBeVisible();
 
         // Open first available task in Check your answers mode and edit inline
         const claimantTaskLink = hubSection
