@@ -1,0 +1,36 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Eidos\Forms\Pulse\Livewire;
+
+use Eidos\Forms\Pulse\Cards\PulseCardCss;
+use Eidos\Forms\Pulse\Cards\SlowOptionProviders as SlowOptionProvidersData;
+use Illuminate\Contracts\View\View;
+use Laravel\Pulse\Livewire\Card;
+use Livewire\Attributes\Lazy;
+
+#[Lazy]
+final class SlowOptionProviders extends Card
+{
+    protected function css(): string
+    {
+        return PulseCardCss::load();
+    }
+
+    public function render(): View
+    {
+        $items = SlowOptionProvidersData::formatRows(
+            $this->aggregate(
+                'form_builder_provider',
+                ['avg', 'max', 'count'],
+                'avg',
+                limit: SlowOptionProvidersData::MAX_ROWS,
+            ),
+        );
+
+        return view(SlowOptionProvidersData::VIEW, [
+            'items' => $items,
+        ]);
+    }
+}
