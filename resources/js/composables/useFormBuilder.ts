@@ -1523,7 +1523,14 @@ export function useFormBuilder(
     schemaSource: MaybeRefOrGetter<FormSchema>,
     options: UseFormBuilderOptions = {},
 ): FormBuilderRuntime {
-    const schema = computed(() => toValue(schemaSource));
+    const schemaOverride = shallowRef<FormSchema | null>(null);
+    const schema = computed(() => schemaOverride.value ?? toValue(schemaSource));
+    watch(
+        () => toValue(schemaSource),
+        () => {
+            schemaOverride.value = null;
+        },
+    );
     const initialSnapshot = shallowRef<Record<string, unknown>>(seedInitialValues(schema.value));
     const values = reactive<Record<string, unknown>>(cloneValue(initialSnapshot.value));
     const contextToken = shallowRef(schema.value.contextToken);
@@ -2813,6 +2820,15 @@ export function useFormBuilder(
                                 | number
                                 | readonly (string | number)[]
                                 | null,
+                        getBotPayload: async () => {
+                            if (
+                                !botDetection.enabled.value ||
+                                botDetection.endpointMode('capacity_hold') !== 'token'
+                            ) {
+                                return null;
+                            }
+                            return botDetection.getPayload('capacity_hold');
+                        },
                         getBotClearance: () => getBotClearance('capacity_hold'),
                         onUpdated: (payload) => emitEvent('capacity-updated', payload),
                         onHoldChanged: (payload) => {
@@ -2853,9 +2869,17 @@ export function useFormBuilder(
                     return botDetection.getPayload(endpoint);
                 },
                 getBotClearance: () => getBotClearance('quiz_attempt'),
-                onContextTokenUpdate: (nextToken) => {
+                onContextTokenUpdate: (nextToken, nextSchema) => {
+                    if (nextSchema) {
+                        schemaOverride.value = nextToken
+                            ? { ...nextSchema, contextToken: nextToken }
+                            : nextSchema;
+                    }
                     if (nextToken) {
                         contextToken.value = nextToken;
+                    }
+                    if (nextSchema) {
+                        syncCapacityControllers();
                     }
                 },
                 onAnswerChecked: (result) => emitEvent('quiz-answer-checked', result),
@@ -4670,7 +4694,9 @@ export function useFormBuilder(
                 timerController?.primaryTimer.value?.status === 'pending' &&
                 !pendingTimerStartScope
             ) {
-                pendingTimerStartScope = timerController.primaryTimer.value.scope;
+                const scope = timerController.primaryTimer.value.scope;
+                pendingTimerStartScope = scope;
+                void timerController.start(scope);
             }
             if (botDetection.enabled.value && schema.value.botDetection?.load === 'interaction') {
                 void botDetection.load();
@@ -6136,7 +6162,7 @@ export function useFormBuilder(
     }
 
     function submit(action: ActionSchema | null = null): Promise<void> {
-        if (isReadOnlyOrClosedMode.value) {
+        if (isReadOnlyOrClosedMode.value || submitting.value) {
             return Promise.resolve();
         }
         if (submitGuard && !submitGuard()) {
@@ -6171,18 +6197,24 @@ export function useFormBuilder(
         };
 
         if (submitInterceptors.size > 0) {
+            submitting.value = true;
             return (async () => {
-                for (const fn of Array.from(submitInterceptors.values())) {
-                    const outcome = await fn({
-                        action,
-                        values,
-                        contextToken: contextToken.value,
-                    });
-                    if (disposed || outcome === 'abort') {
-                        return;
+                try {
+                    for (const fn of Array.from(submitInterceptors.values())) {
+                        const outcome = await fn({
+                            action,
+                            values,
+                            contextToken: contextToken.value,
+                        });
+                        if (disposed || outcome === 'abort') {
+                            return;
+                        }
                     }
+                    await dispatchSubmit();
+                } finally {
+                    submitting.value = false;
+                    activeActionName.value = null;
                 }
-                await dispatchSubmit();
             })();
         }
 
@@ -7034,6 +7066,19 @@ export function useFormBuilder(
                 telemetry.trackFormViewed();
                 if (botDetection.enabled.value && schema.value.botDetection?.load === 'eager') {
                     void botDetection.load();
+                }
+                if (timerController && (schema.value.timers?.startOn ?? 'render') === 'render') {
+                    const hasTimerEndpoint = Boolean(
+                        schema.value.timers?.baseEndpoint ?? schema.value.timers?.endpoint,
+                    );
+                    if (hasTimerEndpoint) {
+                        const primary = timerController.primaryTimer.value;
+                        if (primary?.status === 'pending') {
+                            void timerController.start(primary.scope);
+                        } else {
+                            void timerController.sync();
+                        }
+                    }
                 }
             }
             window.addEventListener('pagehide', onAbandonmentPageHide);

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { RadioGroupIndicator, RadioGroupItem, RadioGroupRoot } from 'reka-ui';
-import { computed, onMounted, watch } from 'vue';
+import { computed, nextTick, onMounted, useTemplateRef, watch } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
 import { useChoice } from '../../composables/useChoice';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
@@ -110,7 +110,16 @@ const quizResult = computed(() => {
     }
     return quiz.results.value[fieldModelPath.value] ?? quiz.results.value[props.field.path] ?? null;
 });
+const quizFeedbackRef = useTemplateRef<HTMLElement>('quizFeedbackEl');
 const isQuizLocked = computed<boolean>(() => quizResult.value !== null);
+
+watch(isQuizLocked, (locked, wasLocked) => {
+    if (locked && !wasLocked) {
+        void nextTick(() => {
+            quizFeedbackRef.value?.focus();
+        });
+    }
+});
 const canCheckQuizAnswer = computed<boolean>(() => {
     const quiz = quizController.value;
     if (!quiz || props.field.quiz?.graded === false) {
@@ -157,6 +166,7 @@ const selectedScalarValue = computed<string | number | null>(() =>
     extractSingleScalar(props.modelValue),
 );
 const choice = useChoice(props.field.path, {
+    fieldPath: () => fieldModelPath.value,
     field: () => props.field,
     value: () => selectedScalarValue.value,
     multiple: false,
@@ -488,6 +498,26 @@ watch(selectedScalarValue, (next) => {
                     />
                 </div>
 
+                <p
+                    v-if="capacityController?.warningMessage.value"
+                    data-slot="capacity-warning"
+                    role="alert"
+                    class="text-fb-warning text-start text-xs font-medium"
+                >
+                    {{ capacityController.warningMessage.value }}
+                </p>
+
+                <span
+                    v-if="props.field.capacity || capacityController"
+                    data-slot="capacity-hold-status"
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
+                    {{ capacityController?.holdAnnouncement.value ?? '' }}
+                </span>
+
                 <span
                     v-if="companionOtherSpec"
                     data-slot="choice-status"
@@ -497,6 +527,17 @@ watch(selectedScalarValue, (next) => {
                     aria-atomic="true"
                 >
                     {{ choice.liveAnnouncement.value }}
+                </span>
+
+                <span
+                    v-if="quizController && props.field.quiz?.graded !== false"
+                    data-slot="quiz-live-status"
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
+                    {{ quizController.liveAnnouncement.value }}
                 </span>
 
                 <div v-if="showQuizCheckButton" class="pt-1">
@@ -511,12 +552,18 @@ watch(selectedScalarValue, (next) => {
                     </button>
                 </div>
 
-                <FormQuizFeedback
+                <div
                     v-if="quizResult"
-                    :result="quizResult"
-                    :max-points="props.field.quiz?.points ?? null"
-                    :show-points="quizController?.spec.value?.showPoints ?? true"
-                />
+                    ref="quizFeedbackEl"
+                    tabindex="-1"
+                    class="rounded-[var(--radius-fb-input)] focus:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                >
+                    <FormQuizFeedback
+                        :result="quizResult"
+                        :max-points="props.field.quiz?.points ?? null"
+                        :show-points="quizController?.spec.value?.showPoints ?? true"
+                    />
+                </div>
 
                 <RemoteOptionsFooter
                     v-if="isRemote"

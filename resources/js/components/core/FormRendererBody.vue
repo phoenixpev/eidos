@@ -369,6 +369,29 @@ const activeStepTimer = computed(() => {
 const showTimerPauseGate = computed<boolean>(() =>
     Boolean(primaryTimer.value && primaryTimer.value.status === 'paused'),
 );
+
+watch(showTimerPauseGate, async (paused, wasPaused) => {
+    if (wasPaused && !paused) {
+        await nextTick();
+        const form = formEl.value;
+        if (!form) {
+            return;
+        }
+        const candidates = form.querySelectorAll<HTMLElement>(
+            'input:not([disabled]):not([tabindex="-1"]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), button:not([disabled]), a[href]',
+        );
+        for (const candidate of candidates) {
+            if (
+                !candidate.closest('[data-slot="bot-honeypot"]') &&
+                !candidate.closest('[data-slot="form-timer"]')
+            ) {
+                candidate.focus();
+                return;
+            }
+        }
+        form.focus();
+    }
+});
 const remoteTabUpdate = computed(() => runtime.remoteTabUpdate.value);
 const crossTabInfoIcon = computed(() => mergedRegistry.resolveIcon('info'));
 

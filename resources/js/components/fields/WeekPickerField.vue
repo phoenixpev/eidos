@@ -41,13 +41,17 @@ function readWeekConfig(field: FieldSchema): WeekConfig {
             ? raw.min
             : typeof field.props.minWeek === 'string' && isValidIsoWeek(field.props.minWeek)
               ? field.props.minWeek
-              : null;
+              : typeof field.props.min === 'string' && isValidIsoWeek(field.props.min)
+                ? field.props.min
+                : null;
     const max =
         typeof raw?.max === 'string' && isValidIsoWeek(raw.max)
             ? raw.max
             : typeof field.props.maxWeek === 'string' && isValidIsoWeek(field.props.maxWeek)
               ? field.props.maxWeek
-              : null;
+              : typeof field.props.max === 'string' && isValidIsoWeek(field.props.max)
+                ? field.props.max
+                : null;
     const rawFirstDay = raw?.firstDayOfWeek ?? field.props.firstDayOfWeek;
     const firstDayOfWeek: FirstDayOfWeek =
         typeof rawFirstDay === 'number' &&
@@ -72,7 +76,10 @@ const isClearable = computed(() => props.field.props.clearable !== false);
 const open = shallowRef(false);
 const announcement = shallowRef('');
 const triggerRef = useTemplateRef<HTMLButtonElement>('triggerEl');
+const gridRef = useTemplateRef<HTMLElement>('gridEl');
 const currentIsoWeek = getCurrentIsoWeekString();
+const focusedRow = shallowRef(0);
+const focusedCol = shallowRef(0);
 
 function resolveInitialYearMonth(): { year: number; month: number } {
     if (props.modelValue && isValidIsoWeek(props.modelValue)) {
@@ -173,6 +180,156 @@ function shiftMonth(delta: number): void {
     viewYear.value = Math.floor(total / 12);
     viewMonth.value = (((total % 12) + 12) % 12) + 1;
 }
+
+const activeGridRow = computed<number>(() => {
+    const maxIdx = Math.max(0, weekRows.value.length - 1);
+    return Math.min(Math.max(0, focusedRow.value), maxIdx);
+});
+
+const activeGridCol = computed<number>(() => Math.min(Math.max(0, focusedCol.value), 7));
+
+function setFocusedCell(rowIdx: number, colIdx: number): void {
+    focusedRow.value = rowIdx;
+    focusedCol.value = colIdx;
+}
+
+watch(open, (isOpen) => {
+    if (!isOpen) {
+        return;
+    }
+    const rows = weekRows.value;
+    if (props.modelValue) {
+        const selectedIdx = rows.findIndex((row) => row.primaryIsoWeek === props.modelValue);
+        if (selectedIdx >= 0) {
+            focusedRow.value = selectedIdx;
+            focusedCol.value = 0;
+            return;
+        }
+    }
+    for (let r = 0; r < rows.length; r += 1) {
+        const dayIdx = rows[r]?.days.findIndex((d) => d.isToday) ?? -1;
+        if (dayIdx >= 0) {
+            focusedRow.value = r;
+            focusedCol.value = dayIdx + 1;
+            return;
+        }
+    }
+    focusedRow.value = 0;
+    focusedCol.value = 0;
+});
+
+function focusGridCell(rowIdx: number, colIdx: number): void {
+    void nextTick(() => {
+        gridRef.value
+            ?.querySelector<HTMLButtonElement>(`[data-grid-pos="${rowIdx}-${colIdx}"]`)
+            ?.focus();
+    });
+}
+
+function handleWeekGridKeydown(event: KeyboardEvent, rowIdx: number, colIdx: number): void {
+    const rowCount = weekRows.value.length;
+    if (rowCount === 0) {
+        return;
+    }
+    let nextRow = rowIdx;
+    let nextCol = colIdx;
+
+    switch (event.key) {
+        case 'ArrowRight':
+            if (nextCol < 7) {
+                nextCol += 1;
+            } else if (nextRow < rowCount - 1) {
+                nextRow += 1;
+                nextCol = 0;
+            } else {
+                event.preventDefault();
+                shiftMonth(1);
+                focusedRow.value = 0;
+                focusedCol.value = 0;
+                focusGridCell(0, 0);
+                return;
+            }
+            break;
+        case 'ArrowLeft':
+            if (nextCol > 0) {
+                nextCol -= 1;
+            } else if (nextRow > 0) {
+                nextRow -= 1;
+                nextCol = 7;
+            } else {
+                event.preventDefault();
+                shiftMonth(-1);
+                void nextTick(() => {
+                    const lastRow = Math.max(0, weekRows.value.length - 1);
+                    focusedRow.value = lastRow;
+                    focusedCol.value = 7;
+                    focusGridCell(lastRow, 7);
+                });
+                return;
+            }
+            break;
+        case 'ArrowDown':
+            if (nextRow < rowCount - 1) {
+                nextRow += 1;
+            } else {
+                event.preventDefault();
+                shiftMonth(1);
+                focusedRow.value = 0;
+                focusedCol.value = nextCol;
+                focusGridCell(0, nextCol);
+                return;
+            }
+            break;
+        case 'ArrowUp':
+            if (nextRow > 0) {
+                nextRow -= 1;
+            } else {
+                event.preventDefault();
+                shiftMonth(-1);
+                void nextTick(() => {
+                    const lastRow = Math.max(0, weekRows.value.length - 1);
+                    focusedRow.value = lastRow;
+                    focusedCol.value = nextCol;
+                    focusGridCell(lastRow, nextCol);
+                });
+                return;
+            }
+            break;
+        case 'Home':
+            nextCol = 0;
+            break;
+        case 'End':
+            nextCol = 7;
+            break;
+        case 'PageUp':
+            event.preventDefault();
+            shiftMonth(-1);
+            void nextTick(() => {
+                const clampedRow = Math.min(nextRow, Math.max(0, weekRows.value.length - 1));
+                focusedRow.value = clampedRow;
+                focusedCol.value = nextCol;
+                focusGridCell(clampedRow, nextCol);
+            });
+            return;
+        case 'PageDown':
+            event.preventDefault();
+            shiftMonth(1);
+            void nextTick(() => {
+                const clampedRow = Math.min(nextRow, Math.max(0, weekRows.value.length - 1));
+                focusedRow.value = clampedRow;
+                focusedCol.value = nextCol;
+                focusGridCell(clampedRow, nextCol);
+            });
+            return;
+        default:
+            return;
+    }
+
+    event.preventDefault();
+    focusedRow.value = nextRow;
+    focusedCol.value = nextCol;
+    focusGridCell(nextRow, nextCol);
+}
 </script>
 
 <template>
@@ -196,50 +353,48 @@ function shiftMonth(delta: number): void {
 
             <PopoverRoot v-else v-model:open="open">
                 <div class="w-full">
-                    <PopoverTrigger as-child>
-                        <button
-                            :id="id"
-                            ref="triggerEl"
-                            type="button"
-                            :aria-expanded="open"
-                            aria-haspopup="dialog"
-                            :aria-describedby="describedBy"
-                            :aria-invalid="invalid"
-                            :aria-required="ariaRequired"
-                            :disabled="isControlDisabled"
-                            data-slot="field-input"
-                            :class="triggerClasses"
-                            @blur="emit('blur', $event)"
-                            @focus="emit('focus', $event)"
-                        >
-                            <span :class="cn('truncate tabular-nums', !modelValue && 'text-fb-muted')">
-                                {{ displayLabel }}
-                            </span>
-                            <span class="flex shrink-0 items-center gap-1">
-                                <span
-                                    v-if="isClearable && !isControlDisabled && modelValue"
-                                    role="button"
-                                    tabindex="0"
-                                    aria-label="Clear week"
-                                    class="text-fb-muted hover:text-fb-foreground inline-flex cursor-pointer items-center rounded-full p-0.5"
-                                    @click.stop="handleClear"
-                                    @keydown.enter.stop.prevent="handleClear"
-                                    @keydown.space.stop.prevent="handleClear"
-                                >
-                                    <svg aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                                        <path d="M18 6 6 18" />
-                                        <path d="m6 6 12 12" />
-                                    </svg>
+                    <div class="flex w-full items-center gap-1">
+                        <PopoverTrigger as-child>
+                            <button
+                                :id="id"
+                                ref="triggerEl"
+                                type="button"
+                                :aria-expanded="open"
+                                aria-haspopup="dialog"
+                                :aria-describedby="describedBy"
+                                :aria-invalid="invalid"
+                                :aria-required="ariaRequired"
+                                :disabled="isControlDisabled"
+                                data-slot="field-input"
+                                :class="cn(triggerClasses, 'min-w-0 flex-1')"
+                                @blur="emit('blur', $event)"
+                                @focus="emit('focus', $event)"
+                            >
+                                <span :class="cn('truncate tabular-nums', !modelValue && 'text-fb-muted')">
+                                    {{ displayLabel }}
                                 </span>
-                                <svg aria-hidden="true" class="text-fb-muted size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <svg aria-hidden="true" class="text-fb-muted size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                     <rect width="18" height="18" x="3" y="4" rx="2" />
                                     <path d="M16 2v4" />
                                     <path d="M8 2v4" />
                                     <path d="M3 10h18" />
                                 </svg>
-                            </span>
+                            </button>
+                        </PopoverTrigger>
+
+                        <button
+                            v-if="isClearable && !isControlDisabled && modelValue"
+                            type="button"
+                            aria-label="Clear week"
+                            class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex shrink-0 items-center justify-center rounded-full p-1 focus-visible:outline-none focus-visible:ring-2"
+                            @click="handleClear"
+                        >
+                            <svg aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                                <path d="M18 6 6 18" />
+                                <path d="m6 6 12 12" />
+                            </svg>
                         </button>
-                    </PopoverTrigger>
+                    </div>
 
                     <span class="sr-only" aria-live="polite" aria-atomic="true">
                         {{ announcement }}
@@ -249,7 +404,7 @@ function shiftMonth(delta: number): void {
                         <PopoverContent
                             :side-offset="4"
                             align="start"
-                            class="border-fb-border bg-fb-surface text-fb-foreground w-80 rounded-[var(--radius-fb-card)] border p-3 shadow-md"
+                            class="border-fb-border bg-fb-surface text-fb-foreground w-auto max-w-[calc(100vw-1rem)] overflow-x-auto rounded-[var(--radius-fb-card)] border p-3 shadow-md"
                             :style="{ zIndex: 48 + Math.max(0, modalDepth - 1) * 10 }"
                         >
                             <div class="mb-2 flex items-center justify-between gap-2">
@@ -263,7 +418,11 @@ function shiftMonth(delta: number): void {
                                         <path d="m15 18-6-6 6-6" />
                                     </svg>
                                 </button>
-                                <span class="text-fb-foreground text-sm font-semibold">
+                                <span
+                                    aria-live="polite"
+                                    aria-atomic="true"
+                                    class="text-fb-foreground text-sm font-semibold"
+                                >
                                     {{ monthHeading }}
                                 </span>
                                 <button
@@ -278,7 +437,12 @@ function shiftMonth(delta: number): void {
                                 </button>
                             </div>
 
-                            <div role="grid" :aria-label="`ISO weeks for ${monthHeading}`" class="w-full">
+                            <div
+                                ref="gridEl"
+                                role="grid"
+                                :aria-label="`ISO weeks for ${monthHeading}`"
+                                class="w-full min-w-[19rem]"
+                            >
                                 <div role="row" class="mb-1 grid grid-cols-8 gap-0.5 text-center">
                                     <span role="columnheader" class="text-fb-muted text-xs font-medium">
                                         Wk
@@ -295,7 +459,7 @@ function shiftMonth(delta: number): void {
                                 </div>
 
                                 <div
-                                    v-for="row in weekRows"
+                                    v-for="(row, rowIdx) in weekRows"
                                     :key="row.key"
                                     role="row"
                                     :data-iso-week="row.primaryIsoWeek"
@@ -304,6 +468,8 @@ function shiftMonth(delta: number): void {
                                     <div role="gridcell">
                                         <button
                                             type="button"
+                                            :tabindex="rowIdx === activeGridRow && activeGridCol === 0 ? 0 : -1"
+                                            :data-grid-pos="`${rowIdx}-0`"
                                             :aria-label="calendar.formatIsoWeekLabel(row.primaryIsoWeek, true)"
                                             :aria-pressed="modelValue === row.primaryIsoWeek ? 'true' : 'false'"
                                             :aria-current="row.primaryIsoWeek === currentIsoWeek ? 'date' : undefined"
@@ -318,14 +484,18 @@ function shiftMonth(delta: number): void {
                                                     isWeekDisabled(row.primaryIsoWeek) && 'cursor-not-allowed opacity-40',
                                                 )
                                             "
+                                            @focus="setFocusedCell(rowIdx, 0)"
+                                            @keydown="handleWeekGridKeydown($event, rowIdx, 0)"
                                             @click="selectIsoWeek(row.primaryIsoWeek)"
                                         >
                                             W{{ row.primaryIsoWeekNumber }}
                                         </button>
                                     </div>
-                                    <div v-for="day in row.days" :key="day.isoDate" role="gridcell">
+                                    <div v-for="(day, dayIdx) in row.days" :key="day.isoDate" role="gridcell">
                                         <button
                                             type="button"
+                                            :tabindex="rowIdx === activeGridRow && activeGridCol === dayIdx + 1 ? 0 : -1"
+                                            :data-grid-pos="`${rowIdx}-${dayIdx + 1}`"
                                             :aria-label="`${day.isoDate}, ${calendar.formatIsoWeekLabel(day.isoWeekString, true)}`"
                                             :aria-pressed="modelValue === day.isoWeekString ? 'true' : 'false'"
                                             :aria-current="day.isoWeekString === currentIsoWeek ? 'date' : undefined"
@@ -345,6 +515,8 @@ function shiftMonth(delta: number): void {
                                                     isWeekDisabled(day.isoWeekString) && 'cursor-not-allowed opacity-40',
                                                 )
                                             "
+                                            @focus="setFocusedCell(rowIdx, dayIdx + 1)"
+                                            @keydown="handleWeekGridKeydown($event, rowIdx, dayIdx + 1)"
                                             @click="selectIsoWeek(day.isoWeekString)"
                                         >
                                             {{ day.day }}

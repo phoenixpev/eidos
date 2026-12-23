@@ -178,11 +178,10 @@ function isTimerStateLike(raw: unknown): raw is TimerState {
 
 export function useFormTimer(options: UseFormTimerOptions): UseFormTimerReturn {
     const specRef = computed<TimerFormSpec | null>(() => toValue(options.spec) ?? null);
-    const timers = shallowRef<readonly TimerState[]>(
-        specRef.value ? [...specRef.value.timers] : [],
-    );
+    const timers = shallowRef<readonly TimerState[]>([]);
     const syncing = shallowRef<boolean>(false);
     const pendingAction = shallowRef<boolean>(false);
+    let activePendingActions = 0;
     const error = shallowRef<string | null>(null);
     const errorCode = shallowRef<string | null>(null);
     const politeAnnouncement = shallowRef<string>('');
@@ -356,6 +355,8 @@ export function useFormTimer(options: UseFormTimerOptions): UseFormTimerReturn {
             if (remMs <= 0) {
                 if (!expiredFiredForKey.has(key)) {
                     expiredFiredForKey.add(key);
+                    assertiveFiredForKey.add(key);
+                    assertiveAnnouncement.value = formatRemainingAnnouncement(0);
                     options.onExpired?.({ scope: timer.scope, onExpire: timer.onExpire });
                 }
                 continue;
@@ -531,6 +532,18 @@ export function useFormTimer(options: UseFormTimerOptions): UseFormTimerReturn {
         }
     }
 
+    function beginPendingAction(): void {
+        activePendingActions += 1;
+        pendingAction.value = true;
+    }
+
+    function endPendingAction(): void {
+        activePendingActions = Math.max(0, activePendingActions - 1);
+        if (!disposed) {
+            pendingAction.value = activePendingActions > 0;
+        }
+    }
+
     async function postTimerAction(
         suffix: string,
         bodyPayload: Record<string, unknown>,
@@ -545,7 +558,7 @@ export function useFormTimer(options: UseFormTimerOptions): UseFormTimerReturn {
         }
 
         const controller = registerController();
-        pendingAction.value = true;
+        beginPendingAction();
         error.value = null;
         errorCode.value = null;
 
@@ -583,9 +596,7 @@ export function useFormTimer(options: UseFormTimerOptions): UseFormTimerReturn {
             return null;
         } finally {
             releaseController(controller);
-            if (!disposed) {
-                pendingAction.value = false;
-            }
+            endPendingAction();
         }
     }
 
@@ -656,7 +667,7 @@ export function useFormTimer(options: UseFormTimerOptions): UseFormTimerReturn {
         }
 
         const controller = registerController();
-        pendingAction.value = true;
+        beginPendingAction();
         error.value = null;
         errorCode.value = null;
 
@@ -690,9 +701,7 @@ export function useFormTimer(options: UseFormTimerOptions): UseFormTimerReturn {
             return null;
         } finally {
             releaseController(controller);
-            if (!disposed) {
-                pendingAction.value = false;
-            }
+            endPendingAction();
         }
     }
 
@@ -770,7 +779,7 @@ export function useFormTimer(options: UseFormTimerOptions): UseFormTimerReturn {
     watch(
         () => specRef.value?.timers,
         (nextTimers) => {
-            if (nextTimers && !disposed) {
+            if (nextTimers && !disposed && timers.value.length === 0) {
                 replaceAllTimers(nextTimers);
             }
         },
@@ -785,6 +794,8 @@ export function useFormTimer(options: UseFormTimerOptions): UseFormTimerReturn {
             return;
         }
         disposed = true;
+        activePendingActions = 0;
+        pendingAction.value = false;
         clearTickTimer();
         detachListeners();
         for (const controller of activeControllers) {

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, useId, useTemplateRef, watch } from 'vue';
+import { clampHeadingLevel, useHeadingLevel } from '../../composables/context';
 import { formatTimerDuration } from '../../composables/useFormTimer';
 import { cn } from '../../engine/cn';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
@@ -30,6 +31,8 @@ const emit = defineEmits<{
 
 const headingId = useId();
 const resumeButtonRef = useTemplateRef<HTMLButtonElement>('resumeButton');
+const inheritedHeadingLevel = useHeadingLevel();
+const headingTag = computed<string>(() => `h${clampHeadingLevel(inheritedHeadingLevel.value)}`);
 
 const isPaused = computed<boolean>(() => props.timer.status === 'paused');
 
@@ -61,12 +64,16 @@ const remainingPausesText = computed<string | null>(() => {
         : `${pause.remainingPauses} pauses remaining`;
 });
 
-watch(isPaused, async (paused, wasPaused) => {
-    if (paused && !wasPaused) {
-        await nextTick();
-        resumeButtonRef.value?.focus();
-    }
-});
+watch(
+    isPaused,
+    async (paused, wasPaused) => {
+        if (paused && !wasPaused) {
+            await nextTick();
+            resumeButtonRef.value?.focus();
+        }
+    },
+    { immediate: true },
+);
 
 const buttonBase =
     'inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-4 py-2 text-sm font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-60';
@@ -98,9 +105,13 @@ const buttonBase =
             </svg>
 
             <div class="space-y-1">
-                <h2 :id="headingId" class="text-lg font-semibold text-fb-foreground">
+                <component
+                    :is="headingTag"
+                    :id="headingId"
+                    class="text-lg font-semibold text-fb-foreground"
+                >
                     {{ props.pausedTitle }}
-                </h2>
+                </component>
                 <slot name="paused">
                     <p class="text-sm text-fb-muted">
                         {{ props.pausedMessage }}

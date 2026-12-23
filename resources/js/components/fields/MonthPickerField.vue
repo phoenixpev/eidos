@@ -42,13 +42,17 @@ function readMonthConfig(field: FieldSchema): MonthConfig {
             ? raw.min
             : typeof field.props.minMonth === 'string' && isValidMonthString(field.props.minMonth)
               ? field.props.minMonth
-              : null;
+              : typeof field.props.min === 'string' && isValidMonthString(field.props.min)
+                ? field.props.min
+                : null;
     const max =
         typeof raw?.max === 'string' && isValidMonthString(raw.max)
             ? raw.max
             : typeof field.props.maxMonth === 'string' && isValidMonthString(field.props.maxMonth)
               ? field.props.maxMonth
-              : null;
+              : typeof field.props.max === 'string' && isValidMonthString(field.props.max)
+                ? field.props.max
+                : null;
     return {
         min,
         max,
@@ -63,7 +67,9 @@ const isClearable = computed(() => props.field.props.clearable !== false);
 
 const open = shallowRef(false);
 const triggerRef = useTemplateRef<HTMLButtonElement>('triggerEl');
+const gridRef = useTemplateRef<HTMLElement>('gridEl');
 const currentMonthString = getCurrentMonthString();
+const focusedMonth = shallowRef<number>(1);
 
 function resolveInitialYear(): number {
     if (props.modelValue && isValidMonthString(props.modelValue)) {
@@ -171,6 +177,76 @@ function handleClear(): void {
 function shiftYear(delta: number): void {
     viewYear.value += delta;
 }
+
+function resolveInitialFocusedMonth(): number {
+    if (props.modelValue && isValidMonthString(props.modelValue)) {
+        const parsed = parseMonthString(props.modelValue);
+        if (parsed && parsed.year === viewYear.value) {
+            return parsed.month;
+        }
+    }
+    const currentParsed = parseMonthString(currentMonthString);
+    if (currentParsed && currentParsed.year === viewYear.value) {
+        return currentParsed.month;
+    }
+    const firstEnabled = monthRows.value.flat().find((cell) => !cell.disabled);
+    return firstEnabled ? firstEnabled.month : 1;
+}
+
+watch(open, (isOpen) => {
+    if (isOpen) {
+        focusedMonth.value = resolveInitialFocusedMonth();
+    }
+});
+
+function focusMonthCell(year: number, month: number): void {
+    const key = formatMonthKey(year, month);
+    void nextTick(() => {
+        gridRef.value?.querySelector<HTMLButtonElement>(`[data-month="${key}"]`)?.focus();
+    });
+}
+
+function handleMonthGridKeydown(event: KeyboardEvent, month: number): void {
+    let total = viewYear.value * 12 + (month - 1);
+    switch (event.key) {
+        case 'ArrowRight':
+            total += 1;
+            break;
+        case 'ArrowLeft':
+            total -= 1;
+            break;
+        case 'ArrowDown':
+            total += 3;
+            break;
+        case 'ArrowUp':
+            total -= 3;
+            break;
+        case 'Home': {
+            const rowStart = Math.floor((month - 1) / 3) * 3;
+            total = viewYear.value * 12 + rowStart;
+            break;
+        }
+        case 'End': {
+            const rowEnd = Math.floor((month - 1) / 3) * 3 + 2;
+            total = viewYear.value * 12 + rowEnd;
+            break;
+        }
+        case 'PageUp':
+            total -= 12;
+            break;
+        case 'PageDown':
+            total += 12;
+            break;
+        default:
+            return;
+    }
+    event.preventDefault();
+    const nextYear = Math.floor(total / 12);
+    const nextMonth = (((total % 12) + 12) % 12) + 1;
+    viewYear.value = nextYear;
+    focusedMonth.value = nextMonth;
+    focusMonthCell(nextYear, nextMonth);
+}
 </script>
 
 <template>
@@ -212,50 +288,48 @@ function shiftYear(delta: number): void {
 
             <!-- Accessible 4x3 popover grid mode -->
             <PopoverRoot v-else v-model:open="open">
-                <PopoverTrigger as-child>
-                    <button
-                        :id="id"
-                        ref="triggerEl"
-                        type="button"
-                        :aria-expanded="open"
-                        aria-haspopup="dialog"
-                        :aria-describedby="describedBy"
-                        :aria-invalid="invalid"
-                        :aria-required="ariaRequired"
-                        :disabled="isControlDisabled"
-                        data-slot="field-input"
-                        :class="triggerClasses"
-                        @blur="emit('blur', $event)"
-                        @focus="emit('focus', $event)"
-                    >
-                        <span :class="cn('truncate', !modelValue && 'text-fb-muted')">
-                            {{ displayLabel }}
-                        </span>
-                        <span class="flex shrink-0 items-center gap-1">
-                            <span
-                                v-if="isClearable && !isControlDisabled && modelValue"
-                                role="button"
-                                tabindex="0"
-                                aria-label="Clear month"
-                                class="text-fb-muted hover:text-fb-foreground inline-flex cursor-pointer items-center rounded-full p-0.5"
-                                @click.stop="handleClear"
-                                @keydown.enter.stop.prevent="handleClear"
-                                @keydown.space.stop.prevent="handleClear"
-                            >
-                                <svg aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                                    <path d="M18 6 6 18" />
-                                    <path d="m6 6 12 12" />
-                                </svg>
+                <div class="flex w-full items-center gap-1">
+                    <PopoverTrigger as-child>
+                        <button
+                            :id="id"
+                            ref="triggerEl"
+                            type="button"
+                            :aria-expanded="open"
+                            aria-haspopup="dialog"
+                            :aria-describedby="describedBy"
+                            :aria-invalid="invalid"
+                            :aria-required="ariaRequired"
+                            :disabled="isControlDisabled"
+                            data-slot="field-input"
+                            :class="cn(triggerClasses, 'min-w-0 flex-1')"
+                            @blur="emit('blur', $event)"
+                            @focus="emit('focus', $event)"
+                        >
+                            <span :class="cn('truncate', !modelValue && 'text-fb-muted')">
+                                {{ displayLabel }}
                             </span>
-                            <svg aria-hidden="true" class="text-fb-muted size-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                            <svg aria-hidden="true" class="text-fb-muted size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                                 <rect width="18" height="18" x="3" y="4" rx="2" />
                                 <path d="M16 2v4" />
                                 <path d="M8 2v4" />
                                 <path d="M3 10h18" />
                             </svg>
-                        </span>
+                        </button>
+                    </PopoverTrigger>
+
+                    <button
+                        v-if="isClearable && !isControlDisabled && modelValue"
+                        type="button"
+                        aria-label="Clear month"
+                        class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex shrink-0 items-center justify-center rounded-full p-1 focus-visible:outline-none focus-visible:ring-2"
+                        @click="handleClear"
+                    >
+                        <svg aria-hidden="true" class="size-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                            <path d="M18 6 6 18" />
+                            <path d="m6 6 12 12" />
+                        </svg>
                     </button>
-                </PopoverTrigger>
+                </div>
 
                 <PopoverPortal>
                     <PopoverContent
@@ -275,7 +349,11 @@ function shiftYear(delta: number): void {
                                     <path d="m15 18-6-6 6-6" />
                                 </svg>
                             </button>
-                            <span class="text-fb-foreground text-sm font-semibold tabular-nums">
+                            <span
+                                aria-live="polite"
+                                aria-atomic="true"
+                                class="text-fb-foreground text-sm font-semibold tabular-nums"
+                            >
                                 {{ viewYear }}
                             </span>
                             <button
@@ -291,6 +369,7 @@ function shiftYear(delta: number): void {
                         </div>
 
                         <div
+                            ref="gridEl"
                             role="grid"
                             :aria-label="`Months in ${viewYear}`"
                             class="flex flex-col gap-1"
@@ -304,6 +383,7 @@ function shiftYear(delta: number): void {
                                 <div v-for="cell in row" :key="cell.key" role="gridcell">
                                     <button
                                         type="button"
+                                        :tabindex="cell.month === focusedMonth ? 0 : -1"
                                         :aria-label="cell.longLabel"
                                         :aria-pressed="cell.selected ? 'true' : 'false'"
                                         :aria-current="cell.isCurrent ? 'date' : undefined"
@@ -321,6 +401,8 @@ function shiftYear(delta: number): void {
                                                     'text-fb-muted cursor-not-allowed opacity-45 hover:bg-transparent',
                                             )
                                         "
+                                        @focus="focusedMonth = cell.month"
+                                        @keydown="handleMonthGridKeydown($event, cell.month)"
                                         @click="selectMonth(cell)"
                                     >
                                         {{ cell.shortLabel }}

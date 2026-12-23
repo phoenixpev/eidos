@@ -186,8 +186,10 @@ const selectedScalarValues = computed<Array<string | number>>(() =>
     selectedValues.value.map(getMultiEntryValue),
 );
 const choice = useChoice(props.field.path, {
+    fieldPath: () => fieldModelPath.value,
     field: () => props.field,
     value: () => selectedScalarValues.value,
+    exclusive: () => Array.from(exclusiveOptions.value),
     multiple: true,
     onUpdateValue: (next) => {
         commitSelection(next as MultiValue);
@@ -1504,6 +1506,26 @@ const activeOptionId = computed<string | undefined>(() => {
                         @focus="emit('focus', $event)"
                     />
                 </div>
+
+                <p
+                    v-if="capacityController?.warningMessage.value"
+                    data-slot="capacity-warning"
+                    role="alert"
+                    class="text-fb-warning text-start text-xs font-medium"
+                >
+                    {{ capacityController.warningMessage.value }}
+                </p>
+
+                <span
+                    v-if="props.field.capacity || capacityController"
+                    data-slot="capacity-hold-status"
+                    class="sr-only"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                >
+                    {{ capacityController?.holdAnnouncement.value ?? '' }}
+                </span>
 
                 <span
                     v-if="exclusiveOptions.size > 0 || companionOtherSpec"
