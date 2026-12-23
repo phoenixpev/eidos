@@ -56,7 +56,7 @@ final class QuizRegradeCommand extends Command
             return self::FAILURE;
         }
 
-        $quizConfig = method_exists($form, 'getQuizConfig') ? $form->getQuizConfig() : null;
+        $quizConfig = $form->getConfig()->getQuizConfig();
         if (! $quizConfig instanceof QuizConfig) {
             $this->error("Form [{$formArg}] does not have quiz mode configured.");
 

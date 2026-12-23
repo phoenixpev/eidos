@@ -112,12 +112,9 @@ final class EnforceFormTimers
 
         try {
             $form = $registry->resolve($formKey);
-            if (method_exists($form, 'getTimerConfig')) {
-                /** @var mixed $timerConfig */
-                $timerConfig = $form->getTimerConfig();
-                if ($timerConfig instanceof TimerConfig) {
-                    return $timerConfig->onExpire !== TimerExpiry::WarnOnly;
-                }
+            $timerConfig = $form->getConfig()->getTimerConfig();
+            if ($timerConfig instanceof TimerConfig) {
+                return $timerConfig->onExpire !== TimerExpiry::WarnOnly;
             }
         } catch (\Throwable) {
             return true;
