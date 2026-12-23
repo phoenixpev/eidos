@@ -10,6 +10,7 @@ use Eidos\Forms\Access\InvitationManager;
 use Eidos\Forms\Actions\AbstractAction;
 use Eidos\Forms\Address\AddressProviderManager;
 use Eidos\Forms\BotDetection\BotDetectionGuard;
+use Eidos\Forms\Capacity\CapacityManager;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DestinationDriverContract;
@@ -126,6 +127,9 @@ use Illuminate\Support\Facades\Facade;
  * @method static FormBuilderRegistry registerTranscoder(string $name, Closure $callback)
  * @method static array<string, Closure> getTranscoders()
  * @method static TranscoderManager transcoderManager()
+ * @method static FormBuilderRegistry registerCapacityDriver(string $name, Closure $callback)
+ * @method static array<string, Closure> getCapacityDrivers()
+ * @method static CapacityManager capacityManager()
  * @method static SubmissionQuery submissions(string|AbstractForm $form, int|string|null $tenantId = null)
  * @method static DraftManager draftManager()
  * @method static AutosaveManager autosaveManager()

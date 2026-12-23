@@ -312,7 +312,9 @@ final class DatabaseCapacityStore implements CapacityStoreContract
             );
 
             $poolIds = array_values(array_unique(array_column($resolved, 'poolId')));
-            $this->releaseExpiredHoldsForPoolIds($poolIds);
+            foreach ($poolIds as $pid) {
+                $this->releaseExpiredHoldsForPoolIds([$pid]);
+            }
 
             $claims = [];
             foreach ($resolved as $entry) {
