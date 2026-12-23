@@ -452,6 +452,7 @@ export type PaymentIntentResponse =
           amount: number;
           currency: string;
           status: PaymentStatus;
+          returnUrl?: string | null;
       };
 
 // ---------------------------------------------------------------------------
