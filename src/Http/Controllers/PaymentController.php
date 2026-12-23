@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Http\Controllers;
 
+use Eidos\Forms\Conditions\Condition;
+use Eidos\Forms\Contracts\BlockContract;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Drivers\Draft\DraftKey;
@@ -15,6 +17,8 @@ use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
+use Eidos\Forms\Layouts\AbstractContainer;
+use Eidos\Forms\Layouts\Block;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Payments\AmountCalculator;
@@ -451,10 +455,113 @@ final class PaymentController
                 }
             }
 
+            if ($node instanceof BlockBuilder) {
+                $containerPrefix = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                $dataKey = $node->getDataKey();
+                /** @var list<BlockContract> $updatedBlocks */
+                $updatedBlocks = [];
+
+                foreach ($node->getBlocks() as $block) {
+                    $nextPrefix = "{$containerPrefix}.{$block->getType()}.{$dataKey}";
+                    $filteredSchema = $this->excludePaymentNode($block->getSchema(), $targetPath, $nextPrefix);
+                    $updatedBlocks[] = $block instanceof Block
+                        ? $block->withSchema($filteredSchema)
+                        : $this->wrapBlockWithSchema($block, $filteredSchema);
+                }
+
+                $filtered[] = $node->withBlocks($updatedBlocks);
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $nextPrefix = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                $clone = $node->withChildren($this->excludePaymentNode($node->getChildren(), $targetPath, $nextPrefix));
+                $clone->pivotSchema($this->excludePaymentNode($node->getPivotSchema(), $targetPath, $nextPrefix));
+                $filtered[] = $clone;
+
+                continue;
+            }
+
+            if ($node instanceof AbstractContainer) {
+                $groupPrefix = $node->getPrefix();
+                $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
+                    : $prefix;
+                $filtered[] = $node->withChildren($this->excludePaymentNode($node->getChildren(), $targetPath, $nextPrefix));
+
+                continue;
+            }
+
             $filtered[] = $node;
         }
 
         return $filtered;
+    }
+
+    /**
+     * Wrap custom BlockContract implementations so excluded payment nodes are skipped during /intent validation.
+     *
+     * @param  list<NodeContract>  $schema
+     */
+    private function wrapBlockWithSchema(BlockContract $block, array $schema): BlockContract
+    {
+        return new readonly class($block, $schema) implements BlockContract
+        {
+            /**
+             * @param  list<NodeContract>  $filteredSchema
+             */
+            public function __construct(
+                private BlockContract $inner,
+                private array $filteredSchema,
+            ) {}
+
+            public function getType(): string
+            {
+                return $this->inner->getType();
+            }
+
+            public function getLabel(): string
+            {
+                return $this->inner->getLabel();
+            }
+
+            public function getDescription(): ?string
+            {
+                return $this->inner->getDescription();
+            }
+
+            public function getIcon(): ?string
+            {
+                return $this->inner->getIcon();
+            }
+
+            public function getMaxInstances(): ?int
+            {
+                return $this->inner->getMaxInstances();
+            }
+
+            public function getVisibleCondition(): ?Condition
+            {
+                return $this->inner->getVisibleCondition();
+            }
+
+            /**
+             * @param  array<string, mixed>  $context
+             */
+            public function canBeSeen(array $context = []): bool
+            {
+                return $this->inner->canBeSeen($context);
+            }
+
+            /**
+             * @return list<NodeContract>
+             */
+            public function getSchema(): array
+            {
+                return $this->filteredSchema;
+            }
+        };
     }
 
     private function verifyOwnedDraftId(?string $draftId, AbstractForm $form, ContextTokenPayload $context): ?string
