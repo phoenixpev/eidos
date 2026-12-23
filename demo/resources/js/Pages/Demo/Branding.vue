@@ -6,8 +6,8 @@ import {
     type FormBrandingSchema,
     type FormSchema,
 } from '@eidos/laravel-forms';
-import { Head } from '@inertiajs/vue3';
-import { computed, shallowRef, useTemplateRef } from 'vue';
+import { Head, router } from '@inertiajs/vue3';
+import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue';
 import DemoLayout from '../../Layouts/DemoLayout.vue';
 
 defineOptions({ layout: DemoLayout });
@@ -15,12 +15,15 @@ defineOptions({ layout: DemoLayout });
 interface BrandPreset {
     key: string;
     label: string;
-    branding: FormBrandingSchema;
+    description?: string;
+    primary?: string;
+    branding?: FormBrandingSchema | null;
 }
 
 const props = defineProps<{
     form?: FormSchema | null;
     branding?: FormBrandingSchema | null;
+    activePreset?: string | null;
     presets?: BrandPreset[] | null;
 }>();
 
@@ -164,13 +167,91 @@ const availablePresets = computed<readonly BrandPreset[]>(() => {
     return BUILT_IN_PRESETS;
 });
 
-const selectedPresetKey = shallowRef<string>(availablePresets.value[0]?.key ?? 'indigo');
+const selectedPresetKey = shallowRef<string>(
+    props.activePreset ?? availablePresets.value[0]?.key ?? 'indigo',
+);
+const isSwitchingPreset = shallowRef<boolean>(false);
+const switchError = shallowRef<string | null>(null);
 const previewRef = useTemplateRef<HTMLElement>('previewEl');
+let disposed = false;
+let activePresetRequestId = 0;
+
+onBeforeUnmount(() => {
+    disposed = true;
+});
+
+watch(
+    () => props.activePreset,
+    (next) => {
+        if (next) {
+            selectedPresetKey.value = next;
+        }
+    },
+);
 
 const activeBranding = computed<FormBrandingSchema | null>(() => {
-    const match = availablePresets.value.find((preset) => preset.key === selectedPresetKey.value);
-    return match?.branding ?? availablePresets.value[0]?.branding ?? null;
+    const match = availablePresets.value.find(
+        (preset) => preset.key === selectedPresetKey.value,
+    );
+    if (match?.branding) {
+        return match.branding;
+    }
+    if (
+        props.branding &&
+        (!props.activePreset || selectedPresetKey.value === props.activePreset)
+    ) {
+        return props.branding;
+    }
+    const builtIn = BUILT_IN_PRESETS.find(
+        (preset) => preset.key === selectedPresetKey.value,
+    );
+    return (
+        builtIn?.branding ??
+        props.branding ??
+        availablePresets.value[0]?.branding ??
+        BUILT_IN_PRESETS[0]?.branding ??
+        null
+    );
 });
+
+function selectPreset(preset: BrandPreset): void {
+    if (preset.key === selectedPresetKey.value) {
+        return;
+    }
+    switchError.value = null;
+    if (preset.branding || typeof window === 'undefined') {
+        selectedPresetKey.value = preset.key;
+        return;
+    }
+    activePresetRequestId += 1;
+    const requestId = activePresetRequestId;
+    isSwitchingPreset.value = true;
+    router.get(
+        window.location.pathname,
+        { preset: preset.key },
+        {
+            preserveState: true,
+            preserveScroll: true,
+            replace: true,
+            only: ['form', 'activePreset', 'branding'],
+            onSuccess: () => {
+                if (!disposed && requestId === activePresetRequestId) {
+                    selectedPresetKey.value = props.activePreset ?? preset.key;
+                }
+            },
+            onError: () => {
+                if (!disposed && requestId === activePresetRequestId) {
+                    switchError.value = `Could not load brand preset "${preset.label}". Please try again.`;
+                }
+            },
+            onFinish: () => {
+                if (!disposed && requestId === activePresetRequestId) {
+                    isSwitchingPreset.value = false;
+                }
+            },
+        },
+    );
+}
 
 const brandState = useBranding({
     branding: () => activeBranding.value,
@@ -201,12 +282,14 @@ const activeTokenEntries = computed<Array<[string, string]>>(() =>
             <div
                 role="group"
                 aria-label="Brand preset"
+                :aria-busy="isSwitchingPreset ? 'true' : undefined"
                 class="inline-flex flex-wrap rounded-md border border-slate-200 bg-slate-50 p-0.5 dark:border-slate-700 dark:bg-slate-800"
             >
                 <button
                     v-for="preset in availablePresets"
                     :key="preset.key"
                     type="button"
+                    :title="preset.description"
                     :aria-pressed="selectedPresetKey === preset.key"
                     class="fb-touch-target rounded px-3 py-1.5 text-xs font-medium motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                     :class="
@@ -214,16 +297,25 @@ const activeTokenEntries = computed<Array<[string, string]>>(() =>
                             ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-slate-100'
                             : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100'
                     "
-                    @click="selectedPresetKey = preset.key"
+                    @click="selectPreset(preset)"
                 >
                     {{ preset.label }}
                 </button>
             </div>
         </header>
 
+        <p
+            v-if="switchError"
+            role="alert"
+            class="rounded-[var(--radius-fb-input)] border border-fb-danger/50 bg-fb-danger/10 px-4 py-2.5 text-xs text-fb-foreground"
+        >
+            {{ switchError }}
+        </p>
+
         <section
             ref="previewEl"
             aria-labelledby="branding-preview-heading"
+            :aria-busy="isSwitchingPreset ? 'true' : undefined"
             :style="brandState.rootStyle.value"
             class="space-y-5 rounded-[var(--radius-fb-card)] border border-fb-border bg-fb-surface p-5 sm:p-6"
         >

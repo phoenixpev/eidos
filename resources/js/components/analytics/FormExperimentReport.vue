@@ -2,8 +2,29 @@
 import { computed } from 'vue';
 import type { ExperimentFieldErrorDelta, ExperimentReport } from '../../types/analytics';
 
+interface LegacyExperimentFieldErrorDelta {
+    path: string;
+    label: string;
+    controlRate: number | null;
+    treatmentRate: number | null;
+    delta: number | null;
+    suppressed?: boolean;
+}
+
+type FieldErrorDeltaInput = ExperimentFieldErrorDelta | LegacyExperimentFieldErrorDelta;
+
+interface ExperimentReportInput {
+    key: string;
+    formKey: string;
+    variants: ExperimentReport['variants'];
+    comparisons: ExperimentReport['comparisons'];
+    funnelByVariant: ExperimentReport['funnelByVariant'];
+    srm: ExperimentReport['srm'];
+    fieldErrorDeltas?: FieldErrorDeltaInput[];
+}
+
 const props = defineProps<{
-    report: ExperimentReport;
+    report: ExperimentReportInput;
 }>();
 
 const integerFormatter = new Intl.NumberFormat(undefined, { maximumFractionDigits: 0 });
@@ -40,8 +61,22 @@ const allWarnings = computed<string[]>(() => {
     return [...unique];
 });
 
+function normalizeErrorDelta(entry: FieldErrorDeltaInput): ExperimentFieldErrorDelta {
+    if ('controlErrorRate' in entry) {
+        return entry;
+    }
+    return {
+        path: entry.path,
+        label: entry.label,
+        controlErrorRate: entry.controlRate,
+        treatmentErrorRate: entry.treatmentRate,
+        delta: entry.delta,
+        suppressed: entry.suppressed,
+    };
+}
+
 const topErrorDeltas = computed<ExperimentFieldErrorDelta[]>(() => {
-    const list = [...(props.report.fieldErrorDeltas ?? [])];
+    const list = (props.report.fieldErrorDeltas ?? []).map(normalizeErrorDelta);
     list.sort((a, b) => Math.abs(b.delta ?? 0) - Math.abs(a.delta ?? 0));
     return list.slice(0, 10);
 });
