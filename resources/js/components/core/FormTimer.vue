@@ -414,24 +414,26 @@ const buttonBase =
             </button>
         </div>
 
-        <span
-            role="status"
-            aria-live="polite"
-            aria-atomic="true"
-            data-slot="timer-live-polite"
-            class="sr-only"
-        >
-            {{ effectivePoliteAnnouncement }}
-        </span>
-        <span
-            role="alert"
-            aria-live="assertive"
-            aria-atomic="true"
-            data-slot="timer-live-assertive"
-            class="sr-only"
-        >
-            {{ effectiveAssertiveAnnouncement }}
-        </span>
+        <template v-if="!props.secondary">
+            <span
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                data-slot="timer-live-polite"
+                class="sr-only"
+            >
+                {{ effectivePoliteAnnouncement }}
+            </span>
+            <span
+                role="alert"
+                aria-live="assertive"
+                aria-atomic="true"
+                data-slot="timer-live-assertive"
+                class="sr-only"
+            >
+                {{ effectiveAssertiveAnnouncement }}
+            </span>
+        </template>
 
         <AlertDialogRoot
             v-if="props.timer.extension"

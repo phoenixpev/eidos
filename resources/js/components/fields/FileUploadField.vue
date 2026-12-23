@@ -919,6 +919,68 @@ async function deleteTempUploadBestEffort(token: string): Promise<void> {
     }
 }
 
+async function handleResumableUploaded(result: UploadedFilePayload): Promise<void> {
+    if (isUnmounted || isControlDisabled.value || !result?.token) {
+        return;
+    }
+    uploadError.value = null;
+    runtime?.emitEvent?.('upload-status', {
+        path: uploadFieldPath.value,
+        token: result.token,
+        status: result.status ?? 'uploaded',
+        progress: 100,
+    });
+    if (!isMultiple.value) {
+        const previous = items.value[0];
+        if (scanningEnabled.value && isBlockedUploadPayload(result.status, result.scan)) {
+            clearRetainedItems(result.token);
+            if (previous?.token && previous.token !== result.token) {
+                disposeScanEntry(previous.token);
+            }
+            retainBlockedItem(result);
+            if (previous) {
+                commitList([]);
+                if (previous.token && previous.token !== result.token && uploadEndpoint.value) {
+                    void deleteTempUploadBestEffort(previous.token);
+                }
+            }
+            return;
+        }
+        if (scanningEnabled.value) {
+            clearRetainedItems(result.token);
+            if (previous?.token && previous.token !== result.token) {
+                disposeScanEntry(previous.token);
+            }
+        }
+        commitList([result]);
+        if (previous?.token && previous.token !== result.token && uploadEndpoint.value) {
+            void deleteTempUploadBestEffort(previous.token);
+        }
+        await nextTick();
+        if (!isUnmounted && scanningEnabled.value && shouldManageScanEntry(result)) {
+            ensureScanEntry(result);
+        }
+        return;
+    }
+    if (maxFiles.value !== null && items.value.length >= maxFiles.value) {
+        void deleteTempUploadBestEffort(result.token);
+        uploadError.value = `Maximum of ${maxFiles.value} files reached.`;
+        return;
+    }
+    if (scanningEnabled.value && isBlockedUploadPayload(result.status, result.scan)) {
+        retainBlockedItem(result);
+        return;
+    }
+    if (items.value.some((entry) => entry.token === result.token)) {
+        return;
+    }
+    commitList([...items.value, result]);
+    await nextTick();
+    if (!isUnmounted && scanningEnabled.value && shouldManageScanEntry(result)) {
+        ensureScanEntry(result);
+    }
+}
+
 function handleFileInputChange(event: Event): void {
     const target = event.target as HTMLInputElement;
     if (target.files) {
@@ -1228,6 +1290,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                     :upload-endpoint="uploadEndpoint"
                     :context-token="runtime?.contextToken.value ?? ''"
                     :disabled="isControlDisabled"
+                    :on-uploaded="handleResumableUploaded"
                 >
                     <component
                         :is="resumableComponent"
@@ -1237,6 +1300,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                         :upload-endpoint="uploadEndpoint"
                         :context-token="runtime?.contextToken.value ?? ''"
                         :disabled="isControlDisabled"
+                        :on-uploaded="handleResumableUploaded"
                     />
                 </slot>
 

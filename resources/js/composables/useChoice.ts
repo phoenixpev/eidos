@@ -18,6 +18,7 @@ import type { FieldSchema, OptionItem, SchemaNode } from '../types/schema';
 import { useOptionalFormRuntime } from './context';
 
 export interface UseChoiceOptions {
+    fieldPath?: MaybeRefOrGetter<string | null | undefined>;
     field?: MaybeRefOrGetter<FieldSchema | null | undefined>;
     value?: MaybeRefOrGetter<unknown>;
     otherText?: MaybeRefOrGetter<string | null | undefined>;
@@ -138,8 +139,47 @@ function formatExclusiveClearedMessage(selectedLabel: string, clearedCount: numb
     return `${selectedLabel} selected. ${clearedCount} ${noun} cleared.`;
 }
 
+export function resolveCompanionOtherPath(fieldPath: string, otherPath: string): string {
+    const trimmed = otherPath.trim();
+    if (trimmed.length === 0) {
+        return '';
+    }
+    if (trimmed.startsWith('$.')) {
+        const rel = trimmed.slice(2);
+        const lastDot = fieldPath.lastIndexOf('.');
+        return lastDot > 0 ? `${fieldPath.slice(0, lastDot)}.${rel}` : rel;
+    }
+    const lastDot = fieldPath.lastIndexOf('.');
+    if (lastDot <= 0) {
+        return trimmed;
+    }
+    const parentPrefix = fieldPath.slice(0, lastDot);
+    if (trimmed === parentPrefix || trimmed.startsWith(`${parentPrefix}.`)) {
+        return trimmed;
+    }
+    if (!trimmed.includes('.')) {
+        return `${parentPrefix}.${trimmed}`;
+    }
+    // Remap repeater template paths like `items.role_other` when fieldPath is `items.0.role`.
+    const parentLastDot = parentPrefix.lastIndexOf('.');
+    if (parentLastDot > 0) {
+        const grandParent = parentPrefix.slice(0, parentLastDot);
+        if (trimmed.startsWith(`${grandParent}.`)) {
+            const tail = trimmed.slice(grandParent.length + 1);
+            if (!/^\d+\./.test(tail)) {
+                return `${parentPrefix}.${tail}`;
+            }
+        }
+    }
+    return trimmed;
+}
+
 export function useChoice(fieldPath: string, options: UseChoiceOptions = {}): UseChoiceReturn {
     const runtime = useOptionalFormRuntime();
+    const activeFieldPath = computed<string>(() => {
+        const explicit = options.fieldPath !== undefined ? toValue(options.fieldPath) : null;
+        return typeof explicit === 'string' && explicit.length > 0 ? explicit : fieldPath;
+    });
 
     const clearedByExclusive = shallowRef<readonly ChoiceOptionValue[]>([]);
     const liveAnnouncement = shallowRef('');
@@ -167,15 +207,22 @@ export function useChoice(fieldPath: string, options: UseChoiceOptions = {}): Us
     });
 
     const otherSpec = computed<ChoiceOtherSpec | null>(() => {
+        let parsed: ChoiceOtherSpec | null;
         if (options.other !== undefined) {
-            return toValue(options.other) ?? null;
+            parsed = toValue(options.other) ?? null;
+        } else {
+            const field = resolvedField.value;
+            if (!field) {
+                return null;
+            }
+            const topLevel: unknown = Reflect.get(field, 'other');
+            parsed = parseChoiceOtherSpec(topLevel ?? field.props.other);
         }
-        const field = resolvedField.value;
-        if (!field) {
+        if (!parsed) {
             return null;
         }
-        const topLevel: unknown = Reflect.get(field, 'other');
-        return parseChoiceOtherSpec(topLevel ?? field.props.other);
+        const resolvedPath = resolveCompanionOtherPath(activeFieldPath.value, parsed.path);
+        return resolvedPath === parsed.path ? parsed : { ...parsed, path: resolvedPath };
     });
 
     const exclusive = computed<readonly ChoiceOptionValue[]>(() => {
@@ -225,7 +272,7 @@ export function useChoice(fieldPath: string, options: UseChoiceOptions = {}): Us
         if (options.value !== undefined) {
             return toValue(options.value);
         }
-        return runtime ? runtime.getValue(fieldPath) : isMultiple.value ? [] : null;
+        return runtime ? runtime.getValue(activeFieldPath.value) : isMultiple.value ? [] : null;
     });
 
     const externalOtherText = computed<string | null>(() => {
@@ -275,7 +322,9 @@ export function useChoice(fieldPath: string, options: UseChoiceOptions = {}): Us
             return;
         }
         if (runtime) {
-            runtime.setValue(fieldPath, next, resolvedField.value ?? undefined, { source: 'user' });
+            runtime.setValue(activeFieldPath.value, next, resolvedField.value ?? undefined, {
+                source: 'user',
+            });
         }
     }
 
@@ -326,7 +375,7 @@ export function useChoice(fieldPath: string, options: UseChoiceOptions = {}): Us
             return;
         }
         const payload: ExclusiveClearedEventPayload = {
-            path: fieldPath,
+            path: activeFieldPath.value,
             selected,
             cleared,
         };
@@ -345,7 +394,7 @@ export function useChoice(fieldPath: string, options: UseChoiceOptions = {}): Us
                 writeOtherCompanion(otherDraft.value.trim().length > 0 ? otherDraft.value : null);
                 if (!wasOtherSelected) {
                     liveAnnouncement.value = 'Please specify field added.';
-                    options.onOtherInputAdded?.(fieldPath);
+                    options.onOtherInputAdded?.(activeFieldPath.value);
                 }
             } else if (wasOtherSelected) {
                 // Keep typed draft in memory; effective companion value becomes null until re-selected.
@@ -390,7 +439,7 @@ export function useChoice(fieldPath: string, options: UseChoiceOptions = {}): Us
             );
             if (selectingOther && !wasOtherSelected) {
                 liveAnnouncement.value = `${clearMsg} Please specify field added.`;
-                options.onOtherInputAdded?.(fieldPath);
+                options.onOtherInputAdded?.(activeFieldPath.value);
             } else {
                 liveAnnouncement.value = clearMsg;
             }
@@ -400,7 +449,7 @@ export function useChoice(fieldPath: string, options: UseChoiceOptions = {}): Us
         clearedByExclusive.value = [];
         if (selectingOther && !wasOtherSelected) {
             liveAnnouncement.value = 'Please specify field added.';
-            options.onOtherInputAdded?.(fieldPath);
+            options.onOtherInputAdded?.(activeFieldPath.value);
         }
     }
 

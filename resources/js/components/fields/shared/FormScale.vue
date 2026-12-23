@@ -189,17 +189,33 @@ function optionAccessibleName(option: OptionItem, index: number): string {
     const count = scaleOptions.value.length;
     const isEndpoint = index === 0 || index === count - 1;
     const isMidpoint = midpointIndex.value !== null && index === midpointIndex.value;
+    const category = props.colorize ? getCategoryLabel(option.value) : null;
 
+    let base: string;
     if (isNumericScale.value) {
         if (isEndpoint || isMidpoint) {
             const text = readOptionTextLabel(option);
-            return text ? `${option.value}, ${text}` : String(option.value);
+            base = text ? `${option.value}, ${text}` : String(option.value);
+        } else {
+            base = String(option.value);
         }
-        return String(option.value);
+    } else {
+        base = option.label;
     }
 
-    return option.label;
+    return category ? `${base}, ${category}` : base;
 }
+
+const categoryBandLegend = computed<string | null>(() => {
+    if (!props.colorize || !isNpsKind.value) {
+        return null;
+    }
+    const categories = props.reporting?.categories;
+    const det = categories?.detractor ?? [0, 6];
+    const pas = categories?.passive ?? [7, 8];
+    const pro = categories?.promoter ?? [9, 10];
+    return `${det[0]}–${det[1]} Detractor · ${pas[0]}–${pas[1]} Passive · ${pro[0]}–${pro[1]} Promoter`;
+});
 
 function optionDomId(value: ChoiceOptionValue, index: number): string {
     const slug = String(value).replace(/[^a-zA-Z0-9_-]+/g, '-');
@@ -437,9 +453,6 @@ function handleUpdate(raw: unknown): void {
                             )
                         "
                     />
-                    <span v-if="getCategoryLabel(opt.value)" class="sr-only">
-                        {{ getCategoryLabel(opt.value) }}
-                    </span>
                 </RadioGroupItem>
             </div>
 
@@ -458,6 +471,14 @@ function handleUpdate(raw: unknown): void {
                     {{ endEndpointLabel ?? '' }}
                 </span>
             </div>
+
+            <p
+                v-if="categoryBandLegend"
+                data-slot="scale-category-legend"
+                class="text-fb-muted text-xs"
+            >
+                {{ categoryBandLegend }}
+            </p>
         </div>
 
         <div v-if="naOption" :class="cn('shrink-0', naDividerClasses)">
