@@ -291,8 +291,9 @@ final class DependencyGraph
             $nodes[$nodeId] = new GraphNode(id: $nodeId, type: 'computed', label: $nodeId);
         }
 
+        $serverConditions = is_array($schema['serverConditions'] ?? null) ? $schema['serverConditions'] : [];
         $rawNodes = is_array($schema['schema'] ?? null) ? $schema['schema'] : [];
-        self::walkRuntimeNodes($rawNodes, '', null, $parser, $nodes, $edgeMap);
+        self::walkRuntimeNodes($rawNodes, '', null, $parser, $nodes, $edgeMap, $serverConditions);
 
         foreach ($computedVariables as $entry) {
             if (! is_array($entry) || ! is_string($entry['name'] ?? null) || $entry['name'] === '') {
@@ -417,7 +418,7 @@ final class DependencyGraph
 
     /**
      * @return array{
-     *     nodes: list<array{id: string, type: 'field'|'computed'|'container', label: string}>,
+     *     nodes: list<array{id: string, type: 'field'|'computed'|'container', label: string, ghost?: true}>,
      *     edges: list<array{from: string, to: string, kind: string}>,
      *     cycles: list<array{nodeIds: list<string>, severity: 'error'|'warning'}>,
      * }
@@ -647,6 +648,7 @@ final class DependencyGraph
      * @param  array<mixed, mixed>  $rawNodes
      * @param  array<string, GraphNode>  $nodes
      * @param  array<string, GraphEdge>  $edgeMap
+     * @param  array<mixed, mixed>  $serverConditions
      */
     private static function walkRuntimeNodes(
         array $rawNodes,
@@ -655,6 +657,7 @@ final class DependencyGraph
         FormulaParser $parser,
         array &$nodes,
         array &$edgeMap,
+        array $serverConditions = [],
     ): void {
         foreach ($rawNodes as $node) {
             if (! is_array($node)) {
@@ -676,11 +679,25 @@ final class DependencyGraph
                     : ($groupPrefix !== '' ? self::joinPath($prefix, $groupPrefix) : ($name !== '' ? self::joinPath($prefix, $name) : $prefix));
 
                 $conditions = is_array($node['conditions'] ?? null) ? $node['conditions'] : [];
-                if ($name !== '' && $conditions !== []) {
+                $countFrom = $node['countFrom'] ?? null;
+                $countFromField = null;
+                if (is_string($countFrom) && $countFrom !== '') {
+                    $countFromField = $countFrom;
+                } elseif (is_array($countFrom) && is_string($countFrom['field'] ?? null) && $countFrom['field'] !== '') {
+                    $countFromField = $countFrom['field'];
+                }
+
+                if ($name !== '' && ($conditions !== [] || $countFromField !== null)) {
                     $containerId = 'container:'.$name;
                     $label = is_string($node['label'] ?? null) && $node['label'] !== '' ? $node['label'] : $name;
                     $nodes[$containerId] = new GraphNode(id: $containerId, type: 'container', label: $label);
-                    self::addConditionMapEdges($conditions, $containerId, $repeaterPrefix, $nodes, $edgeMap);
+                    self::addConditionMapEdges($conditions, $containerId, $repeaterPrefix, $nodes, $edgeMap, $serverConditions);
+                    if ($countFromField !== null) {
+                        $source = self::normalizeRef($countFromField, $repeaterPrefix);
+                        if ($source !== null) {
+                            self::addEdge($edgeMap, $nodes, $source, $containerId, EdgeKind::CountFrom);
+                        }
+                    }
                 }
 
                 $isRepeater = in_array($component, ['repeater', 'table_repeater'], true);
@@ -690,15 +707,15 @@ final class DependencyGraph
                 $nextRepeaterPrefix = $isRepeater ? $containerPath : $repeaterPrefix;
 
                 if (is_array($node['children'] ?? null)) {
-                    self::walkRuntimeNodes($node['children'], $childPrefix, $nextRepeaterPrefix, $parser, $nodes, $edgeMap);
+                    self::walkRuntimeNodes($node['children'], $childPrefix, $nextRepeaterPrefix, $parser, $nodes, $edgeMap, $serverConditions);
                 }
                 if (is_array($node['pivotSchema'] ?? null)) {
-                    self::walkRuntimeNodes($node['pivotSchema'], $childPrefix, $nextRepeaterPrefix, $parser, $nodes, $edgeMap);
+                    self::walkRuntimeNodes($node['pivotSchema'], $childPrefix, $nextRepeaterPrefix, $parser, $nodes, $edgeMap, $serverConditions);
                 }
                 if (is_array($node['blocks'] ?? null)) {
                     foreach ($node['blocks'] as $block) {
                         if (is_array($block) && is_array($block['schema'] ?? null)) {
-                            self::walkRuntimeNodes($block['schema'], $containerPath.'.*', $containerPath, $parser, $nodes, $edgeMap);
+                            self::walkRuntimeNodes($block['schema'], $containerPath.'.*', $containerPath, $parser, $nodes, $edgeMap, $serverConditions);
                         }
                     }
                 }
@@ -710,7 +727,33 @@ final class DependencyGraph
                 continue;
             }
 
-            $fieldPath = $explicitPath !== '' ? $explicitPath : self::joinPath($prefix, $name);
+            if ($explicitPath !== '') {
+                $trimmedExplicit = str_starts_with($explicitPath, '$.') ? substr($explicitPath, 2) : $explicitPath;
+                if ($trimmedExplicit === '') {
+                    $fieldPath = self::joinPath($prefix, $name);
+                } elseif ($prefix !== '' && $repeaterPrefix !== null) {
+                    $rowPrefix = $repeaterPrefix.'.*';
+                    $groupSuffix = str_starts_with($prefix, $rowPrefix.'.')
+                        ? substr($prefix, strlen($rowPrefix) + 1)
+                        : '';
+                    if ($trimmedExplicit === $prefix || str_starts_with($trimmedExplicit, $prefix.'.')) {
+                        $fieldPath = $trimmedExplicit;
+                    } elseif ($trimmedExplicit === $rowPrefix || str_starts_with($trimmedExplicit, $rowPrefix.'.')) {
+                        $fieldPath = $trimmedExplicit;
+                    } elseif ($groupSuffix !== '' && str_starts_with($trimmedExplicit, $groupSuffix.'.')) {
+                        $fieldPath = self::joinPath($rowPrefix, $trimmedExplicit);
+                    } elseif (str_starts_with($trimmedExplicit, $repeaterPrefix.'.')) {
+                        $fieldPath = self::joinPath($rowPrefix, substr($trimmedExplicit, strlen($repeaterPrefix) + 1));
+                    } else {
+                        $fieldPath = self::joinPath($prefix, $trimmedExplicit);
+                    }
+                } else {
+                    $fieldPath = $trimmedExplicit;
+                }
+            } else {
+                $fieldPath = self::joinPath($prefix, $name);
+            }
+
             if ($fieldPath === '') {
                 continue;
             }
@@ -719,7 +762,14 @@ final class DependencyGraph
             $nodes[$fieldPath] = new GraphNode(id: $fieldPath, type: 'field', label: $label);
 
             $conditions = is_array($node['conditions'] ?? null) ? $node['conditions'] : [];
-            self::addConditionMapEdges($conditions, $fieldPath, $repeaterPrefix, $nodes, $edgeMap);
+            self::addConditionMapEdges($conditions, $fieldPath, $repeaterPrefix, $nodes, $edgeMap, $serverConditions);
+
+            $overrides = is_array($node['overrides'] ?? null) ? $node['overrides'] : [];
+            foreach ($overrides as $override) {
+                if (is_array($override) && is_array($override['when'] ?? null)) {
+                    self::collectConditionAstEdges($override['when'], $fieldPath, EdgeKind::Override, $repeaterPrefix, $nodes, $edgeMap, $serverConditions);
+                }
+            }
 
             $formula = $node['formula'] ?? null;
             if (is_string($formula) && $formula !== '') {
@@ -808,6 +858,7 @@ final class DependencyGraph
      * @param  array<mixed, mixed>  $conditions
      * @param  array<string, GraphNode>  $nodes
      * @param  array<string, GraphEdge>  $edgeMap
+     * @param  array<mixed, mixed>  $serverConditions
      */
     private static function addConditionMapEdges(
         array $conditions,
@@ -815,6 +866,7 @@ final class DependencyGraph
         ?string $repeaterPrefix,
         array &$nodes,
         array &$edgeMap,
+        array $serverConditions = [],
     ): void {
         $kindMap = [
             'visible' => EdgeKind::Visible,
@@ -835,7 +887,7 @@ final class DependencyGraph
             if ($key === 'override' && is_array($ast) && array_is_list($ast)) {
                 foreach ($ast as $entry) {
                     if (is_array($entry) && is_array($entry['when'] ?? null)) {
-                        self::collectConditionAstEdges($entry['when'], $targetId, $edgeKind, $repeaterPrefix, $nodes, $edgeMap);
+                        self::collectConditionAstEdges($entry['when'], $targetId, $edgeKind, $repeaterPrefix, $nodes, $edgeMap, $serverConditions);
                     }
                 }
 
@@ -843,7 +895,7 @@ final class DependencyGraph
             }
 
             if (is_array($ast)) {
-                self::collectConditionAstEdges($ast, $targetId, $edgeKind, $repeaterPrefix, $nodes, $edgeMap);
+                self::collectConditionAstEdges($ast, $targetId, $edgeKind, $repeaterPrefix, $nodes, $edgeMap, $serverConditions);
             }
         }
     }
@@ -852,6 +904,7 @@ final class DependencyGraph
      * @param  array<mixed, mixed>  $ast
      * @param  array<string, GraphNode>  $nodes
      * @param  array<string, GraphEdge>  $edgeMap
+     * @param  array<mixed, mixed>  $serverConditions
      */
     private static function collectConditionAstEdges(
         array $ast,
@@ -860,6 +913,7 @@ final class DependencyGraph
         ?string $repeaterPrefix,
         array &$nodes,
         array &$edgeMap,
+        array $serverConditions = [],
     ): void {
         $op = is_string($ast['op'] ?? null) ? $ast['op'] : '';
 
@@ -868,6 +922,21 @@ final class DependencyGraph
         }
 
         if ($op === 'server') {
+            $serverKey = is_string($ast['key'] ?? null) ? $ast['key'] : '';
+            if ($serverKey !== '' && isset($serverConditions[$serverKey]) && is_array($serverConditions[$serverKey])) {
+                $dependsOn = is_array($serverConditions[$serverKey]['dependsOn'] ?? null)
+                    ? $serverConditions[$serverKey]['dependsOn']
+                    : [];
+                foreach ($dependsOn as $dep) {
+                    if (is_string($dep) && $dep !== '') {
+                        $source = self::normalizeRef($dep, $repeaterPrefix);
+                        if ($source !== null) {
+                            self::addEdge($edgeMap, $nodes, $source, $targetId, EdgeKind::ServerCondition);
+                        }
+                    }
+                }
+            }
+
             return;
         }
 
@@ -876,7 +945,7 @@ final class DependencyGraph
             if (is_array($children)) {
                 foreach ($children as $child) {
                     if (is_array($child)) {
-                        self::collectConditionAstEdges($child, $targetId, $edgeKind, $repeaterPrefix, $nodes, $edgeMap);
+                        self::collectConditionAstEdges($child, $targetId, $edgeKind, $repeaterPrefix, $nodes, $edgeMap, $serverConditions);
                     }
                 }
             }
@@ -887,7 +956,7 @@ final class DependencyGraph
         if ($op === 'not') {
             $child = $ast['rule'] ?? $ast['condition'] ?? null;
             if (is_array($child)) {
-                self::collectConditionAstEdges($child, $targetId, $edgeKind, $repeaterPrefix, $nodes, $edgeMap);
+                self::collectConditionAstEdges($child, $targetId, $edgeKind, $repeaterPrefix, $nodes, $edgeMap, $serverConditions);
             }
 
             return;
@@ -902,7 +971,7 @@ final class DependencyGraph
                 }
             }
             if (is_array($ast['where'] ?? null)) {
-                self::collectConditionAstEdges($ast['where'], $targetId, $edgeKind, $repeater ?? $repeaterPrefix, $nodes, $edgeMap);
+                self::collectConditionAstEdges($ast['where'], $targetId, $edgeKind, $repeater ?? $repeaterPrefix, $nodes, $edgeMap, $serverConditions);
             }
 
             return;
@@ -923,7 +992,7 @@ final class DependencyGraph
                 }
             }
             if (is_array($ast['where'] ?? null)) {
-                self::collectConditionAstEdges($ast['where'], $targetId, $edgeKind, $repeater ?? $repeaterPrefix, $nodes, $edgeMap);
+                self::collectConditionAstEdges($ast['where'], $targetId, $edgeKind, $repeater ?? $repeaterPrefix, $nodes, $edgeMap, $serverConditions);
             }
 
             return;
