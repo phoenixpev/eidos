@@ -132,6 +132,12 @@ final class ResumableUploadManager extends Manager
                             if ($tusDriver instanceof TusUploadDriver) {
                                 if (! $tusDriver->deleteStagingFile($session)) {
                                     $failed++;
+                                    $this->logWarning('Failed to delete expired tus staging file.', [
+                                        'session_id' => $session->id,
+                                        'protocol' => $session->protocol,
+                                        'tenant_id' => $session->tenant_id,
+                                        'disk' => $session->disk,
+                                    ]);
 
                                     continue;
                                 }

@@ -54,6 +54,7 @@ use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\Fields\Calculated;
 use Eidos\Forms\Fields\CheckboxGroup;
+use Eidos\Forms\Fields\Combobox;
 use Eidos\Forms\Fields\DatePicker;
 use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\DateTimePicker;
@@ -2352,7 +2353,7 @@ final class SchemaSerializer
                             'holdsEndpoint' => $this->routeUrl($routePrefix, "{$formId}/capacity/holds"),
                             'whenFull' => $node->getWhenFullBehavior()->value,
                             'poll' => $this->readConfigBool('form-builder.capacity.poll', true),
-                            'pollSeconds' => $this->readConfigPositiveInt('form-builder.capacity.poll_seconds', 10),
+                            'pollSeconds' => $this->readConfigPositiveInt('form-builder.capacity.poll_seconds', 30),
                             'broadcastChannel' => $broadcastChannel,
                             'holdOnSelect' => $holdMinutes !== null ? ['minutes' => $holdMinutes] : null,
                             'snapshots' => $publicSnapshots === [] ? new stdClass : $publicSnapshots,
@@ -5983,7 +5984,8 @@ final class SchemaSerializer
                             : $node->getPath();
                         $isMulti = $node instanceof CheckboxGroup
                             || $node instanceof MultiSelect
-                            || ($node instanceof TreeSelect && $node->isMultiple());
+                            || ($node instanceof TreeSelect && $node->isMultiple())
+                            || ($node instanceof Combobox && $node->isMultiple());
                         $companion->visibleWhen(
                             $isMulti
                                 ? Condition::contains($sourcePath, $spec['value'])

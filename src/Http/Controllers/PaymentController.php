@@ -175,8 +175,8 @@ final class PaymentController
             locale: $this->resolveLocale($request),
         );
 
-        $lockSeconds = 10;
-        $rawLock = config('form-builder.payments.intent_lock_seconds', 10);
+        $lockSeconds = 45;
+        $rawLock = config('form-builder.payments.intent_lock_seconds', 45);
         if (is_int($rawLock) && $rawLock > 0) {
             $lockSeconds = $rawLock;
         } elseif (is_numeric($rawLock) && (int) $rawLock > 0) {
