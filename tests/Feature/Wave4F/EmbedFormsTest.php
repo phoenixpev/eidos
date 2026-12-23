@@ -13,6 +13,8 @@ use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Routing\RouteCollection;
 use Illuminate\Routing\Router;
@@ -228,4 +230,102 @@ it('enforces purpose separation between embed_token and embed_session and valida
     // Global kill switch fails closed.
     config()->set('form-builder.embed.enabled', false);
     expect(app(EmbedPolicy::class)->allows(new W4FEmbedTokenForm, 'https://secure.partner.test', null))->toBeFalse();
+});
+
+final class W4FEmbedRevocableForm extends AbstractForm
+{
+    public static bool $embedEnabled = true;
+
+    /** @var list<string> */
+    public static array $allowedOrigins = ['https://revocable.partner.test'];
+
+    public function id(): string
+    {
+        return 'w4f-embed-revocable';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/w4f-embed-revocable', 'POST')
+            ->embeddable(self::$embedEnabled, [
+                'modes' => [EmbedMode::Iframe, EmbedMode::CustomElement],
+                'auth' => EmbedAuth::Guest,
+                'allowedOrigins' => self::$allowedOrigins,
+            ]);
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('message')->label('Message'),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+it('rejects an in-flight embed_session token after revoking its origin or disabling embed on the form (SEC-018)', function (): void {
+    config()->set('form-builder.embed.enabled', true);
+    config()->set('form-builder.embed.allowed_origins', []);
+    reloadW4FEmbedRoutes();
+
+    W4FEmbedRevocableForm::$embedEnabled = true;
+    W4FEmbedRevocableForm::$allowedOrigins = ['https://revocable.partner.test'];
+
+    try {
+        app(FormBuilderRegistry::class)->register(W4FEmbedRevocableForm::class);
+
+        $sessionRes = $this->withHeader('Origin', 'https://revocable.partner.test')
+            ->postJson('/_form-builder/w4f-embed-revocable/embed/session', [
+                'origin' => 'https://revocable.partner.test',
+            ])
+            ->assertOk();
+
+        $embedSession = (string) $sessionRes->json('embedSession');
+        $contextToken = (string) $sessionRes->json('schema.contextToken');
+        expect($embedSession)->not->toBe('')
+            ->and($contextToken)->not->toBe('');
+
+        // In-flight session works while origin is allowlisted and embed is enabled.
+        $this->withHeaders([
+            'X-Form-Context-Token' => $contextToken,
+            ContextSigner::EMBED_SESSION_HEADER => $embedSession,
+        ])
+            ->postJson('/_form-builder/w4f-embed-revocable/validate', [
+                'message' => 'valid-before-revoke',
+            ])
+            ->assertOk();
+
+        // Revoking the origin invalidates the in-flight embed_session immediately.
+        W4FEmbedRevocableForm::$allowedOrigins = ['https://other.partner.test'];
+        $this->withHeaders([
+            'X-Form-Context-Token' => $contextToken,
+            ContextSigner::EMBED_SESSION_HEADER => $embedSession,
+        ])
+            ->postJson('/_form-builder/w4f-embed-revocable/validate', [
+                'message' => 'after-origin-revoke',
+            ])
+            ->assertStatus(403)
+            ->assertJsonPath('code', FormErrorCode::InvalidContextToken->value);
+
+        // Restoring the origin and disabling embed on the form also invalidates the in-flight embed_session.
+        W4FEmbedRevocableForm::$allowedOrigins = ['https://revocable.partner.test'];
+        W4FEmbedRevocableForm::$embedEnabled = false;
+        $this->withHeaders([
+            'X-Form-Context-Token' => $contextToken,
+            ContextSigner::EMBED_SESSION_HEADER => $embedSession,
+        ])
+            ->postJson('/_form-builder/w4f-embed-revocable/validate', [
+                'message' => 'after-embed-disabled',
+            ])
+            ->assertStatus(403)
+            ->assertJsonPath('code', FormErrorCode::InvalidContextToken->value);
+    } finally {
+        W4FEmbedRevocableForm::$embedEnabled = true;
+        W4FEmbedRevocableForm::$allowedOrigins = ['https://revocable.partner.test'];
+    }
 });

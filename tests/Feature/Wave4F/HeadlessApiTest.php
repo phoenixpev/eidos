@@ -9,10 +9,12 @@ use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Headless\HeadlessErrorResponse;
 use Eidos\Forms\Headless\HeadlessSchemaFormat;
 use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Http\Request;
 use Illuminate\Routing\RouteCollection;
 use Illuminate\Routing\Router;
+use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Queue;
 
@@ -357,4 +359,33 @@ it('enforces HeadlessRequestGuard and accepts X-Form-Context on headless sub-rou
         ->assertOk()
         ->assertJsonPath('locale', 'fr')
         ->assertJsonPath('dir', 'ltr');
+});
+
+it('rejects guest_headless context tokens replayed on web context refresh and drafts endpoints with 403 (SEC-015)', function (): void {
+    config()->set('form-builder.headless.enabled', true);
+    reloadW4FHeadlessRoutes();
+
+    app(FormBuilderRegistry::class)->register(W4FHeadlessGuestForm::class);
+
+    $schemaRes = $this->getJson('/api/_form-builder/v1/w4f-headless-guest/schema')->assertOk();
+    $contextToken = (string) $schemaRes->json('form.contextToken');
+
+    /** @var array<string, mixed> $decoded */
+    $decoded = json_decode(Crypt::decryptString($contextToken), true, 16, JSON_THROW_ON_ERROR);
+    expect($decoded['ownerKey'] ?? null)->toBeString()->toStartWith('guest_headless:');
+
+    $this->withHeader('X-Form-Context-Token', $contextToken)
+        ->postJson('/_form-builder/w4f-headless-guest/context/refresh')
+        ->assertStatus(403)
+        ->assertJsonPath('code', FormErrorCode::InvalidContextToken->value);
+
+    $this->withHeader('X-Form-Context', $contextToken)
+        ->postJson('/_form-builder/w4f-headless-guest/context/refresh')
+        ->assertStatus(403)
+        ->assertJsonPath('code', FormErrorCode::InvalidContextToken->value);
+
+    $this->withHeader('X-Form-Context-Token', $contextToken)
+        ->getJson('/_form-builder/w4f-headless-guest/drafts')
+        ->assertStatus(403)
+        ->assertJsonPath('code', FormErrorCode::InvalidContextToken->value);
 });

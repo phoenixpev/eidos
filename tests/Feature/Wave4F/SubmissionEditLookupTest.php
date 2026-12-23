@@ -5,11 +5,15 @@ declare(strict_types=1);
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Events\Submissions\SubmissionLinkRequested;
 use Eidos\Forms\Facades\FormBuilder;
+use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Fields\Toggle;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Http\Controllers\Submissions\SubmissionLookupController;
+use Eidos\Forms\Layouts\Block;
+use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Support\ContextSigner;
@@ -110,6 +114,98 @@ final class W4FEditableRepeaterForm extends AbstractForm
     }
 }
 
+final class W4FEditableFileUploadForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'w4f-editable-file-upload';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/__w4f-editable-file-upload', 'POST')
+            ->storeSubmissions(true, referencePrefix: 'W4EF');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('title')->label('Title')->required(),
+            FileUpload::make('attachment')->label('Attachment'),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class W4FEditableExcludedFieldsForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'w4f-editable-excluded';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/__w4f-editable-excluded', 'POST')
+            ->storeSubmissions(true, referencePrefix: 'W4EX');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('title')->label('Title')->required(),
+            PasswordInput::make('api_password')->label('API Password'),
+            TextInput::make('transient_code')->label('Transient Code')->excludeFromSubmissionStore(),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+final class W4FEditableBlockBuilderForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'w4f-editable-blocks';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/__w4f-editable-blocks', 'POST')
+            ->storeSubmissions(true, referencePrefix: 'W4BB');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('title')->label('Title')->required(),
+            BlockBuilder::make('sections')->blocks([
+                Block::make('internal')->canSee(false)->schema([
+                    TextInput::make('note')->label('Internal Note'),
+                ]),
+                Block::make('public')->schema([
+                    TextInput::make('body')->label('Public Body'),
+                ]),
+            ]),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
 beforeEach(function (): void {
     if (! Schema::hasTable('form_submission_transitions')) {
         $migration = require __DIR__.'/../../../database/migrations/create_form_submission_transitions_table.php.stub';
@@ -122,6 +218,9 @@ beforeEach(function (): void {
     FormBuilder::register(W4FLookupEnabledForm::class);
     FormBuilder::register(W4FLookupDisabledForm::class);
     FormBuilder::register(W4FEditableRepeaterForm::class);
+    FormBuilder::register(W4FEditableFileUploadForm::class);
+    FormBuilder::register(W4FEditableExcludedFieldsForm::class);
+    FormBuilder::register(W4FEditableBlockBuilderForm::class);
 });
 
 it('registers lookup routes before whereUlid submission routes so lookup is never shadowed', function (): void {
@@ -417,4 +516,207 @@ it('preserves wildcard items.*.approved canEdit(false) fields and includes detai
     $afterDotted = $submission->fresh()?->getAttribute('payload');
     expect($afterDotted['title'] ?? null)->toBe('Dotted Title')
         ->and($afterDotted['items'][0]['approved'] ?? null)->toBeFalse();
+});
+
+it('rejects forged file metadata arrays on editable FileUpload fields with 422 without mutating submission (SEC-014)', function (): void {
+    $owner = TestUser::query()->create(['name' => 'File Owner', 'email' => 'file-owner@test.local']);
+    $now = CarbonImmutable::now('UTC');
+    $originalPayload = ['title' => 'Initial'];
+
+    /** @var FormSubmission $submission */
+    $submission = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4EF-SEC014',
+        'form_key' => 'w4f-editable-file-upload',
+        'form_class' => W4FEditableFileUploadForm::class,
+        'form_version' => 1,
+        'schema_hash' => str_repeat('1', 64),
+        'status' => 'submitted',
+        'processing_status' => 'completed',
+        'submitter_type' => $owner->getMorphClass(),
+        'submitter_id' => (string) $owner->getKey(),
+        'payload' => $originalPayload,
+        'editable_until' => $now->addHour(),
+        'edit_token_version' => 1,
+        'lock_version' => 1,
+        'submitted_at' => $now,
+    ]);
+
+    $token = ContextSigner::issue(new ContextTokenPayload(
+        v: 1,
+        purpose: 'form',
+        formClass: W4FEditableFileUploadForm::class,
+        formId: 'w4f-editable-file-upload',
+        version: 1,
+        subjectType: null,
+        subjectId: null,
+        tenantId: null,
+        ownerKey: 'user:'.$owner->id,
+        idempotencyKey: 'idem-edit-sec014',
+        optimisticLockHash: null,
+        allowedProviders: [],
+        allowedUploads: ['attachment'],
+        issuedAt: $now->getTimestamp(),
+        expiresAt: $now->addMinutes(30)->getTimestamp(),
+        meta: ['mode' => 'submission_edit'],
+        submissionId: $submission->id,
+        editGrant: 1,
+    ));
+
+    $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->putJson("/_form-builder/w4f-editable-file-upload/submissions/{$submission->id}", [
+            'lockVersion' => 1,
+            'values' => [
+                'title' => 'Changed',
+                'attachment' => [
+                    'disk' => 'local',
+                    'path' => 'tenant-b/secret.png',
+                ],
+            ],
+        ])
+        ->assertStatus(422)
+        ->assertJsonPath('code', FormErrorCode::ValidationFailed->value);
+
+    $fresh = $submission->fresh();
+    expect($fresh?->getAttribute('payload'))->toBe($originalPayload)
+        ->and($fresh?->lock_version)->toBe(1);
+});
+
+it('does not persist PasswordInput or excludeFromSubmissionStore field values into submission payload on edit (SEC-016)', function (): void {
+    $owner = TestUser::query()->create(['name' => 'Excluded Owner', 'email' => 'excluded-owner@test.local']);
+    $now = CarbonImmutable::now('UTC');
+
+    /** @var FormSubmission $submission */
+    $submission = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4EX-SEC016',
+        'form_key' => 'w4f-editable-excluded',
+        'form_class' => W4FEditableExcludedFieldsForm::class,
+        'form_version' => 1,
+        'schema_hash' => str_repeat('2', 64),
+        'status' => 'submitted',
+        'processing_status' => 'completed',
+        'submitter_type' => $owner->getMorphClass(),
+        'submitter_id' => (string) $owner->getKey(),
+        'payload' => ['title' => 'Before'],
+        'editable_until' => $now->addHour(),
+        'edit_token_version' => 1,
+        'lock_version' => 1,
+        'submitted_at' => $now,
+    ]);
+
+    $token = ContextSigner::issue(new ContextTokenPayload(
+        v: 1,
+        purpose: 'form',
+        formClass: W4FEditableExcludedFieldsForm::class,
+        formId: 'w4f-editable-excluded',
+        version: 1,
+        subjectType: null,
+        subjectId: null,
+        tenantId: null,
+        ownerKey: 'user:'.$owner->id,
+        idempotencyKey: 'idem-edit-sec016',
+        optimisticLockHash: null,
+        allowedProviders: [],
+        allowedUploads: [],
+        issuedAt: $now->getTimestamp(),
+        expiresAt: $now->addMinutes(30)->getTimestamp(),
+        meta: ['mode' => 'submission_edit'],
+        submissionId: $submission->id,
+        editGrant: 1,
+    ));
+
+    $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->putJson("/_form-builder/w4f-editable-excluded/submissions/{$submission->id}", [
+            'lockVersion' => 1,
+            'values' => [
+                'title' => 'After',
+                'api_password' => 'super-secret-pw',
+                'transient_code' => 'ephemeral-123',
+            ],
+        ])
+        ->assertOk()
+        ->assertJsonPath('submission.lockVersion', 2);
+
+    /** @var array<string, mixed> $after */
+    $after = $submission->fresh()?->getAttribute('payload') ?? [];
+    expect($after['title'] ?? null)->toBe('After')
+        ->and(array_key_exists('api_password', $after))->toBeFalse()
+        ->and(array_key_exists('transient_code', $after))->toBeFalse();
+});
+
+it('preserves hidden canSee(false) BlockBuilder rows verbatim when a visible block is submitted at the same index 0 (SEC-017)', function (): void {
+    $owner = TestUser::query()->create(['name' => 'Block Owner', 'email' => 'block-owner@test.local']);
+    $now = CarbonImmutable::now('UTC');
+    $hiddenRow = ['type' => 'internal', 'data' => ['note' => 'Hidden reviewer note']];
+
+    /** @var FormSubmission $submission */
+    $submission = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4BB-SEC017',
+        'form_key' => 'w4f-editable-blocks',
+        'form_class' => W4FEditableBlockBuilderForm::class,
+        'form_version' => 1,
+        'schema_hash' => str_repeat('3', 64),
+        'status' => 'submitted',
+        'processing_status' => 'completed',
+        'submitter_type' => $owner->getMorphClass(),
+        'submitter_id' => (string) $owner->getKey(),
+        'payload' => [
+            'title' => 'Original',
+            'sections' => [
+                $hiddenRow,
+                ['type' => 'public', 'data' => ['body' => 'Old public copy']],
+            ],
+        ],
+        'editable_until' => $now->addHour(),
+        'edit_token_version' => 1,
+        'lock_version' => 1,
+        'submitted_at' => $now,
+    ]);
+
+    $token = ContextSigner::issue(new ContextTokenPayload(
+        v: 1,
+        purpose: 'form',
+        formClass: W4FEditableBlockBuilderForm::class,
+        formId: 'w4f-editable-blocks',
+        version: 1,
+        subjectType: null,
+        subjectId: null,
+        tenantId: null,
+        ownerKey: 'user:'.$owner->id,
+        idempotencyKey: 'idem-edit-sec017',
+        optimisticLockHash: null,
+        allowedProviders: [],
+        allowedUploads: [],
+        issuedAt: $now->getTimestamp(),
+        expiresAt: $now->addMinutes(30)->getTimestamp(),
+        meta: ['mode' => 'submission_edit'],
+        submissionId: $submission->id,
+        editGrant: 1,
+    ));
+
+    $updatedVisibleRow = ['type' => 'public', 'data' => ['body' => 'New public copy']];
+
+    $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->putJson("/_form-builder/w4f-editable-blocks/submissions/{$submission->id}", [
+            'lockVersion' => 1,
+            'values' => [
+                'title' => 'Edited',
+                'sections' => [
+                    $updatedVisibleRow,
+                ],
+            ],
+        ])
+        ->assertOk()
+        ->assertJsonPath('submission.lockVersion', 2);
+
+    /** @var array<string, mixed> $after */
+    $after = $submission->fresh()?->getAttribute('payload') ?? [];
+    expect($after['title'] ?? null)->toBe('Edited')
+        ->and($after['sections'] ?? [])->toHaveCount(2)
+        ->toContain($hiddenRow, $updatedVisibleRow);
 });

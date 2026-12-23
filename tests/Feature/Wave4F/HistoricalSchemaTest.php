@@ -8,6 +8,7 @@ use Eidos\Forms\Events\Submissions\SubmissionDecryptionFailed;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Layouts\Grid;
 use Eidos\Forms\Models\FormSchemaVersion;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Policies\FormSubmissionPolicy;
@@ -260,4 +261,69 @@ it('requires both inbox view and restricted history gates in FormSubmissionPolic
     Gate::define('form-builder.inbox.view', static fn (): bool => true);
     expect($policy->viewRestrictedHistory($viewer, $submission))->toBeTrue()
         ->and(Gate::forUser($viewer)->allows('viewRestrictedHistory', $submission))->toBeTrue();
+});
+
+final class W4FUnnamedGridHistoricalForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'w4f-unnamed-grid-form';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/__w4f-unnamed-grid-form', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            Grid::make(2)->schema([
+                TextInput::make('first_name')->label('First Name'),
+                TextInput::make('last_name')->label('Last Name'),
+            ]),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+it('preserves surviving child fields and values inside unnamed Grid containers when removed_field_policy is hide (BE-1)', function (): void {
+    config()->set('form-builder.schema_history.removed_field_policy', 'hide');
+
+    $form = W4FUnnamedGridHistoricalForm::make();
+    $schemaHash = app(SchemaArchive::class)->ensure($form);
+
+    /** @var FormSubmission $submission */
+    $submission = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4HS-BE1GRID',
+        'form_key' => 'w4f-unnamed-grid-form',
+        'form_class' => W4FUnnamedGridHistoricalForm::class,
+        'form_version' => 1,
+        'schema_hash' => $schemaHash,
+        'status' => 'submitted',
+        'processing_status' => 'completed',
+        'payload' => [
+            'first_name' => 'Ada',
+            'last_name' => 'Lovelace',
+        ],
+        'submitted_at' => CarbonImmutable::now('UTC'),
+    ]);
+
+    $result = app(HistoricalSchemaResolver::class)->forSubmission($submission, currentForm: $form);
+
+    expect($result['meta']['isHistoricalSchema'])->toBeTrue()
+        ->and($result['meta']['fallbackReason'])->toBeNull()
+        ->and($result['meta']['removedFields'])->toBe([])
+        ->and($result['values'])->toBe([
+            'first_name' => 'Ada',
+            'last_name' => 'Lovelace',
+        ])
+        ->and($result['nodes'])->toHaveCount(1)
+        ->and($result['nodes'][0]['component'] ?? null)->toBe('grid')
+        ->and(array_column($result['nodes'][0]['children'] ?? [], 'path'))->toBe(['first_name', 'last_name']);
 });

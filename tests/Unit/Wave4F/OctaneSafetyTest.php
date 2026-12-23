@@ -2,7 +2,9 @@
 
 declare(strict_types=1);
 
+use Eidos\Forms\Ai\AiAccessGate;
 use Eidos\Forms\Exceptions\RegistryFrozenException;
+use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
@@ -173,4 +175,27 @@ it('resets FormBuilderContext cleanly across same-worker requests and flush()', 
     $ctxB->flush();
     expect($ctxB->tenantId())->toBeNull();
     expect($ctxB->has('tmp'))->toBeFalse();
+});
+
+it('retains FormBuilder::enableAiUsing callback across freeze and forgetScopedInstances (ARCH-1/PERF-1/BE-2)', function (): void {
+    config()->set('form-builder.ai.enabled', true);
+
+    $form = new W4FOctaneDummyForm;
+    FormBuilder::enableAiUsing(
+        static fn (?string $tenantId, AbstractForm $candidate): bool => $tenantId === 'tenant-opted-in',
+    );
+    FormBuilder::freeze();
+
+    expect(app(AiAccessGate::class)->isAllowed('tenant-opted-in', $form))->toBeTrue()
+        ->and(app(AiAccessGate::class)->isAllowed('tenant-denied', $form))->toBeFalse()
+        ->and(app(AiAccessGate::class)->isAllowed(null, $form))->toBeFalse();
+
+    // Simulate Octane request boundary clearing scoped instances.
+    $this->app->forgetScopedInstances();
+
+    expect(app(AiAccessGate::class)->isAllowed('tenant-opted-in', $form))->toBeTrue()
+        ->and(app(AiAccessGate::class)->isAllowed('tenant-denied', $form))->toBeFalse()
+        ->and(app(AiAccessGate::class)->isAllowed(null, $form))->toBeFalse()
+        ->and(static fn () => FormBuilder::enableAiUsing(static fn (): bool => true))
+        ->toThrow(RegistryFrozenException::class);
 });
