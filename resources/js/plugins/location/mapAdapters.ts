@@ -1,4 +1,5 @@
 import type { LocationConfig, LocationValue, MapAdapter, MapAdapterInstance } from '../../types/fields-additional';
+import type { FormBuilderRegistry } from '../../types/registry';
 
 export interface MapAdapterMountOptions {
     onTileError?: () => void;
@@ -370,45 +371,13 @@ export function getMapAdapter(name: string): MapAdapter | null {
     return adapterRegistry.get(name) ?? null;
 }
 
-function isMapAdapterLike(value: unknown): value is MapAdapter {
-    return (
-        typeof value === 'object' &&
-        value !== null &&
-        typeof (value as { name?: unknown }).name === 'string' &&
-        typeof (value as { mount?: unknown }).mount === 'function'
-    );
-}
-
 /**
- * Resolves a map adapter from FormBuilderRegistry (when extended in Wave 4E-T13)
- * before falling back to the plugin's local adapter registry.
+ * Resolves a map adapter from FormBuilderRegistry before falling back to
+ * the plugin's local adapter registry.
  */
 export function resolveMapAdapterFromRegistry(
-    registry: object | null | undefined,
+    registry: Pick<FormBuilderRegistry, 'resolveMapAdapter'> | null | undefined,
     name: string,
 ): MapAdapter | null {
-    if (registry) {
-        const resolver = Reflect.get(registry, 'resolveMapAdapter');
-        if (typeof resolver === 'function') {
-            const resolved: unknown = resolver.call(registry, name);
-            if (isMapAdapterLike(resolved)) {
-                return resolved;
-            }
-        }
-        const adaptersMap = Reflect.get(registry, 'mapAdapters');
-        if (adaptersMap instanceof Map) {
-            const found: unknown = adaptersMap.get(name);
-            if (isMapAdapterLike(found)) {
-                return found;
-            }
-        }
-        const componentsMap = Reflect.get(registry, 'components');
-        if (componentsMap instanceof Map) {
-            const keyed: unknown = componentsMap.get('map-adapter');
-            if (isMapAdapterLike(keyed)) {
-                return keyed;
-            }
-        }
-    }
-    return getMapAdapter(name);
+    return registry?.resolveMapAdapter(name) ?? getMapAdapter(name);
 }
