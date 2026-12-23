@@ -284,7 +284,6 @@ function handleTabKeydown(event: KeyboardEvent): void {
                             : disabled
                               ? 'border-fb-border-subtle'
                               : 'border-fb-border',
-                        disabled && 'cursor-not-allowed',
                         disabled || readonly ? 'bg-fb-surface-muted/60' : 'bg-fb-surface',
                     )
                 "
