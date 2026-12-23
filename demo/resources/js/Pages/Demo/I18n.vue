@@ -9,10 +9,17 @@ import {
     type TextDirection,
 } from '@eidos/laravel-forms';
 import { Head } from '@inertiajs/vue3';
-import { computed, shallowRef, useId } from 'vue';
+import { computed, shallowRef, useId, watch } from 'vue';
 import DemoLayout from '../../Layouts/DemoLayout.vue';
 
 defineOptions({ layout: DemoLayout });
+
+interface ServerLocaleOption {
+    code: string;
+    endonym?: string;
+    label?: string;
+    dir?: TextDirection;
+}
 
 interface LocalizedCopy {
     dir: TextDirection;
@@ -32,6 +39,11 @@ const props = defineProps<{
     form?: FormSchema | null;
     i18n?: I18nSchema | null;
     translations?: Record<string, LocalizedCopy> | null;
+    activeLocale?: string | null;
+    dir?: TextDirection | null;
+    availableLocales?: ServerLocaleOption[] | null;
+    rtlLocales?: string[] | null;
+    overlay?: Record<string, string> | null;
 }>();
 
 const DEFAULT_LOCALES: readonly LocaleOption[] = [
@@ -56,6 +68,19 @@ const ENGLISH_COPY: LocalizedCopy = {
 
 const DEFAULT_COPY: Readonly<Record<string, LocalizedCopy>> = {
     en: ENGLISH_COPY,
+    es: {
+        dir: 'ltr',
+        title: 'Solicitud de servicio',
+        subtitle: 'Todos los márgenes y alineaciones usan propiedades CSS lógicas para admitir LTR y RTL.',
+        nameLabel: 'Nombre completo',
+        namePlaceholder: 'Sofía Morales',
+        emailLabel: 'Correo electrónico',
+        notesLabel: 'Contexto adicional',
+        submitLabel: 'Enviar solicitud',
+        submittedNotice: 'Envío de vista previa registrado en español (LTR).',
+        dateLabel: 'Fecha formateada',
+        amountLabel: 'Importe formateado',
+    },
     fr: {
         dir: 'ltr',
         title: 'Demande de service',
@@ -86,12 +111,32 @@ const DEFAULT_COPY: Readonly<Record<string, LocalizedCopy>> = {
 
 const idBase = useId();
 const availableLocales = computed<LocaleOption[]>(() => {
+    if (props.availableLocales && props.availableLocales.length > 1) {
+        const mapped: LocaleOption[] = [];
+        for (const entry of props.availableLocales) {
+            if (!isValidLocaleCode(entry.code)) {
+                continue;
+            }
+            mapped.push({
+                code: entry.code,
+                endonym: entry.endonym ?? entry.label ?? entry.code,
+            });
+        }
+        if (mapped.length > 1) {
+            return mapped;
+        }
+    }
     const raw = props.i18n?.available ?? props.form?.i18n?.available;
     return raw && raw.length > 1 ? raw : [...DEFAULT_LOCALES];
 });
 
+const localeSummary = computed<string>(() =>
+    availableLocales.value.map((option) => option.endonym).join(', '),
+);
+
 const initialLocale = computed<string>(() => {
-    const candidate = props.i18n?.locale ?? props.form?.i18n?.locale ?? 'en';
+    const candidate =
+        props.activeLocale ?? props.i18n?.locale ?? props.form?.i18n?.locale ?? 'en';
     return isValidLocaleCode(candidate) ? candidate : 'en';
 });
 
@@ -101,15 +146,74 @@ const sampleEmail = shallowRef<string>('');
 const sampleNotes = shallowRef<string>('');
 const submitAnnouncement = shallowRef<string>('');
 
-const activeCopy = computed<LocalizedCopy>(() => {
-    const custom = props.translations?.[activeLocale.value];
-    if (custom) {
-        return custom;
+watch(
+    () => props.activeLocale,
+    (next) => {
+        if (next && isValidLocaleCode(next)) {
+            activeLocale.value = next;
+            submitAnnouncement.value = '';
+        }
+    },
+);
+
+const activeOverlay = computed<Record<string, string> | null>(() => {
+    if (!props.overlay) {
+        return null;
     }
-    return DEFAULT_COPY[activeLocale.value] ?? ENGLISH_COPY;
+    if (props.activeLocale && activeLocale.value !== props.activeLocale) {
+        return null;
+    }
+    return props.overlay;
 });
 
-const activeDir = computed<TextDirection>(() => activeCopy.value.dir);
+const overlayEntries = computed<Array<[string, string]>>(() =>
+    activeOverlay.value ? Object.entries(activeOverlay.value) : [],
+);
+
+const activeCopy = computed<LocalizedCopy>(() => {
+    const custom = props.translations?.[activeLocale.value];
+    const base = custom ?? DEFAULT_COPY[activeLocale.value] ?? ENGLISH_COPY;
+    const overlay = activeOverlay.value;
+    if (!overlay) {
+        return base;
+    }
+    const formKey = props.form?.id ?? 'i18n-showcase-form';
+    const prefix = `forms.${formKey}`;
+    return {
+        ...base,
+        nameLabel: overlay[`${prefix}.fields.full_name.label`] ?? base.nameLabel,
+        namePlaceholder:
+            overlay[`${prefix}.fields.full_name.placeholder`] ?? base.namePlaceholder,
+        emailLabel: overlay[`${prefix}.fields.email.label`] ?? base.emailLabel,
+        notesLabel: overlay[`${prefix}.fields.message.label`] ?? base.notesLabel,
+        submitLabel: overlay[`${prefix}.actions.submit.label`] ?? base.submitLabel,
+    };
+});
+
+const activeDir = computed<TextDirection>(() => {
+    if (
+        props.activeLocale === activeLocale.value &&
+        (props.dir === 'ltr' || props.dir === 'rtl')
+    ) {
+        return props.dir;
+    }
+    const serverOption = props.availableLocales?.find(
+        (entry) => entry.code === activeLocale.value,
+    );
+    if (serverOption?.dir === 'ltr' || serverOption?.dir === 'rtl') {
+        return serverOption.dir;
+    }
+    if (props.rtlLocales?.includes(activeLocale.value)) {
+        return 'rtl';
+    }
+    if (
+        props.i18n?.locale === activeLocale.value &&
+        (props.i18n.dir === 'ltr' || props.i18n.dir === 'rtl')
+    ) {
+        return props.i18n.dir;
+    }
+    return activeCopy.value.dir;
+});
 
 const formattedDate = computed<string>(() => {
     try {
@@ -125,7 +229,8 @@ const formattedAmount = computed<string>(() => {
     try {
         return new Intl.NumberFormat(activeLocale.value, {
             style: 'currency',
-            currency: activeLocale.value === 'fr' ? 'EUR' : 'USD',
+            currency:
+                activeLocale.value === 'fr' || activeLocale.value === 'es' ? 'EUR' : 'USD',
         }).format(12450.5);
     } catch {
         return '12450.50';
@@ -155,7 +260,7 @@ function handlePreviewSubmit(): void {
                     i18n &amp; RTL
                 </h1>
                 <p class="max-w-2xl text-sm leading-relaxed text-slate-600 dark:text-slate-400">
-                    Switch between English (LTR), French (LTR), and Arabic (RTL) via
+                    Switch between {{ localeSummary }} via
                     <code class="font-mono text-xs">FormLocaleSwitcher</code> to inspect directional
                     mirroring and locale-aware number and date formatting.
                 </p>
@@ -296,6 +401,25 @@ function handlePreviewSubmit(): void {
                     </p>
                 </div>
             </form>
+
+            <details
+                v-if="overlayEntries.length > 0"
+                class="rounded-[var(--radius-fb-input)] border border-fb-border-subtle bg-white p-3 text-xs dark:border-slate-800 dark:bg-slate-900"
+            >
+                <summary class="cursor-pointer font-medium text-slate-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:text-slate-300">
+                    Active overlay strings ({{ overlayEntries.length }})
+                </summary>
+                <dl class="mt-2 divide-y divide-slate-100 dark:divide-slate-800">
+                    <div
+                        v-for="[key, value] in overlayEntries"
+                        :key="key"
+                        class="flex flex-wrap items-baseline justify-between gap-2 py-1.5"
+                    >
+                        <dt class="font-mono text-slate-600 dark:text-slate-400">{{ key }}</dt>
+                        <dd class="font-medium text-slate-900 dark:text-slate-100">{{ value }}</dd>
+                    </div>
+                </dl>
+            </details>
         </section>
     </div>
 </template>
