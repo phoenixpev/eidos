@@ -1,0 +1,80 @@
+{
+  "name": "computed-var",
+  "description": "Computed variable aggregated from wildcard repeater field feeding condition.visible and piping edges.",
+  "schema": {
+    "id": "graph-computed-var",
+    "version": 1,
+    "schema": [
+      {
+        "nodeType": "container",
+        "component": "repeater",
+        "name": "line_items",
+        "path": "line_items",
+        "label": "Line items",
+        "description": null,
+        "icon": null,
+        "columnSpan": null,
+        "columnStart": null,
+        "disabled": false,
+        "readonly": false,
+        "conditions": { "visible": null, "disabled": null, "readonly": null },
+        "props": {},
+        "children": [
+          {
+            "nodeType": "field",
+            "component": "number",
+            "name": "amount",
+            "path": "amount",
+            "label": "Amount",
+            "conditions": { "visible": null, "disabled": null, "readonly": null, "required": null, "fetch": null },
+            "overrides": [],
+            "props": {},
+            "options": [],
+            "remote": null
+          }
+        ]
+      },
+      {
+        "nodeType": "field",
+        "component": "text",
+        "name": "approval_note",
+        "path": "approval_note",
+        "label": "Approval note",
+        "hint": "Total {{ $estimated_total | fallback: \"0\" }} requires approval",
+        "conditions": {
+          "visible": { "op": "gt", "field": "$estimated_total", "value": 1000 },
+          "disabled": null,
+          "readonly": null,
+          "required": null,
+          "fetch": null
+        },
+        "overrides": [],
+        "props": {},
+        "options": [],
+        "remote": null
+      }
+    ],
+    "computedVariables": [
+      {
+        "name": "estimated_total",
+        "expression": "sum(line_items.*.amount)",
+        "dependencies": { "fields": ["line_items.*.amount"], "variables": [] }
+      }
+    ],
+    "serverConditions": {}
+  },
+  "expected": {
+    "nodes": [
+      { "id": "$estimated_total", "type": "computed", "label": "$estimated_total" },
+      { "id": "approval_note", "type": "field", "label": "Approval note" },
+      { "id": "container:line_items", "type": "container", "label": "Line items" },
+      { "id": "line_items.*.amount", "type": "field", "label": "Amount" }
+    ],
+    "edges": [
+      { "from": "$estimated_total", "to": "approval_note", "kind": "condition.visible" },
+      { "from": "$estimated_total", "to": "approval_note", "kind": "piping" },
+      { "from": "line_items.*.amount", "to": "$estimated_total", "kind": "formula" }
+    ],
+    "cycles": []
+  }
+}
