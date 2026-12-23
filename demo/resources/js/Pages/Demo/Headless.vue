@@ -17,13 +17,27 @@ import DemoLayout from '../../Layouts/DemoLayout.vue';
 
 defineOptions({ layout: DemoLayout });
 
+interface SchemaPreviewSummary {
+    id: string;
+    fieldCount: number;
+    botDetection?: string;
+    guest?: boolean;
+}
+
 const props = defineProps<{
     form?: FormSchema | null;
+    formKey?: string | null;
+    headlessEnabled?: boolean;
+    apiPrefix?: string | null;
+    endpoints?: Record<string, string> | null;
+    curlExamples?: Record<string, string> | null;
+    schemaPreview?: SchemaPreviewSummary | null;
     sampleFormula?: string | null;
     initialState?: Record<string, unknown> | null;
 }>();
 
 const idBase = useId();
+const formulaErrorId = `${idBase}-formula-error`;
 const subtotal = shallowRef<number>(
     typeof props.initialState?.subtotal === 'number' ? props.initialState.subtotal : 240,
 );
@@ -124,6 +138,12 @@ const ruleResults = computed(() =>
 );
 
 const limitEntries = computed(() => Object.entries(ENGINE_LIMITS));
+const endpointEntries = computed<Array<[string, string]>>(() =>
+    props.endpoints ? Object.entries(props.endpoints) : [],
+);
+const curlEntries = computed<Array<[string, string]>>(() =>
+    props.curlExamples ? Object.entries(props.curlExamples) : [],
+);
 </script>
 
 <template>
@@ -219,7 +239,7 @@ const limitEntries = computed(() => Object.entries(ENGINE_LIMITS));
                     </div>
                 </div>
 
-                <label class="flex cursor-pointer items-center gap-2 pt-1 text-sm text-slate-800 dark:text-slate-200">
+                <label class="fb-touch-target flex cursor-pointer items-center gap-2 pt-1 text-sm text-slate-800 dark:text-slate-200">
                     <input
                         v-model="isVip"
                         type="checkbox"
@@ -251,12 +271,15 @@ const limitEntries = computed(() => Object.entries(ENGINE_LIMITS));
                         :id="`${idBase}-formula`"
                         v-model="formulaInput"
                         type="text"
+                        :aria-invalid="formulaOutcome.error ? 'true' : undefined"
+                        :aria-describedby="formulaOutcome.error ? formulaErrorId : undefined"
                         class="w-full rounded-[var(--radius-fb-input)] border border-slate-300 bg-white px-3 py-2 font-mono text-xs text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100"
                     />
                 </div>
 
                 <div
                     v-if="formulaOutcome.error"
+                    :id="formulaErrorId"
                     role="alert"
                     class="rounded-[var(--radius-fb-input)] border border-fb-danger/40 bg-fb-danger/10 px-3 py-2 text-xs text-fb-danger"
                 >
@@ -363,6 +386,80 @@ const limitEntries = computed(() => Object.entries(ENGINE_LIMITS));
                 </ul>
             </section>
         </div>
+
+        <section
+            v-if="endpointEntries.length > 0 || curlEntries.length > 0"
+            aria-labelledby="headless-api-heading"
+            class="space-y-4 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+        >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="space-y-1">
+                    <h2
+                        id="headless-api-heading"
+                        class="text-base font-semibold text-slate-900 dark:text-slate-100"
+                    >
+                        Headless JSON API endpoints
+                    </h2>
+                    <p class="text-xs text-slate-600 dark:text-slate-400">
+                        <template v-if="props.formKey">
+                            Form <code class="font-mono text-slate-900 dark:text-slate-100">{{ props.formKey }}</code>
+                        </template>
+                        <template v-if="props.apiPrefix">
+                            · Prefix <code class="font-mono text-slate-900 dark:text-slate-100">{{ props.apiPrefix }}</code>
+                        </template>
+                        <template v-if="props.schemaPreview">
+                            · {{ props.schemaPreview.fieldCount }} fields
+                            <template v-if="props.schemaPreview.botDetection">
+                                · bot detection: <code class="font-mono">{{ props.schemaPreview.botDetection }}</code>
+                            </template>
+                            <template v-if="props.schemaPreview.guest !== undefined">
+                                · {{ props.schemaPreview.guest ? 'guest enabled' : 'auth required' }}
+                            </template>
+                        </template>
+                    </p>
+                </div>
+                <span
+                    class="rounded-full border px-2.5 py-0.5 text-xs font-medium"
+                    :class="
+                        props.headlessEnabled
+                            ? 'border-fb-success/50 bg-fb-success/10 text-fb-foreground'
+                            : 'border-fb-warning/50 bg-fb-warning/10 text-fb-foreground'
+                    "
+                >
+                    {{ props.headlessEnabled ? 'API enabled' : 'API disabled' }}
+                </span>
+            </div>
+
+            <dl
+                v-if="endpointEntries.length > 0"
+                class="divide-y divide-slate-100 text-xs dark:divide-slate-800"
+            >
+                <div
+                    v-for="[name, route] in endpointEntries"
+                    :key="name"
+                    class="flex flex-col gap-1 py-2 sm:flex-row sm:items-center sm:justify-between sm:gap-4"
+                >
+                    <dt class="font-medium text-slate-700 dark:text-slate-300">{{ name }}</dt>
+                    <dd class="min-w-0 break-all font-mono text-slate-900 dark:text-slate-100">
+                        {{ route }}
+                    </dd>
+                </div>
+            </dl>
+
+            <div v-if="curlEntries.length > 0" class="space-y-3 pt-1">
+                <div v-for="[name, cmd] in curlEntries" :key="`curl-${name}`" class="space-y-1">
+                    <p class="text-xs font-medium text-slate-700 dark:text-slate-300">
+                        cURL example ({{ name }})
+                    </p>
+                    <pre
+                        tabindex="0"
+                        role="region"
+                        :aria-label="`cURL example for ${name}`"
+                        class="overflow-x-auto rounded-[var(--radius-fb-input)] border border-slate-200 bg-slate-50 p-3 font-mono text-xs text-slate-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-200"
+                    ><code>{{ cmd }}</code></pre>
+                </div>
+            </div>
+        </section>
 
         <section
             v-if="props.form"

@@ -18,6 +18,14 @@ defineOptions({ layout: DemoLayout });
 
 const props = defineProps<{
     form?: FormSchema | null;
+    aiEnabled?: boolean;
+    driver?: string | null;
+    piiPolicyDefault?: string | null;
+    blockedFields?: string[] | null;
+    suggestedCategories?: Array<{ value: string | number; confidence?: number }> | null;
+    extractedPreview?: Record<string, { value: unknown; confidence?: number }> | null;
+    consentRequired?: boolean;
+    disclosure?: string | null;
     providerName?: string | null;
     disclosureText?: string | null;
     noticeUrl?: string | null;
@@ -83,7 +91,13 @@ const SAMPLE_META: AiExtractionMeta = {
     blockedPaths: ['tax_registration_id'],
 };
 
-const resolvedProvider = computed<string>(() => props.providerName ?? 'Local demo simulator');
+const resolvedProvider = computed<string>(
+    () => props.driver ?? props.providerName ?? 'Local demo simulator',
+);
+const resolvedDisclosure = computed<string | null>(
+    () => props.disclosure ?? props.disclosureText ?? null,
+);
+const resolvedConsentRequired = computed<boolean>(() => props.consentRequired ?? true);
 
 function appendAudit(entry: string): void {
     auditLog.value = [`${new Date().toLocaleTimeString()} — ${entry}`, ...auditLog.value.slice(0, 7)];
@@ -195,8 +209,16 @@ function handleCancelExtraction(): void {
             role="note"
             class="rounded-lg border border-fb-border-subtle bg-white px-4 py-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
         >
-            Simulated local preview: clicking Suggest or opening Review extraction does not send
-            data to an external AI provider.
+            {{
+                resolvedDisclosure ??
+                'Simulated local preview: clicking Suggest or opening Review extraction does not send data to an external AI provider.'
+            }}
+            <template v-if="props.piiPolicyDefault">
+                · PII policy default: <code class="font-mono">{{ props.piiPolicyDefault }}</code>.
+            </template>
+            <template v-if="props.blockedFields && props.blockedFields.length > 0">
+                · Blocked fields: <code class="font-mono">{{ props.blockedFields.join(', ') }}</code>.
+            </template>
         </div>
 
         <section
@@ -212,7 +234,7 @@ function handleCancelExtraction(): void {
             <FormAiConsentNotice
                 :accepted="consentAccepted"
                 :provider-name="resolvedProvider"
-                :disclosure-text="props.disclosureText ?? null"
+                :disclosure-text="resolvedDisclosure"
                 :notice-url="props.noticeUrl ?? null"
                 @update:accepted="consentAccepted = $event"
             />
@@ -266,10 +288,10 @@ function handleCancelExtraction(): void {
                     :suggestions="suggestions"
                     :state="suggestionState"
                     button-label="Suggest category"
-                    :consent-required="true"
+                    :consent-required="resolvedConsentRequired"
                     :consent-accepted="consentAccepted"
                     :provider-name="resolvedProvider"
-                    :disclosure-text="props.disclosureText ?? null"
+                    :disclosure-text="resolvedDisclosure"
                     :notice-url="props.noticeUrl ?? null"
                     :last-applied-value="lastAppliedCategory"
                     @suggest="handleSuggest"
@@ -343,10 +365,10 @@ function handleCancelExtraction(): void {
             :proposals="SAMPLE_PROPOSALS"
             :selected-paths="selectedPaths"
             :meta="SAMPLE_META"
-            :consent-required="true"
+            :consent-required="resolvedConsentRequired"
             :consent-accepted="consentAccepted"
             :provider-name="resolvedProvider"
-            :disclosure-text="props.disclosureText ?? null"
+            :disclosure-text="resolvedDisclosure"
             :notice-url="props.noticeUrl ?? null"
             @update:open="reviewDialogOpen = $event"
             @update:consent-accepted="consentAccepted = $event"

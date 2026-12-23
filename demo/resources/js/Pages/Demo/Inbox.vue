@@ -203,6 +203,35 @@ function readConflictValue(
     return fallback;
 }
 
+const EMPTY_FILTERS: Record<string, unknown> = Object.freeze({});
+
+function readInitialFallbackFilters(): Record<string, unknown> {
+    if (typeof window === 'undefined' || !window.location?.search) {
+        return EMPTY_FILTERS;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const filters: Record<string, unknown> = {};
+    const statuses = [...params.getAll('status'), ...params.getAll('status[]')].filter(
+        (entry) => entry.length > 0,
+    );
+    if (statuses.length > 0) {
+        filters.status = statuses;
+    }
+    for (const key of ['q', 'from', 'to', 'sort', 'dir', 'page', 'overdue', 'assigned'] as const) {
+        const val = params.get(key);
+        if (val !== null && val.length > 0) {
+            filters[key] = val;
+        }
+    }
+    return Object.freeze(filters);
+}
+
+// Stable reference across props.inbox undefined -> null transitions so useSubmissionInbox
+// does not reset active status tabs on partial reloads that omit `inbox`.
+const stableFallbackFilters = readInitialFallbackFilters();
+
+const serverInbox = computed<InboxPageProps | null>(() => props.inbox ?? null);
+
 const hasControllerMetadata = computed<boolean>(() =>
     Boolean(
         props.formKey ||
@@ -213,8 +242,15 @@ const hasControllerMetadata = computed<boolean>(() =>
 );
 
 const effectiveInbox = computed<InboxPageProps>(() => {
-    if (props.inbox) {
-        return props.inbox;
+    const incoming = serverInbox.value;
+    if (incoming) {
+        if (incoming.filters && typeof incoming.filters === 'object' && !Array.isArray(incoming.filters)) {
+            return incoming;
+        }
+        return {
+            ...incoming,
+            filters: EMPTY_FILTERS,
+        };
     }
     if (!hasControllerMetadata.value) {
         return EMPTY_INBOX;
@@ -266,7 +302,7 @@ const effectiveInbox = computed<InboxPageProps>(() => {
         },
         columns: [],
         statuses: statusOptions,
-        filters: {},
+        filters: stableFallbackFilters,
         submissions: {
             data: rows,
             meta: {
@@ -281,10 +317,10 @@ const effectiveInbox = computed<InboxPageProps>(() => {
 });
 
 const usingFallbackInbox = computed<boolean>(
-    () => !props.inbox && !hasControllerMetadata.value,
+    () => !serverInbox.value && !hasControllerMetadata.value,
 );
 const usingControllerMetadata = computed<boolean>(
-    () => !props.inbox && hasControllerMetadata.value,
+    () => !serverInbox.value && hasControllerMetadata.value,
 );
 const safeAdminInboxUrl = computed<string | null>(() =>
     props.adminEnabled ? sanitizeSameOriginUrl(props.adminInboxUrl) : null,
@@ -452,7 +488,7 @@ function handleConflictDiscard(): void {
 <template>
     <Head title="Inbox & lifecycle" />
 
-    <div class="space-y-8">
+    <div class="min-w-0 space-y-8">
         <div
             v-if="usingFallbackInbox"
             role="note"
@@ -467,8 +503,8 @@ function handleConflictDiscard(): void {
             role="note"
             class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-fb-border-subtle bg-white px-4 py-3 text-xs text-slate-600 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400"
         >
-            <span>
-                Form <code class="font-mono text-slate-900 dark:text-slate-100">{{ effectiveInbox.form.key }}</code>
+            <span class="min-w-0">
+                Form <code class="break-all font-mono text-slate-900 dark:text-slate-100">{{ effectiveInbox.form.key }}</code>
                 <template v-if="props.workflow">
                     · Workflow "{{ props.workflow.name }}"
                     ({{ props.workflow.states?.length ?? props.statuses?.length ?? 0 }} states,
@@ -490,30 +526,39 @@ function handleConflictDiscard(): void {
             </a>
         </div>
 
-        <FormSubmissionInbox
-            :inbox="effectiveInbox"
-            :reload-url="props.reloadUrl ?? undefined"
-            :export-endpoint="props.exportEndpoint ?? undefined"
-        >
-            <template #toolbar>
-                <FormBlankPrintButton
-                    v-if="props.blankPrintUrl"
-                    :url="props.blankPrintUrl"
-                />
-                <span class="rounded-full border border-fb-border-subtle bg-fb-surface-muted px-2.5 py-1 text-xs font-medium text-fb-muted">
-                    Wave 4F showcase
-                </span>
-            </template>
-            <template #empty>
-                No submissions match the current filters. Submit a demo form or connect backend
-                submission storage to inspect live rows, timelines, and exports.
-            </template>
-        </FormSubmissionInbox>
+        <div class="min-w-0 overflow-x-auto px-0.5 py-0.5">
+            <FormSubmissionInbox
+                :inbox="effectiveInbox"
+                :reload-url="props.reloadUrl ?? undefined"
+                :export-endpoint="props.exportEndpoint ?? undefined"
+            >
+                <template #toolbar>
+                    <a
+                        v-if="serverInbox && safeAdminInboxUrl"
+                        :href="safeAdminInboxUrl"
+                        class="fb-touch-target inline-flex items-center rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-xs font-medium text-fb-foreground hover:bg-fb-surface-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                    >
+                        Open admin inbox
+                    </a>
+                    <FormBlankPrintButton
+                        v-if="props.blankPrintUrl"
+                        :url="props.blankPrintUrl"
+                    />
+                    <span class="rounded-full border border-fb-border-subtle bg-fb-surface-muted px-2.5 py-1 text-xs font-medium text-fb-muted">
+                        Wave 4F showcase
+                    </span>
+                </template>
+                <template #empty>
+                    No submissions match the current filters. Submit a demo form or connect backend
+                    submission storage to inspect live rows, timelines, and exports.
+                </template>
+            </FormSubmissionInbox>
+        </div>
 
-        <div class="grid grid-cols-1 gap-6 border-t border-slate-200 pt-8 lg:grid-cols-2 dark:border-slate-800">
+        <div class="grid min-w-0 grid-cols-1 gap-6 border-t border-slate-200 pt-8 lg:grid-cols-2 dark:border-slate-800">
             <section
                 aria-labelledby="filter-presets-heading"
-                class="space-y-4 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+                class="min-w-0 space-y-4 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
             >
                 <div class="space-y-1">
                     <h2
@@ -547,8 +592,6 @@ function handleConflictDiscard(): void {
 
                 <p
                     v-if="presetAnnouncement"
-                    role="status"
-                    aria-live="polite"
                     class="text-xs text-slate-600 dark:text-slate-400"
                 >
                     {{ presetAnnouncement }}
@@ -557,7 +600,7 @@ function handleConflictDiscard(): void {
 
             <section
                 aria-labelledby="conflict-resolution-heading"
-                class="space-y-4 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+                class="min-w-0 space-y-4 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
             >
                 <div class="space-y-1">
                     <h2

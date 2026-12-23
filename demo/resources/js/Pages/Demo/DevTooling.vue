@@ -11,16 +11,47 @@ import {
     type FieldSchema,
     type FormSchema,
 } from '@eidos/laravel-forms';
-import { Head } from '@inertiajs/vue3';
-import { computed, shallowRef, useTemplateRef } from 'vue';
+import { Head, router } from '@inertiajs/vue3';
+import { computed, onBeforeUnmount, shallowRef, useTemplateRef, watch } from 'vue';
 import DemoLayout from '../../Layouts/DemoLayout.vue';
 
 defineOptions({ layout: DemoLayout });
 
 type DevTabId = 'graph' | 'playground' | 'inspector';
 
+interface SnapshotSummary {
+    formKey: string;
+    version: number;
+    schemaHash: string;
+    variant?: string | null;
+}
+
+interface ServerDependencyGraph {
+    nodes: unknown[];
+    edges: unknown[];
+    cycles: unknown[];
+}
+
+interface DevPersonaOption {
+    key: string;
+    label: string;
+    canSeeInternalNotes?: boolean;
+}
+
+interface PersonaPreviewResult {
+    persona: string;
+    visibleFields: string[];
+    hiddenFields: string[];
+}
+
 const props = defineProps<{
     form?: FormSchema | null;
+    snapshot?: SnapshotSummary | null;
+    graph?: ServerDependencyGraph | null;
+    personas?: DevPersonaOption[] | null;
+    activePersona?: string | null;
+    previewResult?: PersonaPreviewResult | null;
+    devEnabled?: boolean;
     playground?: PlaygroundPayload | null;
 }>();
 
@@ -266,10 +297,28 @@ const DEFAULT_PLAYGROUND: PlaygroundPayload = {
 
 const activeTab = shallowRef<DevTabId>('graph');
 const selectedNodeId = shallowRef<string | null>(null);
+const selectedPersona = shallowRef<string>(props.activePersona ?? props.personas?.[0]?.key ?? 'guest');
+const isSwitchingPersona = shallowRef<boolean>(false);
+const personaError = shallowRef<string | null>(null);
 const formRef = useTemplateRef<InstanceType<typeof FormRenderer>>('formRef');
 const graphTabRef = useTemplateRef<HTMLButtonElement>('graphTabEl');
 const playgroundTabRef = useTemplateRef<HTMLButtonElement>('playgroundTabEl');
 const inspectorTabRef = useTemplateRef<HTMLButtonElement>('inspectorTabEl');
+let disposed = false;
+let activePersonaRequestId = 0;
+
+onBeforeUnmount(() => {
+    disposed = true;
+});
+
+watch(
+    () => props.activePersona,
+    (next) => {
+        if (next) {
+            selectedPersona.value = next;
+        }
+    },
+);
 
 const effectiveForm = computed<FormSchema>(() => props.form ?? DEFAULT_FORM);
 const inspectorHostForm = computed<FormSchema>(() => ({
@@ -285,7 +334,58 @@ const inspectorHostForm = computed<FormSchema>(() => ({
 const effectivePlayground = computed<PlaygroundPayload>(
     () => props.playground ?? DEFAULT_PLAYGROUND,
 );
-const usingFallback = computed<boolean>(() => !props.form || !props.playground);
+const hasServerMetadata = computed<boolean>(() =>
+    Boolean(
+        props.snapshot ||
+            props.graph ||
+            (props.personas && props.personas.length > 0) ||
+            props.previewResult,
+    ),
+);
+const usingFallback = computed<boolean>(
+    () => !props.form && !hasServerMetadata.value && !props.playground,
+);
+
+function selectPersona(key: string): void {
+    if (key === selectedPersona.value) {
+        return;
+    }
+    const previous = selectedPersona.value;
+    personaError.value = null;
+    selectedPersona.value = key;
+    if (typeof window === 'undefined') {
+        return;
+    }
+    activePersonaRequestId += 1;
+    const requestId = activePersonaRequestId;
+    isSwitchingPersona.value = true;
+    router.get(
+        window.location.pathname,
+        { persona: key },
+        {
+            preserveState: true,
+            preserveScroll: true,
+            replace: true,
+            only: ['activePersona', 'previewResult'],
+            onSuccess: () => {
+                if (!disposed && requestId === activePersonaRequestId && props.activePersona) {
+                    selectedPersona.value = props.activePersona;
+                }
+            },
+            onError: () => {
+                if (!disposed && requestId === activePersonaRequestId) {
+                    selectedPersona.value = previous;
+                    personaError.value = `Could not load preview for persona "${key}".`;
+                }
+            },
+            onFinish: () => {
+                if (!disposed && requestId === activePersonaRequestId) {
+                    isSwitchingPersona.value = false;
+                }
+            },
+        },
+    );
+}
 
 const TAB_ORDER: readonly DevTabId[] = ['graph', 'playground', 'inspector'];
 
@@ -345,6 +445,86 @@ function handleNodeSelected(payload: GraphNodeSelectedEventPayload): void {
             Using a built-in sample schema and field registry because no backend dev-tooling props
             were supplied for this request.
         </div>
+
+        <section
+            v-if="hasServerMetadata"
+            aria-label="Server snapshot and persona preview"
+            class="space-y-4 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+        >
+            <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+                <div v-if="props.snapshot" class="space-y-1">
+                    <p class="text-xs font-medium text-slate-500 dark:text-slate-400">Schema snapshot</p>
+                    <p class="font-mono text-xs font-semibold text-slate-900 dark:text-slate-100">
+                        {{ props.snapshot.formKey }} · v{{ props.snapshot.version }}
+                    </p>
+                    <p
+                        class="truncate font-mono text-[11px] text-slate-600 dark:text-slate-400"
+                        :title="props.snapshot.schemaHash"
+                    >
+                        hash: {{ props.snapshot.schemaHash }}
+                    </p>
+                </div>
+
+                <div v-if="props.graph" class="space-y-1">
+                    <p class="text-xs font-medium text-slate-500 dark:text-slate-400">Server graph analysis</p>
+                    <p class="text-xs font-semibold tabular-nums text-slate-900 dark:text-slate-100">
+                        {{ props.graph.nodes.length }} nodes · {{ props.graph.edges.length }} edges ·
+                        {{ props.graph.cycles.length }} cycles
+                    </p>
+                    <p class="text-[11px] text-slate-600 dark:text-slate-400">
+                        {{ props.devEnabled ? 'Preview-as-subject enabled' : 'Preview-as-subject disabled in config' }}
+                    </p>
+                </div>
+
+                <div v-if="props.personas && props.personas.length > 0" class="space-y-1.5">
+                    <p class="text-xs font-medium text-slate-500 dark:text-slate-400">Preview persona</p>
+                    <div
+                        role="group"
+                        aria-label="Preview persona"
+                        :aria-busy="isSwitchingPersona ? 'true' : undefined"
+                        class="flex flex-wrap gap-1.5"
+                    >
+                        <button
+                            v-for="persona in props.personas"
+                            :key="persona.key"
+                            type="button"
+                            :aria-pressed="selectedPersona === persona.key"
+                            class="fb-touch-target rounded-[var(--radius-fb-input)] border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                            :class="
+                                selectedPersona === persona.key
+                                    ? 'border-fb-primary bg-fb-primary text-fb-primary-foreground'
+                                    : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700'
+                            "
+                            @click="selectPersona(persona.key)"
+                        >
+                            {{ persona.label }}
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <p
+                v-if="personaError"
+                role="alert"
+                class="rounded-[var(--radius-fb-input)] border border-fb-danger/40 bg-fb-danger/10 px-3 py-2 text-xs text-fb-danger"
+            >
+                {{ personaError }}
+            </p>
+
+            <div
+                v-if="props.previewResult"
+                class="flex flex-wrap gap-x-6 gap-y-2 border-t border-slate-100 pt-3 text-xs dark:border-slate-800"
+            >
+                <p class="text-slate-700 dark:text-slate-300">
+                    <span class="font-medium text-slate-900 dark:text-slate-100">Visible ({{ props.previewResult.persona }}):</span>
+                    <span class="font-mono"> {{ props.previewResult.visibleFields.join(', ') || 'none' }}</span>
+                </p>
+                <p class="text-slate-700 dark:text-slate-300">
+                    <span class="font-medium text-slate-900 dark:text-slate-100">Hidden:</span>
+                    <span class="font-mono"> {{ props.previewResult.hiddenFields.join(', ') || 'none' }}</span>
+                </p>
+            </div>
+        </section>
 
         <div
             role="tablist"
@@ -436,8 +616,14 @@ function handleNodeSelected(payload: GraphNodeSelectedEventPayload): void {
             id="dev-panel-playground"
             role="tabpanel"
             aria-labelledby="dev-tab-playground"
-            class="rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
+            class="space-y-3 rounded-lg border border-slate-200 bg-white p-5 dark:border-slate-800 dark:bg-slate-900"
         >
+            <p
+                v-if="!props.playground"
+                class="text-xs text-slate-600 dark:text-slate-400"
+            >
+                Showing representative playground controls (text, select, toggle) for local exploration.
+            </p>
             <FieldPlayground :payload="effectivePlayground" />
         </section>
 
