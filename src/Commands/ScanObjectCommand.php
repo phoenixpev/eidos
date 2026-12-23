@@ -87,7 +87,9 @@ final class ScanObjectCommand extends Command
                     hash_update($hashContext, $chunk);
                 }
             } finally {
-                fclose($stream);
+                if (is_resource($stream)) {
+                    fclose($stream);
+                }
             }
 
             $sha256 = strtolower(hash_final($hashContext));
@@ -129,7 +131,8 @@ final class ScanObjectCommand extends Command
             ScanStatus::Clean => $this->reportClean(),
             ScanStatus::Skipped => $this->reportSkipped(),
             ScanStatus::Infected => $this->reportInfected(),
-            ScanStatus::Error, ScanStatus::Unscannable => self::FAILURE,
+            ScanStatus::Error => $this->reportError(),
+            ScanStatus::Unscannable => $this->reportUnscannable(),
         };
     }
 
@@ -150,6 +153,20 @@ final class ScanObjectCommand extends Command
     private function reportInfected(): int
     {
         $this->error('Result: infected');
+
+        return self::FAILURE;
+    }
+
+    private function reportError(): int
+    {
+        $this->error('Result: error');
+
+        return self::FAILURE;
+    }
+
+    private function reportUnscannable(): int
+    {
+        $this->warn('Result: unscannable');
 
         return self::FAILURE;
     }

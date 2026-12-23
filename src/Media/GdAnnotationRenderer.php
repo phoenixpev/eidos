@@ -84,24 +84,34 @@ final class GdAnnotationRenderer implements AnnotationRendererContract
         }
 
         $oriented = $this->applyExifOrientation($decoded, $orientation);
+        unset($decoded);
         $canvasWidth = max(1, imagesx($oriented));
         $canvasHeight = max(1, imagesy($oriented));
-
-        $canvas = imagecreatetruecolor($canvasWidth, $canvasHeight);
-        if (! $canvas instanceof GdImage) {
-            unset($oriented);
-
-            throw AnnotationRenderFailedException::renderError('buffer_allocation_failed', 'Failed to allocate annotation canvas.');
-        }
-
         $targetMime = $this->normalizeOutputMime($format);
-        if (in_array($targetMime, ['image/png', 'image/webp'], true)) {
-            imagealphablending($canvas, false);
-            imagesavealpha($canvas, true);
-        }
 
-        imagecopy($canvas, $oriented, 0, 0, 0, 0, $canvasWidth, $canvasHeight);
-        unset($oriented);
+        if (imageistruecolor($oriented)) {
+            // Reuse truecolor GD buffer directly to avoid doubling peak RAM (~400 MB -> ~200 MB at 50 MP).
+            $canvas = $oriented;
+            if (in_array($targetMime, ['image/png', 'image/webp'], true)) {
+                imagealphablending($canvas, false);
+                imagesavealpha($canvas, true);
+            }
+        } else {
+            $canvas = imagecreatetruecolor($canvasWidth, $canvasHeight);
+            if (! $canvas instanceof GdImage) {
+                unset($oriented);
+
+                throw AnnotationRenderFailedException::renderError('buffer_allocation_failed', 'Failed to allocate annotation canvas.');
+            }
+
+            if (in_array($targetMime, ['image/png', 'image/webp'], true)) {
+                imagealphablending($canvas, false);
+                imagesavealpha($canvas, true);
+            }
+
+            imagecopy($canvas, $oriented, 0, 0, 0, 0, $canvasWidth, $canvasHeight);
+            unset($oriented);
+        }
 
         $shapeCounts = ValidAnnotationLayer::shapeCounts($normalizedLayer);
         $hasDestructive = ValidAnnotationLayer::hasDestructiveShapes($normalizedLayer);

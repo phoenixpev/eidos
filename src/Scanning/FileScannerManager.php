@@ -128,6 +128,8 @@ final class FileScannerManager extends Manager
             uploadUnknown: array_key_exists('upload_unknown', $vt) ? (bool) $vt['upload_unknown'] : false,
             maliciousThreshold: $this->positiveInt($vt['malicious_threshold'] ?? null, 1),
             timeoutSeconds: $this->positiveInt($vt['timeout_seconds'] ?? null, 15),
+            connectTimeoutSeconds: $this->positiveInt($vt['connect_timeout_seconds'] ?? null, 3),
+            maxUploadBytes: $this->positiveInt($vt['max_upload_bytes'] ?? null, 33_554_432),
         );
     }
 

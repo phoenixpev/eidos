@@ -33,6 +33,10 @@ final class VirusTotalFileScanner implements FileScannerContract
 
     private readonly int $timeoutSeconds;
 
+    private readonly int $connectTimeoutSeconds;
+
+    private readonly int $maxUploadBytes;
+
     public function __construct(
         #[SensitiveParameter]
         private readonly ?string $apiKey = null,
@@ -40,11 +44,15 @@ final class VirusTotalFileScanner implements FileScannerContract
         private readonly bool $uploadUnknown = false,
         int $maliciousThreshold = 1,
         int $timeoutSeconds = 15,
+        int $connectTimeoutSeconds = 3,
+        int $maxUploadBytes = self::LARGE_UPLOAD_LIMIT_BYTES,
     ) {
         $normalizedBase = rtrim(trim($baseUrl), '/');
         $this->baseUrl = $normalizedBase !== '' ? $normalizedBase : self::DEFAULT_BASE_URL;
         $this->maliciousThreshold = max(1, $maliciousThreshold);
         $this->timeoutSeconds = max(1, $timeoutSeconds);
+        $this->connectTimeoutSeconds = max(1, $connectTimeoutSeconds);
+        $this->maxUploadBytes = max(1, min(self::LARGE_UPLOAD_LIMIT_BYTES, $maxUploadBytes));
     }
 
     public function name(): string
@@ -54,7 +62,7 @@ final class VirusTotalFileScanner implements FileScannerContract
 
     public function maxScanBytes(): ?int
     {
-        return $this->uploadUnknown ? self::LARGE_UPLOAD_LIMIT_BYTES : null;
+        return $this->uploadUnknown ? $this->maxUploadBytes : null;
     }
 
     public function scan(ScanTarget $target): ScanResult
@@ -73,6 +81,7 @@ final class VirusTotalFileScanner implements FileScannerContract
                 'x-apikey' => $this->apiKey,
             ])
                 ->acceptJson()
+                ->connectTimeout($this->connectTimeoutSeconds)
                 ->timeout($this->timeoutSeconds)
                 ->get($this->baseUrl.'/files/'.$sha256);
         } catch (ConnectionException) {
@@ -123,6 +132,7 @@ final class VirusTotalFileScanner implements FileScannerContract
                 'x-apikey' => $this->apiKey,
             ])
                 ->acceptJson()
+                ->connectTimeout($this->connectTimeoutSeconds)
                 ->timeout($this->timeoutSeconds)
                 ->get($this->baseUrl.'/files/'.self::EICAR_SHA256);
         } catch (ConnectionException) {
@@ -155,7 +165,7 @@ final class VirusTotalFileScanner implements FileScannerContract
 
     private function uploadAndAnalyze(ScanTarget $target): ScanResult
     {
-        if ($target->size > self::LARGE_UPLOAD_LIMIT_BYTES) {
+        if ($target->size > $this->maxUploadBytes) {
             return ScanResult::unscannable('size_limit', engine: self::ENGINE);
         }
 
@@ -180,6 +190,7 @@ final class VirusTotalFileScanner implements FileScannerContract
                 'x-apikey' => $this->apiKey ?? '',
             ])
                 ->acceptJson()
+                ->connectTimeout($this->connectTimeoutSeconds)
                 ->timeout(max($this->timeoutSeconds, 60))
                 ->attach('file', $stream, 'upload.bin')
                 ->post($uploadUrl);
@@ -188,7 +199,9 @@ final class VirusTotalFileScanner implements FileScannerContract
         } catch (Throwable) {
             return ScanResult::error('upload_failed', engine: self::ENGINE);
         } finally {
-            fclose($stream);
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
         }
 
         if ($response->status() === 429) {
@@ -218,6 +231,7 @@ final class VirusTotalFileScanner implements FileScannerContract
                 'x-apikey' => $this->apiKey ?? '',
             ])
                 ->acceptJson()
+                ->connectTimeout($this->connectTimeoutSeconds)
                 ->timeout($this->timeoutSeconds)
                 ->get($this->baseUrl.'/files/upload_url');
         } catch (Throwable) {
@@ -244,6 +258,7 @@ final class VirusTotalFileScanner implements FileScannerContract
                     'x-apikey' => $this->apiKey ?? '',
                 ])
                     ->acceptJson()
+                    ->connectTimeout($this->connectTimeoutSeconds)
                     ->timeout($this->timeoutSeconds)
                     ->get($endpoint);
             } catch (ConnectionException) {
@@ -362,7 +377,9 @@ final class VirusTotalFileScanner implements FileScannerContract
         } catch (Throwable) {
             return null;
         } finally {
-            fclose($stream);
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
         }
     }
 }
