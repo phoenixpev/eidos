@@ -61,9 +61,10 @@ final class BrandingValidator
         $checks = [
             ['fg' => 'surface-foreground', 'bg' => 'surface', 'required' => $textMin],
             ['fg' => 'primary-foreground', 'bg' => 'primary', 'required' => $textMin],
+            ['fg' => 'primary', 'bg' => 'surface', 'required' => $textMin],
+            ['fg' => 'danger', 'bg' => 'surface', 'required' => $textMin],
             ['fg' => 'border', 'bg' => 'surface', 'required' => $nonTextMin],
             ['fg' => 'ring', 'bg' => 'surface', 'required' => $nonTextMin],
-            ['fg' => 'danger', 'bg' => 'surface', 'required' => $nonTextMin],
         ];
 
         $pairs = [];
@@ -123,13 +124,20 @@ final class BrandingValidator
         $surfaceLuminance = ColorParser::relativeLuminance(ColorParser::parse($surface));
         $direction = $surfaceLuminance >= 0.5 ? -1.0 : 1.0;
 
-        foreach (['primary', 'border', 'ring', 'danger'] as $uiToken) {
+        foreach ([
+            ['token' => 'primary', 'min' => $textMin],
+            ['token' => 'danger', 'min' => $textMin],
+            ['token' => 'border', 'min' => $nonTextMin],
+            ['token' => 'ring', 'min' => $nonTextMin],
+        ] as $spec) {
+            $uiToken = $spec['token'];
+            $minRatio = $spec['min'];
             $current = $resolved[$uiToken];
-            if (ColorParser::contrastRatio($current, $surface) >= $nonTextMin) {
+            if (ColorParser::contrastRatio($current, $surface) >= $minRatio) {
                 continue;
             }
 
-            $candidate = self::stepLightnessUntilContrast($current, $surface, $nonTextMin, $direction);
+            $candidate = self::stepLightnessUntilContrast($current, $surface, $minRatio, $direction);
             $nextValue = $candidate ?? $base[$uiToken];
             $resolved[$uiToken] = $nextValue;
             self::applyColor($fixed, $uiToken, $nextValue, $dark);

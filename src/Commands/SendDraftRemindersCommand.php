@@ -8,6 +8,7 @@ use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Reminders\DraftReminderPlanner;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 
 final class SendDraftRemindersCommand extends Command
 {
@@ -18,8 +19,14 @@ final class SendDraftRemindersCommand extends Command
 
     protected $description = 'Send scheduled reminders for abandoned Eidos database drafts';
 
-    public function handle(DraftReminderPlanner $planner): int
+    public function handle(DraftReminderPlanner $planner, ConfigRepository $config): int
     {
+        if ($config->get('form-builder.reminders.enabled', false) !== true) {
+            $this->warn('Form builder draft reminders are disabled (form-builder.reminders.enabled is false).');
+
+            return self::SUCCESS;
+        }
+
         $tenantFilter = null;
         $rawTenant = $this->option('tenant');
         if (is_string($rawTenant) && trim($rawTenant) !== '') {
@@ -52,7 +59,15 @@ final class SendDraftRemindersCommand extends Command
         );
 
         $prefix = $dryRun ? '[dry-run] ' : '';
-        $this->info("{$prefix}Processed {$stats['tenants']} tenant(s): {$stats['sent']} sent, {$stats['skipped']} skipped, {$stats['deferred']} deferred (quiet hours), {$stats['failed']} failed.");
+        $summary = "{$prefix}Processed {$stats['tenants']} tenant(s): {$stats['sent']} sent, {$stats['skipped']} skipped, {$stats['deferred']} deferred (quiet hours), {$stats['failed']} failed.";
+
+        if ($stats['failed'] > 0) {
+            $this->error($summary);
+
+            return self::FAILURE;
+        }
+
+        $this->info($summary);
 
         return self::SUCCESS;
     }

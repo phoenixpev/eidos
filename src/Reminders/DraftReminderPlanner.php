@@ -143,13 +143,20 @@ final class DraftReminderPlanner
             'tenants' => 0,
         ];
 
+        if ($this->config->get('form-builder.reminders.enabled', false) !== true) {
+            return $stats;
+        }
+
         $draftsTable = $this->draftsTable();
         $remindersTable = FormDraftReminder::configuredTable();
         if (! Schema::hasTable($draftsTable) || ! Schema::hasTable($remindersTable)) {
             return $stats;
         }
 
-        $configuredForms = $this->resolveFormsWithReminders();
+        // Cache optional notification log table check once per run.
+        $hasNotificationLogTable = Schema::hasTable(FormNotificationLog::configuredTable());
+
+        $configuredForms = $this->resolveFormsWithReminders($stats['failed']);
         if ($configuredForms === []) {
             return $stats;
         }
@@ -157,14 +164,16 @@ final class DraftReminderPlanner
         $cap = $maxPerRun !== null && $maxPerRun > 0
             ? $maxPerRun
             : $this->positiveIntConfig('form-builder.reminders.max_per_run', 1000);
+        $maxScanned = $this->positiveIntConfig('form-builder.reminders.max_scanned_per_run', max($cap * 5, 5000));
         $chunkSize = $this->positiveIntConfig('form-builder.reminders.chunk_size', 200);
         $defaultQuietHours = $this->defaultQuietHours();
 
         $tenants = $this->discoverTenants($draftsTable, array_keys($configuredForms), $tenantFilter, $referenceNow);
         $processed = 0;
+        $scanned = 0;
 
         foreach ($tenants as $tenantId) {
-            if ($processed >= $cap) {
+            if ($processed >= $cap || $scanned >= $maxScanned) {
                 break;
             }
 
@@ -177,13 +186,16 @@ final class DraftReminderPlanner
                 $referenceNow,
                 $chunkSize,
                 $defaultQuietHours,
+                $hasNotificationLogTable,
                 $dryRun,
                 $cap,
+                $maxScanned,
                 &$processed,
+                &$scanned,
                 &$stats,
             ): void {
                 foreach ($configuredForms as $formKey => [$form, $reminderConfig]) {
-                    if ($processed >= $cap) {
+                    if ($processed >= $cap || $scanned >= $maxScanned) {
                         return;
                     }
 
@@ -191,40 +203,70 @@ final class DraftReminderPlanner
                         continue;
                     }
 
-                    $query = $this->db->connection()
-                        ->table($draftsTable)
-                        ->where('form_key', $formKey)
-                        ->whereNotNull('last_activity_at')
-                        ->where(static function ($expiry) use ($referenceNow): void {
-                            $expiry->whereNull('expires_at')
-                                ->orWhere('expires_at', '>', $referenceNow->toDateTimeString());
-                        })
-                        ->orderBy('last_activity_at')
-                        ->orderBy('id');
-
-                    if ($tenantId === null) {
-                        $query->whereNull('tenant_id');
-                    } else {
-                        $query->where('tenant_id', $tenantId);
+                    $earliestDueCutoff = $referenceNow->sub($reminderConfig->offsetForSequence(0))->toDateTimeString();
+                    $selectColumns = [
+                        'id',
+                        'tenant_id',
+                        'form_key',
+                        'owner_key',
+                        'subject_id',
+                        'label',
+                        'version',
+                        'schema_hash',
+                        'last_active_step',
+                        'last_activity_at',
+                        'expires_at',
+                        'created_at',
+                        'updated_at',
+                        'client_timezone',
+                        'resume_url',
+                    ];
+                    if ($reminderConfig->getStopWhen() !== null) {
+                        $selectColumns[] = 'payload';
                     }
 
-                    $query->chunk($chunkSize, function ($rows) use (
-                        $tenantId,
-                        $formKey,
-                        $form,
-                        $reminderConfig,
-                        $draftsTable,
-                        $referenceNow,
-                        $defaultQuietHours,
-                        $dryRun,
-                        $cap,
-                        &$processed,
-                        &$stats,
-                    ): bool {
+                    $lastId = '';
+                    while ($processed < $cap && $scanned < $maxScanned) {
+                        $query = $this->db->connection()
+                            ->table($draftsTable)
+                            ->where('form_key', $formKey)
+                            ->whereNotNull('last_activity_at')
+                            ->where('last_activity_at', '<=', $earliestDueCutoff)
+                            ->where(static function ($expiry) use ($referenceNow): void {
+                                $expiry->whereNull('expires_at')
+                                    ->orWhere('expires_at', '>', $referenceNow->toDateTimeString());
+                            })
+                            ->orderBy('id')
+                            ->limit($chunkSize);
+
+                        if ($tenantId === null) {
+                            $query->whereNull('tenant_id');
+                        } else {
+                            $query->where('tenant_id', $tenantId);
+                        }
+
+                        if ($lastId !== '') {
+                            $query->where('id', '>', $lastId);
+                        }
+
+                        $rows = $query->get($selectColumns);
+                        if ($rows->isEmpty()) {
+                            break;
+                        }
+
+                        $prefetched = $this->prefetchChunkContext($rows->all(), $tenantId, $formKey);
+
                         foreach ($rows as $row) {
-                            if ($processed >= $cap) {
-                                return false;
+                            $rowId = property_exists($row, 'id') && is_string($row->id) ? $row->id : '';
+                            if ($rowId !== '') {
+                                $lastId = $rowId;
                             }
+
+                            if ($processed >= $cap || $scanned >= $maxScanned) {
+                                break;
+                            }
+
+                            $scanned++;
 
                             $outcome = $this->processDraftRow(
                                 row: $row,
@@ -235,6 +277,8 @@ final class DraftReminderPlanner
                                 draftsTable: $draftsTable,
                                 now: $referenceNow,
                                 defaultQuietHours: $defaultQuietHours,
+                                prefetched: $prefetched,
+                                hasNotificationLogTable: $hasNotificationLogTable,
                                 dryRun: $dryRun,
                             );
 
@@ -246,26 +290,103 @@ final class DraftReminderPlanner
                             }
                         }
 
-                        return true;
-                    });
+                        if ($rows->count() < $chunkSize) {
+                            break;
+                        }
+                    }
                 }
             });
         }
 
-        Log::info('form_builder.reminders.run_completed', [
+        $logContext = [
             'dry_run' => $dryRun,
-            'tenant_filter' => $tenantFilter,
+            'has_tenant_filter' => $tenantFilter !== null && $tenantFilter !== '',
             'sent' => $stats['sent'],
             'skipped' => $stats['skipped'],
             'failed' => $stats['failed'],
             'deferred' => $stats['deferred'],
             'tenants' => $stats['tenants'],
-        ]);
+            'scanned' => $scanned,
+        ];
+
+        if ($stats['failed'] > 0) {
+            Log::error('form_builder.reminders.run_completed', $logContext);
+        } else {
+            Log::info('form_builder.reminders.run_completed', $logContext);
+        }
 
         return $stats;
     }
 
     /**
+     * Prefetch reminder consumed counts and guest resumes once per keyset chunk.
+     *
+     * @param  list<object>  $rows
+     * @return array{counts: array<string, int>, resumes: array<string, FormGuestResume>}
+     */
+    private function prefetchChunkContext(array $rows, ?string $tenantId, string $formKey): array
+    {
+        $draftIds = [];
+        $guestResumeIds = [];
+
+        foreach ($rows as $row) {
+            $draftId = property_exists($row, 'id') && is_string($row->id) ? $row->id : '';
+            if ($draftId !== '') {
+                $draftIds[] = $draftId;
+            }
+
+            $ownerKey = property_exists($row, 'owner_key') && is_string($row->owner_key) ? $row->owner_key : '';
+            if (str_starts_with($ownerKey, GuestResumeService::OWNER_PREFIX)) {
+                $resumeId = substr($ownerKey, strlen(GuestResumeService::OWNER_PREFIX));
+                if ($resumeId !== '') {
+                    $guestResumeIds[] = $resumeId;
+                }
+            }
+        }
+
+        $counts = [];
+        if ($draftIds !== []) {
+            $rawCounts = FormDraftReminder::query()
+                ->forTenant($tenantId)
+                ->whereIn('draft_id', array_values(array_unique($draftIds)))
+                ->whereIn('status', [
+                    FormDraftReminder::STATUS_SENDING,
+                    FormDraftReminder::STATUS_SENT,
+                    FormDraftReminder::STATUS_SKIPPED,
+                    FormDraftReminder::STATUS_FAILED,
+                ])
+                ->selectRaw('draft_id, COUNT(*) as aggregate')
+                ->groupBy('draft_id')
+                ->pluck('aggregate', 'draft_id');
+
+            foreach ($rawCounts as $draftId => $aggregate) {
+                if (is_string($draftId)) {
+                    $counts[$draftId] = is_int($aggregate) ? $aggregate : (is_numeric($aggregate) ? (int) $aggregate : 0);
+                }
+            }
+        }
+
+        /** @var array<string, FormGuestResume> $resumes */
+        $resumes = [];
+        if ($guestResumeIds !== []) {
+            $records = FormGuestResume::query()
+                ->forTenant($tenantId)
+                ->where('form_key', $formKey)
+                ->whereIn('id', array_values(array_unique($guestResumeIds)))
+                ->get();
+
+            foreach ($records as $record) {
+                if ($record instanceof FormGuestResume) {
+                    $resumes[$record->id] = $record;
+                }
+            }
+        }
+
+        return ['counts' => $counts, 'resumes' => $resumes];
+    }
+
+    /**
+     * @param  array{counts: array<string, int>, resumes: array<string, FormGuestResume>}  $prefetched
      * @return 'sent'|'skipped'|'failed'|'deferred'|null
      */
     private function processDraftRow(
@@ -277,6 +398,8 @@ final class DraftReminderPlanner
         string $draftsTable,
         CarbonImmutable $now,
         ?QuietHours $defaultQuietHours,
+        array $prefetched,
+        bool $hasNotificationLogTable,
         bool $dryRun,
     ): ?string {
         $draftId = property_exists($row, 'id') && is_string($row->id) ? $row->id : '';
@@ -292,15 +415,7 @@ final class DraftReminderPlanner
             return null;
         }
 
-        $consumedCount = FormDraftReminder::query()
-            ->forTenant($tenantId)
-            ->where('draft_id', $draftId)
-            ->whereIn('status', [
-                FormDraftReminder::STATUS_SENDING,
-                FormDraftReminder::STATUS_SENT,
-                FormDraftReminder::STATUS_SKIPPED,
-            ])
-            ->count();
+        $consumedCount = $prefetched['counts'][$draftId] ?? 0;
 
         if ($consumedCount >= $config->getMax()) {
             return null;
@@ -321,24 +436,23 @@ final class DraftReminderPlanner
 
         if ($isGuest) {
             $guestResumeId = substr($ownerKey, strlen(GuestResumeService::OWNER_PREFIX));
-            $guestResume = FormGuestResume::query()
-                ->forTenant($tenantId)
-                ->whereKey($guestResumeId)
-                ->where('form_key', $formKey)
-                ->first();
+            $guestResume = $prefetched['resumes'][$guestResumeId] ?? null;
 
             if (! $guestResume instanceof FormGuestResume || ! $guestResume->isActive($now)) {
                 return $this->recordSkip($tenantId, $formKey, $draftId, $guestResumeId !== '' ? $guestResumeId : null, hash('sha256', ''), $sequence, $dueAt, FormDraftReminder::SKIP_DRAFT_MISSING, $dryRun);
             }
 
             if ($config->requiresGuestConsent() && $guestResume->reminder_consent_at === null) {
-                $rawEmail = $this->decryptEmail($guestResume);
-                $emailHash = $rawEmail !== '' ? SuppressionList::hashEmail($rawEmail) : str_repeat('0', 64);
+                $rawEmail = $this->decryptEmail($guestResume, $formKey, $draftId);
+                $emailHash = ($rawEmail !== null && $rawEmail !== '') ? SuppressionList::hashEmail($rawEmail) : str_repeat('0', 64);
 
                 return $this->recordSkip($tenantId, $formKey, $draftId, $guestResume->id, $emailHash, $sequence, $dueAt, FormDraftReminder::SKIP_NO_CONSENT, $dryRun);
             }
 
-            $recipientEmail = $this->decryptEmail($guestResume);
+            $recipientEmail = $this->decryptEmail($guestResume, $formKey, $draftId);
+            if ($recipientEmail === null) {
+                return 'failed';
+            }
             $recipientTimezone = $guestResume->client_timezone;
         } else {
             if (! $config->includesAuthenticated()) {
@@ -369,7 +483,7 @@ final class DraftReminderPlanner
             return $this->recordSkip($tenantId, $formKey, $draftId, $guestResume?->id, $recipientHash, $sequence, $dueAt, FormDraftReminder::SKIP_SUPPRESSED, $dryRun);
         }
 
-        if ($this->isFormClosed($form)) {
+        if ($this->isFormClosed($form, $now)) {
             return $this->recordSkip($tenantId, $formKey, $draftId, $guestResume?->id, $recipientHash, $sequence, $dueAt, FormDraftReminder::SKIP_FORM_CLOSED, $dryRun);
         }
 
@@ -458,7 +572,7 @@ final class DraftReminderPlanner
             $reminder->sent_at = $now;
             $reminder->save();
 
-            $this->logNotification($tenantId, $formKey, $draftId, $sequence, $recipientHash, $recipientEmail, FormNotificationLog::STATUS_SENT, null, $now);
+            $this->logNotification($tenantId, $formKey, $draftId, $sequence, $recipientHash, $recipientEmail, FormNotificationLog::STATUS_SENT, null, $now, $hasNotificationLogTable);
 
             Event::dispatch(new DraftReminderSent(
                 reminderId: $reminder->id,
@@ -484,6 +598,7 @@ final class DraftReminderPlanner
                 FormNotificationLog::STATUS_FAILED,
                 'reminder_send_failed: '.$exception::class,
                 $now,
+                $hasNotificationLogTable,
             );
 
             Log::warning('form_builder.reminders.send_failed', [
@@ -491,7 +606,6 @@ final class DraftReminderPlanner
                 'form_key' => $formKey,
                 'draft_id' => $draftId,
                 'sequence' => $sequence,
-                'tenant_id' => $tenantId,
                 'exception' => $exception::class,
             ]);
 
@@ -575,8 +689,9 @@ final class DraftReminderPlanner
         string $status,
         ?string $error,
         CarbonImmutable $now,
+        bool $hasNotificationLogTable,
     ): void {
-        if (! Schema::hasTable(FormNotificationLog::configuredTable())) {
+        if (! $hasNotificationLogTable) {
             return;
         }
 
@@ -684,7 +799,7 @@ final class DraftReminderPlanner
     /**
      * @return array<string, array{0: AbstractForm, 1: DraftReminders}>
      */
-    private function resolveFormsWithReminders(): array
+    private function resolveFormsWithReminders(int &$failedCount): array
     {
         $forms = [];
         $registered = $this->registry->all();
@@ -704,7 +819,13 @@ final class DraftReminderPlanner
 
                 DraftReminders::assertSupportedDraftDriver($config->getDraftDriver());
                 $forms[$formKey] = [$form, $reminderConfig];
-            } catch (Throwable) {
+            } catch (Throwable $exception) {
+                $failedCount++;
+                Log::warning('form_builder.reminders.form_resolve_failed', [
+                    'form_key' => $formKey,
+                    'exception' => $exception::class,
+                ]);
+
                 continue;
             }
         }
@@ -801,32 +922,38 @@ final class DraftReminderPlanner
         return $trimmed !== '' && filter_var($trimmed, FILTER_VALIDATE_EMAIL) !== false ? $trimmed : null;
     }
 
-    private function decryptEmail(FormGuestResume $resume): string
+    private function decryptEmail(FormGuestResume $resume, string $formKey, string $draftId): ?string
     {
         try {
             $raw = $resume->getAttribute('email');
 
             return is_string($raw) ? trim($raw) : '';
-        } catch (Throwable) {
-            return '';
+        } catch (Throwable $exception) {
+            Log::warning('form_builder.reminders.email_decrypt_failed', [
+                'form_key' => $formKey,
+                'draft_id' => $draftId,
+                'guest_resume_id' => $resume->id,
+                'exception' => $exception::class,
+            ]);
+
+            return null;
         }
     }
 
-    private function isFormClosed(AbstractForm $form): bool
+    private function isFormClosed(AbstractForm $form, CarbonImmutable $referenceNow): bool
     {
-        return $this->isConfigClosed($form->getConfig());
+        return $this->isConfigClosed($form->getConfig(), $referenceNow);
     }
 
-    private function isConfigClosed(object $config): bool
+    private function isConfigClosed(object $config, CarbonImmutable $referenceNow): bool
     {
         if (method_exists($config, 'getAvailabilityConfig')) {
             $availability = $config->getAvailabilityConfig();
             if (is_object($availability)) {
-                $now = CarbonImmutable::now('UTC');
-                if (property_exists($availability, 'opensAt') && $availability->opensAt instanceof \DateTimeInterface && $now->lessThan($availability->opensAt)) {
+                if (property_exists($availability, 'opensAt') && $availability->opensAt instanceof \DateTimeInterface && $referenceNow->lessThan($availability->opensAt)) {
                     return true;
                 }
-                if (property_exists($availability, 'closesAt') && $availability->closesAt instanceof \DateTimeInterface && $now->greaterThan($availability->closesAt)) {
+                if (property_exists($availability, 'closesAt') && $availability->closesAt instanceof \DateTimeInterface && $referenceNow->greaterThan($availability->closesAt)) {
                     return true;
                 }
             }

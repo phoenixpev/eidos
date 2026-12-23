@@ -6,8 +6,8 @@ namespace Eidos\Forms\Experiments;
 
 use Carbon\CarbonImmutable;
 use DateTimeInterface;
-use Eidos\Forms\Analytics\AnalyticsQueryBuilder;
 use Eidos\Forms\Analytics\FunnelStep;
+use Eidos\Forms\Analytics\HistogramEstimator;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Models\FormFunnelMetricDaily;
@@ -128,41 +128,147 @@ final class ExperimentReportBuilder
         /** @var array<string, array{starts: int, submissions: int}> $countsByVariant */
         $countsByVariant = [];
 
-        foreach ($variantNames as $variantName) {
-            $builder = (new AnalyticsQueryBuilder($this->formKey, $this->container))
-                ->between($this->from, $this->to)
-                ->tenant($this->tenantId)
-                ->variant($this->experimentKey, $variantName);
+        $fromDate = $this->from->format('Y-m-d');
+        $toDate = $this->to->format('Y-m-d');
+        $minCohort = max(1, $this->readIntConfig($config, 'form-builder.analytics.min_cohort_size', 10));
+        $bounds = $this->readBucketBounds($config);
+        $bucketCount = count($bounds) + 1;
+
+        /** @var array<string, array{views: int, starts: int, submissions: int, histogram: list<int>}> $summaryByVariant */
+        $summaryByVariant = [];
+        /** @var array<string, array<string, array{position: int, entered: int, completed: int, dropped: int, histogram: list<int>}>> $stepsByVariant */
+        $stepsByVariant = [];
+
+        if ($variantNames !== []) {
+            $batchQuery = FormFunnelMetricDaily::query()
+                ->forTenant($this->tenantId)
+                ->where('form_key', $this->formKey)
+                ->where('experiment_key', $this->experimentKey)
+                ->whereIn('variant', $variantNames)
+                ->where('date', '>=', $fromDate)
+                ->where('date', '<=', $toDate);
 
             if ($this->version !== null) {
-                $builder->version($this->version);
+                $batchQuery->where('form_version', $this->version);
             }
+            // When $this->version === null, aggregate across all form versions (allVersions semantics).
 
-            $summary = $builder->summary();
-            $observedViews[$variantName] = $summary['views'];
+            /** @var list<FormFunnelMetricDaily> $rows */
+            $rows = $batchQuery->get()->all();
+
+            foreach ($rows as $row) {
+                $v = $row->variant;
+                if ($row->step === FormFunnelMetricDaily::FORM_STEP) {
+                    if (! isset($summaryByVariant[$v])) {
+                        $summaryByVariant[$v] = [
+                            'views' => 0,
+                            'starts' => 0,
+                            'submissions' => 0,
+                            'histogram' => HistogramEstimator::empty($bounds),
+                        ];
+                    }
+                    $summaryByVariant[$v]['views'] += (int) $row->entered;
+                    $summaryByVariant[$v]['starts'] += (int) $row->completed;
+                    $summaryByVariant[$v]['submissions'] += (int) $row->dropped;
+                    $summaryByVariant[$v]['histogram'] = HistogramEstimator::merge(
+                        $summaryByVariant[$v]['histogram'],
+                        $row->duration_histogram ?? [],
+                        $bucketCount,
+                    );
+
+                    continue;
+                }
+
+                $step = $row->step;
+                if (! isset($stepsByVariant[$v][$step])) {
+                    $stepsByVariant[$v][$step] = [
+                        'position' => (int) $row->position,
+                        'entered' => 0,
+                        'completed' => 0,
+                        'dropped' => 0,
+                        'histogram' => HistogramEstimator::empty($bounds),
+                    ];
+                }
+                $stepsByVariant[$v][$step]['position'] = min($stepsByVariant[$v][$step]['position'], (int) $row->position);
+                $stepsByVariant[$v][$step]['entered'] += (int) $row->entered;
+                $stepsByVariant[$v][$step]['completed'] += (int) $row->completed;
+                $stepsByVariant[$v][$step]['dropped'] += (int) $row->dropped;
+                $stepsByVariant[$v][$step]['histogram'] = HistogramEstimator::merge(
+                    $stepsByVariant[$v][$step]['histogram'],
+                    $row->duration_histogram ?? [],
+                    $bucketCount,
+                );
+            }
+        }
+
+        foreach ($variantNames as $variantName) {
+            $agg = $summaryByVariant[$variantName] ?? [
+                'views' => 0,
+                'starts' => 0,
+                'submissions' => 0,
+                'histogram' => HistogramEstimator::empty($bounds),
+            ];
+            $suppressed = $agg['starts'] < $minCohort;
+            $completionRate = (! $suppressed && $agg['starts'] > 0)
+                ? round($agg['submissions'] / $agg['starts'], 4)
+                : null;
+            $medianCompletionMs = $suppressed
+                ? null
+                : HistogramEstimator::percentile($agg['histogram'], $bounds, 0.5);
+
+            $observedViews[$variantName] = $agg['views'];
             $countsByVariant[$variantName] = [
-                'starts' => $summary['starts'],
-                'submissions' => $summary['submissions'],
+                'starts' => $agg['starts'],
+                'submissions' => $agg['submissions'],
             ];
 
-            $ci95 = $summary['completionRate'] !== null
-                ? ExperimentStatistics::proportionCi95($summary['submissions'], $summary['starts'])
+            $ci95 = $completionRate !== null
+                ? ExperimentStatistics::proportionCi95($agg['submissions'], $agg['starts'])
                 : null;
 
             $variantRows[] = [
                 'variant' => $variantName,
-                'views' => $summary['views'],
-                'starts' => $summary['starts'],
-                'submissions' => $summary['submissions'],
-                'completionRate' => $summary['completionRate'],
+                'views' => $agg['views'],
+                'starts' => $agg['starts'],
+                'submissions' => $agg['submissions'],
+                'completionRate' => $completionRate,
                 'ci95' => $ci95,
-                'medianCompletionMs' => $summary['medianCompletionMs'],
+                'medianCompletionMs' => $medianCompletionMs,
             ];
 
-            $funnelByVariant[$variantName] = array_map(
-                static fn (FunnelStep $step): array => $step->toArray(),
-                array_values($builder->funnel()->all()),
-            );
+            $groupedSteps = $stepsByVariant[$variantName] ?? [];
+            uasort($groupedSteps, static fn (array $a, array $b): int => $a['position'] <=> $b['position']);
+            $variantSteps = [];
+            foreach ($groupedSteps as $stepName => $stepAgg) {
+                $label = ucfirst(trim(str_replace(['.*.', '_', '.'], [' ', ' ', ' / '], $stepName)));
+                if ($stepAgg['entered'] < $minCohort) {
+                    $variantSteps[] = (new FunnelStep(
+                        step: $stepName,
+                        label: $label,
+                        entered: null,
+                        completed: null,
+                        dropped: null,
+                        dropRate: null,
+                        medianMs: null,
+                        suppressed: true,
+                    ))->toArray();
+
+                    continue;
+                }
+
+                $variantSteps[] = (new FunnelStep(
+                    step: $stepName,
+                    label: $label,
+                    entered: $stepAgg['entered'],
+                    completed: $stepAgg['completed'],
+                    dropped: $stepAgg['dropped'],
+                    dropRate: $stepAgg['entered'] > 0 ? round($stepAgg['dropped'] / $stepAgg['entered'], 4) : null,
+                    medianMs: HistogramEstimator::percentile($stepAgg['histogram'], $bounds, 0.5),
+                    suppressed: false,
+                ))->toArray();
+            }
+
+            $funnelByVariant[$variantName] = $variantSteps;
         }
 
         $srm = ExperimentStatistics::sampleRatioMismatch($observedViews, $expectedSplit, $srmAlpha);
@@ -283,8 +389,8 @@ final class ExperimentReportBuilder
             ->where('form_key', $this->formKey)
             ->where('experiment_key', $this->experimentKey)
             ->where('variant', '!=', '')
-            ->whereDate('date', '>=', $this->from->format('Y-m-d'))
-            ->whereDate('date', '<=', $this->to->format('Y-m-d'))
+            ->where('date', '>=', $this->from->format('Y-m-d'))
+            ->where('date', '<=', $this->to->format('Y-m-d'))
             ->distinct()
             ->orderBy('variant')
             ->pluck('variant')
@@ -324,8 +430,8 @@ final class ExperimentReportBuilder
             ->forTenant($this->tenantId)
             ->where('form_key', $this->formKey)
             ->where('experiment_key', $this->experimentKey)
-            ->whereDate('date', '>=', $this->from->format('Y-m-d'))
-            ->whereDate('date', '<=', $this->to->format('Y-m-d'))
+            ->where('date', '>=', $this->from->format('Y-m-d'))
+            ->where('date', '<=', $this->to->format('Y-m-d'))
             ->distinct()
             ->count('form_version');
 
@@ -376,5 +482,28 @@ final class ExperimentReportBuilder
         $raw = $config?->get($key, $default);
 
         return is_int($raw) ? $raw : (is_numeric($raw) ? (int) $raw : $default);
+    }
+
+    /**
+     * @return list<int>
+     */
+    private function readBucketBounds(?ConfigRepository $config): array
+    {
+        $raw = $config?->get('form-builder.analytics.dwell_buckets_ms', HistogramEstimator::DEFAULT_BUCKETS_MS);
+        if (! is_array($raw) || $raw === []) {
+            return HistogramEstimator::DEFAULT_BUCKETS_MS;
+        }
+
+        /** @var list<int> $bounds */
+        $bounds = [];
+        foreach ($raw as $entry) {
+            if (is_int($entry) && $entry > 0) {
+                $bounds[] = $entry;
+            }
+        }
+
+        sort($bounds);
+
+        return $bounds !== [] ? array_values(array_unique($bounds)) : HistogramEstimator::DEFAULT_BUCKETS_MS;
     }
 }

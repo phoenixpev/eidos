@@ -304,8 +304,9 @@ final class BlankPrintRenderer
                         }
                     }
 
+                    $hasLeadingNumber = preg_match('/\A\d+(?:\.\d+)*\.\s+/', ltrim($heading)) === 1;
                     $sections[$newIndex] = [
-                        'number' => $options->getNumbering() === NumberingStyle::Hierarchical ? (string) $sectionCounter : null,
+                        'number' => ($options->getNumbering() === NumberingStyle::Hierarchical && ! $hasLeadingNumber) ? (string) $sectionCounter : null,
                         'heading' => $heading,
                         'description' => $description,
                         'notes' => $sectionNotes,

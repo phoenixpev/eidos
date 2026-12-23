@@ -38,6 +38,23 @@ final class InboxController
         'X-Content-Type-Options' => 'nosniff',
     ];
 
+    /** @var list<string> */
+    private const array LIST_COLUMNS = [
+        'id',
+        'tenant_id',
+        'reference',
+        'form_key',
+        'status',
+        'processing_status',
+        'workflow_stage',
+        'stage_due_at',
+        'closed_at',
+        'submitter_id',
+        'guest_email_hash',
+        'index_data',
+        'submitted_at',
+    ];
+
     public function __construct(
         private readonly FormBuilderRegistry $registry,
         private readonly FormSubmissionPolicy $policy,
@@ -59,7 +76,7 @@ final class InboxController
             return new JsonResponse($exception->toArray(), $exception->statusCode, self::SECURITY_HEADERS);
         }
 
-        $summaries = [];
+        $authorized = [];
         foreach (array_keys($this->registry->all()) as $formKey) {
             if (! $this->policy->viewAny($user, $formKey)) {
                 continue;
@@ -72,14 +89,40 @@ final class InboxController
                 // Keep fallback formKey label when form cannot be resolved.
             }
 
-            $count = (new SubmissionQuery(formKey: $formKey, tenantId: $tenantId))
-                ->toEloquent()
-                ->count();
+            $authorized[$formKey] = $label;
+        }
 
+        $counts = [];
+        if ($authorized !== []) {
+            $countQuery = FormSubmission::query()
+                ->withoutGlobalScope('tenant')
+                ->whereIn('form_key', array_keys($authorized));
+
+            if ($tenantId === null) {
+                $countQuery->whereNull('tenant_id');
+            } else {
+                $countQuery->where('tenant_id', $tenantId);
+            }
+
+            $rawCounts = $countQuery
+                ->reorder()
+                ->selectRaw('form_key, COUNT(*) as aggregate')
+                ->groupBy('form_key')
+                ->pluck('aggregate', 'form_key');
+
+            foreach ($rawCounts as $key => $aggregate) {
+                if (is_string($key)) {
+                    $counts[$key] = is_int($aggregate) ? $aggregate : (is_numeric($aggregate) ? (int) $aggregate : 0);
+                }
+            }
+        }
+
+        $summaries = [];
+        foreach ($authorized as $formKey => $label) {
             $summaries[] = [
                 'key' => $formKey,
                 'label' => $label,
-                'count' => $count,
+                'count' => $counts[$formKey] ?? 0,
             ];
         }
 
@@ -209,7 +252,7 @@ final class InboxController
         $perPage = $request->integer('per_page', $defaultPerPage);
         $perPage = max(1, min($maxPerPage, $perPage));
         $page = max(1, $request->integer('page', 1));
-        $paginator = $builder->paginate($perPage, ['*'], 'page', $page);
+        $paginator = $builder->paginate($perPage, self::LIST_COLUMNS, 'page', $page);
 
         $columns = array_map(
             static fn (array $col): array => [
@@ -321,6 +364,7 @@ final class InboxController
     {
         $rawCounts = (new SubmissionQuery(formKey: $formKey, tenantId: $tenantId))
             ->toEloquent()
+            ->reorder()
             ->selectRaw('status, COUNT(*) as aggregate')
             ->groupBy('status')
             ->pluck('aggregate', 'status');

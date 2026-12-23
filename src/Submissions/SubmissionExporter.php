@@ -32,9 +32,16 @@ final class SubmissionExporter implements SubmissionExporterContract
 
     private const CSV_INJECTION_CHARS = "=+-@\t\r'";
 
+    private int $decryptionFailureCount = 0;
+
     public function __construct(
         private readonly ?Container $container = null,
     ) {}
+
+    public function decryptionFailureCount(): int
+    {
+        return $this->decryptionFailureCount;
+    }
 
     /**
      * Neutralize spreadsheet formula injection on string cells starting with `=`, `+`, `-`, `@`, `\t`, `\r`, or `'`.
@@ -303,6 +310,7 @@ final class SubmissionExporter implements SubmissionExporterContract
      */
     private function writeCsvStream($handle, array $request, iterable $rows, array $columns): int
     {
+        $this->decryptionFailureCount = 0;
         $guard = $this->resolveCsvInjectionGuard($request);
         $effectiveColumns = $this->filterColumns($columns, $request);
         $repeaterStrategy = $this->normalizeRepeaterStrategy($request['repeaterStrategy'] ?? 'json');
@@ -358,6 +366,7 @@ final class SubmissionExporter implements SubmissionExporterContract
             );
         }
 
+        $this->decryptionFailureCount = 0;
         $guard = $this->resolveCsvInjectionGuard($request);
         $effectiveColumns = $this->filterColumns($columns, $request);
         $repeaterStrategy = $this->normalizeRepeaterStrategy($request['repeaterStrategy'] ?? 'json');
@@ -555,15 +564,9 @@ final class SubmissionExporter implements SubmissionExporterContract
                 $displaySnapshot = $rawSnapshot;
             }
         } catch (DecryptException $exception) {
-            $decryptionFailed = true;
-            $this->handleDecryptionFailure($submission, $exception);
-        }
-
-        if ($values === [] && ! $decryptionFailed) {
-            $indexData = $submission->getAttribute('index_data');
-            if (is_array($indexData)) {
-                /** @var array<string, mixed> $indexData */
-                $values = $indexData;
+            if (! $decryptionFailed) {
+                $decryptionFailed = true;
+                $this->handleDecryptionFailure($submission, $exception);
             }
         }
 
@@ -843,6 +846,7 @@ final class SubmissionExporter implements SubmissionExporterContract
 
     private function handleDecryptionFailure(FormSubmission $submission, DecryptException $exception): void
     {
+        $this->decryptionFailureCount++;
         $container = $this->resolveContainer();
 
         if ($container->bound(Dispatcher::class)) {

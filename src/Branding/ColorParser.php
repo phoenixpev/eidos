@@ -97,8 +97,25 @@ final class ColorParser
         $fgOklch = is_string($fg) ? self::parse($fg) : $fg;
         $bgOklch = is_string($bg) ? self::parse($bg) : $bg;
 
-        $l1 = self::relativeLuminance($fgOklch);
-        $l2 = self::relativeLuminance($bgOklch);
+        if ($bgOklch['a'] < 0.9999) {
+            throw new InvalidArgumentException('Background color for contrast checking must be opaque (alpha = 1).');
+        }
+
+        if ($fgOklch['a'] < 0.9999) {
+            // Composite translucent foreground over opaque background in linear sRGB (Porter-Duff source-over).
+            [$fgR, $fgG, $fgB] = self::oklchToLinearSrgb($fgOklch);
+            [$bgR, $bgG, $bgB] = self::oklchToLinearSrgb($bgOklch);
+            $alpha = self::clamp($fgOklch['a'], 0.0, 1.0);
+            $compR = ($fgR * $alpha) + ($bgR * (1.0 - $alpha));
+            $compG = ($fgG * $alpha) + ($bgG * (1.0 - $alpha));
+            $compB = ($fgB * $alpha) + ($bgB * (1.0 - $alpha));
+
+            $l1 = (0.2126 * $compR) + (0.7152 * $compG) + (0.0722 * $compB);
+            $l2 = (0.2126 * $bgR) + (0.7152 * $bgG) + (0.0722 * $bgB);
+        } else {
+            $l1 = self::relativeLuminance($fgOklch);
+            $l2 = self::relativeLuminance($bgOklch);
+        }
 
         $lighter = max($l1, $l2);
         $darker = min($l1, $l2);

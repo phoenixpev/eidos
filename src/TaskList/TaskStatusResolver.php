@@ -21,6 +21,7 @@ use Eidos\Forms\Layouts\Task;
 use Eidos\Forms\Layouts\TaskGroup;
 use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Eidos\Forms\Support\PathResolver;
+use ReflectionMethod;
 
 final class TaskStatusResolver implements TaskStatusResolverContract
 {
@@ -328,6 +329,8 @@ final class TaskStatusResolver implements TaskStatusResolverContract
                 $availability = $condition->toArray();
             }
 
+            $visibleWhen = $this->serializeTaskVisibleCondition($task);
+
             $allFields = $this->collectVisibleFields($task->getChildren(), $values, $authContext, null, includeHidden: true);
             $tasksPayload[$name] = [
                 'label' => $task->getLabel() ?? $name,
@@ -335,6 +338,7 @@ final class TaskStatusResolver implements TaskStatusResolverContract
                 'optional' => $task->isOptional(),
                 'dependsOn' => $task->getDependsOnTasks(),
                 'availability' => $availability,
+                'visibleWhen' => $visibleWhen,
                 'pages' => array_map(
                     static fn (Step $step): string => $step->getName(),
                     $task->getPages(),
@@ -345,8 +349,8 @@ final class TaskStatusResolver implements TaskStatusResolverContract
 
         return [
             'completion' => $this->resolveCompletionMode($config)->value,
-            'hiddenTasks' => $this->readStringSetting($config, 'getTaskListHiddenTasks', 'form-builder.task_list.hidden_tasks', 'omit'),
-            'checkAnswersPerTask' => $this->readBoolSetting($config, 'shouldCheckAnswersPerTask', 'form-builder.task_list.check_answers_per_task', true),
+            'hiddenTasks' => $this->resolveHiddenTasks($config),
+            'checkAnswersPerTask' => $this->readBoolSetting($config, 'shouldCheckAnswersPerTask', 'form-builder.task_list.check_answers_per_task', false),
             'groups' => $collected['groups'],
             'tasks' => $tasksPayload,
             'initialStates' => $initialStates,
@@ -684,6 +688,26 @@ final class TaskStatusResolver implements TaskStatusResolverContract
         }
 
         return TaskCompletion::Explicit;
+    }
+
+    private function resolveHiddenTasks(object $config): string
+    {
+        $raw = $this->readStringSetting($config, 'getTaskListHiddenTasks', 'form-builder.task_list.hidden_tasks', 'omit');
+        $normalized = strtolower(trim($raw));
+
+        return in_array($normalized, ['omit', 'not_applicable'], true) ? $normalized : 'omit';
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private function serializeTaskVisibleCondition(Task $task): ?array
+    {
+        $method = new ReflectionMethod($task, 'serializeVisibleCondition');
+        $serialized = $method->invoke($task);
+
+        /** @var array<string, mixed>|null $serialized */
+        return is_array($serialized) ? $serialized : null;
     }
 
     private function readStringSetting(object $config, string $method, string $configKey, string $default): string

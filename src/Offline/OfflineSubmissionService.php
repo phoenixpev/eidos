@@ -366,7 +366,7 @@ final class OfflineSubmissionService
             if ($store instanceof LockProvider) {
                 try {
                     /** @var IdempotencyClaim $claim */
-                    $claim = $store->lock($lockKey, 15)->block(10, $executeLocked);
+                    $claim = $store->lock($lockKey, 15)->block(2, $executeLocked);
                 } catch (LockTimeoutException $exception) {
                     throw new FormBuilderException(
                         message: 'This offline submission is currently busy. Please retry shortly.',

@@ -1241,7 +1241,7 @@ return [
         ],
         'link_ttl_days' => 14,
         'retention_days' => 2555,
-        'record_ip' => true,
+        'record_ip' => 'encrypted',
         'consent_text_key' => 'form-builder::form-builder.signing.default_consent',
         'certificate' => [
             'pdf_driver' => null,
@@ -1252,7 +1252,7 @@ return [
     // Wave 4F: E11 UX Patterns, Reach & Localization
     'task_list' => [
         'completion' => 'auto',
-        'hidden_tasks' => 'ignore',
+        'hidden_tasks' => 'omit',
         'check_answers_per_task' => false,
     ],
 
@@ -1337,6 +1337,7 @@ return [
     // Wave 4F: E12 Headless, Batching, Caching, Octane, Observability, Analytics & Experiments
     'headless' => [
         'enabled' => (bool) env('FORM_BUILDER_HEADLESS_ENABLED', false),
+        'discovery_endpoint' => false,
         'prefix' => 'api/_form-builder/v1',
         'middleware' => ['api'],
         'guard' => 'sanctum',

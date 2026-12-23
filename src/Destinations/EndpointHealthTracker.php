@@ -6,6 +6,7 @@ namespace Eidos\Forms\Destinations;
 
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Contracts\EndpointHealthContract;
+use Eidos\Forms\Destinations\Drivers\SalesforceDestinationDriver;
 use Eidos\Forms\Destinations\Models\FormDestinationConnection;
 use Eidos\Forms\Destinations\Models\FormDestinationEndpoint;
 use Eidos\Forms\Events\DestinationEndpointCircuitOpened;
@@ -33,6 +34,8 @@ final class EndpointHealthTracker implements EndpointHealthContract
             return Admission::suppress($endpoint->disabled_reason ?? 'disabled');
         }
 
+        $needsSfUsageProbe = null;
+
         if ($endpoint->connection_id !== null) {
             /** @var FormDestinationConnection|null $connection */
             $connection = $endpoint->relationLoaded('connection')
@@ -47,9 +50,16 @@ final class EndpointHealthTracker implements EndpointHealthContract
                 $usage = $connection->meta['api_usage'] ?? null;
                 if (is_array($usage) && is_numeric($usage['used'] ?? null) && is_numeric($usage['limit'] ?? null)) {
                     $limit = (float) $usage['limit'];
-                    $pauseRatio = $this->readFloatConfig('form-builder.integrations.drivers.salesforce.pause_at_usage_ratio', 0.9);
+                    $pauseRatio = $this->readFloatConfig(
+                        'form-builder.integrations.drivers.salesforce.pause_at_usage_ratio',
+                        SalesforceDestinationDriver::DEFAULT_PAUSE_USAGE_RATIO,
+                    );
                     if ($limit > 0.0 && ((float) $usage['used'] / $limit) >= $pauseRatio) {
-                        return Admission::defer(3600, 'api_usage_limit');
+                        if (! $this->isUsagePauseElapsed($usage['updated_at'] ?? null)) {
+                            return Admission::defer(SalesforceDestinationDriver::USAGE_PAUSE_SECONDS, 'api_usage_limit');
+                        }
+
+                        $needsSfUsageProbe = $connection->id;
                     }
                 }
             }
@@ -60,11 +70,19 @@ final class EndpointHealthTracker implements EndpointHealthContract
             $probeKey = $this->probeCacheKey($endpoint->id);
 
             // Grant exactly one probe delivery per cooldown window atomically.
-            if ($this->cache->add($probeKey, '1', $cooldown)) {
-                return Admission::allow();
+            if (! $this->cache->add($probeKey, '1', $cooldown)) {
+                return Admission::defer($cooldown, 'circuit_open');
+            }
+        }
+
+        if ($needsSfUsageProbe !== null) {
+            $sfProbeKey = self::salesforceUsageProbeCacheKey($needsSfUsageProbe);
+            if (! $this->cache->add($sfProbeKey, '1', SalesforceDestinationDriver::USAGE_PAUSE_SECONDS)) {
+                return Admission::defer(SalesforceDestinationDriver::USAGE_PAUSE_SECONDS, 'api_usage_limit');
             }
 
-            return Admission::defer($cooldown, 'circuit_open');
+            // Signal SalesforceDestinationDriver::attempt() to honor this single admitted half-open probe.
+            $this->cache->put(self::salesforceUsageProbePendingKey($needsSfUsageProbe), '1', 60);
         }
 
         return Admission::allow();
@@ -216,6 +234,31 @@ final class EndpointHealthTracker implements EndpointHealthContract
     public function probeCacheKey(string $endpointId): string
     {
         return "fb-probe:{$endpointId}";
+    }
+
+    public static function salesforceUsageProbeCacheKey(string $connectionId): string
+    {
+        return "fb:sf-usage-probe:{$connectionId}";
+    }
+
+    public static function salesforceUsageProbePendingKey(string $connectionId): string
+    {
+        return "fb:sf-usage-probe-pending:{$connectionId}";
+    }
+
+    private function isUsagePauseElapsed(mixed $updatedAt): bool
+    {
+        if (! is_string($updatedAt) || trim($updatedAt) === '') {
+            return false;
+        }
+
+        try {
+            $timestamp = CarbonImmutable::parse($updatedAt, 'UTC')->getTimestamp();
+        } catch (\Throwable) {
+            return false;
+        }
+
+        return (CarbonImmutable::now('UTC')->getTimestamp() - $timestamp) >= SalesforceDestinationDriver::USAGE_PAUSE_SECONDS;
     }
 
     private function readBoolConfig(string $key, bool $default): bool

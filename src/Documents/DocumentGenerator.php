@@ -26,6 +26,7 @@ use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Bus\Dispatcher as BusDispatcher;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
@@ -92,35 +93,15 @@ final class DocumentGenerator
         ?string $envelopeId = null,
         string $kind = FormGeneratedDocument::KIND_TEMPLATE,
     ): FormGeneratedDocument {
-        $nextRevision = $this->nextRevision($submission->id, $template->getKey());
-        $format = $template->getOutputFormat();
-        $filename = $this->resolveFilename($template, $submission, $nextRevision, $format);
-        $mime = $this->mimeForFormat($format);
+        $this->assertEnabled();
 
-        $document = new FormGeneratedDocument;
-        $document->fill([
-            'tenant_id' => $submission->tenant_id,
-            'submission_id' => $submission->id,
-            'envelope_id' => $envelopeId,
-            'template_key' => $template->getKey(),
-            'kind' => $kind,
-            'revision' => $nextRevision,
-            'format' => $format,
-            'disk' => $template->getOutputDisk($this->defaultOutputDisk()),
-            'path' => null,
-            'filename' => $filename,
-            'mime' => $mime,
-            'schema_hash' => $submission->schema_hash !== '' ? $submission->schema_hash : null,
-            'status' => FormGeneratedDocument::STATUS_PENDING,
-            'attempts' => 0,
-        ]);
-        $document->save();
+        $document = $this->createPendingDocument($submission, $template, $envelopeId, $kind);
 
         $job = new GenerateDocumentJob(
             documentId: $document->id,
             submissionId: $submission->id,
             templateKey: $template->getKey(),
-            revision: $nextRevision,
+            revision: $document->revision,
             tenantId: $submission->tenant_id,
             envelopeId: $envelopeId,
         );
@@ -147,28 +128,9 @@ final class DocumentGenerator
         ?string $envelopeId = null,
         string $kind = FormGeneratedDocument::KIND_TEMPLATE,
     ): FormGeneratedDocument {
-        $nextRevision = $this->nextRevision($submission->id, $template->getKey());
-        $format = $template->getOutputFormat();
-        $filename = $this->resolveFilename($template, $submission, $nextRevision, $format);
+        $this->assertEnabled();
 
-        $document = new FormGeneratedDocument;
-        $document->fill([
-            'tenant_id' => $submission->tenant_id,
-            'submission_id' => $submission->id,
-            'envelope_id' => $envelopeId,
-            'template_key' => $template->getKey(),
-            'kind' => $kind,
-            'revision' => $nextRevision,
-            'format' => $format,
-            'disk' => $template->getOutputDisk($this->defaultOutputDisk()),
-            'path' => null,
-            'filename' => $filename,
-            'mime' => $this->mimeForFormat($format),
-            'schema_hash' => $submission->schema_hash !== '' ? $submission->schema_hash : null,
-            'status' => FormGeneratedDocument::STATUS_PENDING,
-            'attempts' => 0,
-        ]);
-        $document->save();
+        $document = $this->createPendingDocument($submission, $template, $envelopeId, $kind);
 
         return $this->generateForRecord($document, $form, $submission, $template);
     }
@@ -182,6 +144,7 @@ final class DocumentGenerator
         FormSubmission $submission,
         DocumentTemplate $template,
     ): FormGeneratedDocument {
+        $this->assertEnabled();
         $document->status = FormGeneratedDocument::STATUS_GENERATING;
         $document->attempts = $document->attempts + 1;
         $document->error = null;
@@ -298,19 +261,32 @@ final class DocumentGenerator
                 'revision' => $document->revision,
                 'format' => $document->format,
                 'size_bytes' => $sizeBytes,
-                'tenant_id' => $document->tenant_id,
             ]);
 
             return $document;
         } catch (Throwable $exception) {
-            $rawPayload = $submission->getAttribute('payload');
-            /** @var array<array-key, mixed> $scrubValues */
-            $scrubValues = is_array($rawPayload) ? $rawPayload : [];
+            $scrubValues = [];
+            try {
+                $rawPayload = $submission->getAttribute('payload');
+                if (is_array($rawPayload)) {
+                    $scrubValues = $rawPayload;
+                }
+            } catch (Throwable) {
+                $scrubValues = [];
+            }
+
             $errorCode = $exception instanceof FormBuilderException ? $exception->errorCode : 'document_generation_failed';
-            $sanitizedError = mb_substr(Redactor::scrub($exception->getMessage(), $scrubValues), 0, 2000, 'UTF-8');
+            if ($scrubValues === []) {
+                $sanitizedError = $errorCode;
+            } else {
+                $sanitizedError = mb_substr(Redactor::scrub($exception->getMessage(), $scrubValues), 0, 2000, 'UTF-8');
+                if ($sanitizedError === '') {
+                    $sanitizedError = $errorCode;
+                }
+            }
 
             $document->status = FormGeneratedDocument::STATUS_FAILED;
-            $document->error = $sanitizedError !== '' ? $sanitizedError : $errorCode;
+            $document->error = $sanitizedError;
             $document->save();
 
             Log::warning('form_builder.documents.generation_failed', [
@@ -320,7 +296,6 @@ final class DocumentGenerator
                 'revision' => $document->revision,
                 'attempts' => $document->attempts,
                 'error_code' => $errorCode,
-                'tenant_id' => $document->tenant_id,
             ]);
 
             Event::dispatch(new DocumentGenerationFailed(
@@ -678,6 +653,72 @@ final class DocumentGenerator
         $wildcard = preg_replace('/(?<=\.)\d+(?=\.|$)/', '*', $path);
 
         return is_string($wildcard) && in_array($wildcard, $protectedPaths, true);
+    }
+
+    private function assertEnabled(): void
+    {
+        if ($this->config->get('form-builder.documents.enabled', false) !== true) {
+            throw new FormBuilderException('Document generation is disabled.', 'documents_disabled', 403);
+        }
+    }
+
+    private function createPendingDocument(
+        FormSubmission $submission,
+        DocumentTemplate $template,
+        ?string $envelopeId,
+        string $kind,
+    ): FormGeneratedDocument {
+        $format = $template->getOutputFormat();
+        $mime = $this->mimeForFormat($format);
+        $disk = $template->getOutputDisk($this->defaultOutputDisk());
+        $connection = $submission->getConnection();
+
+        $maxAttempts = 3;
+        for ($attempt = 1; $attempt <= $maxAttempts; $attempt++) {
+            try {
+                /** @var FormGeneratedDocument $created */
+                $created = $connection->transaction(function () use ($submission, $template, $envelopeId, $kind, $format, $mime, $disk): FormGeneratedDocument {
+                    // Serialize revision allocation against the parent submission row to prevent duplicate revisions.
+                    FormSubmission::query()
+                        ->withoutTenantScope()
+                        ->whereKey($submission->id)
+                        ->lockForUpdate()
+                        ->first(['id']);
+
+                    $nextRevision = $this->nextRevision($submission->id, $template->getKey());
+                    $filename = $this->resolveFilename($template, $submission, $nextRevision, $format);
+
+                    $document = new FormGeneratedDocument;
+                    $document->fill([
+                        'tenant_id' => $submission->tenant_id,
+                        'submission_id' => $submission->id,
+                        'envelope_id' => $envelopeId,
+                        'template_key' => $template->getKey(),
+                        'kind' => $kind,
+                        'revision' => $nextRevision,
+                        'format' => $format,
+                        'disk' => $disk,
+                        'path' => null,
+                        'filename' => $filename,
+                        'mime' => $mime,
+                        'schema_hash' => $submission->schema_hash !== '' ? $submission->schema_hash : null,
+                        'status' => FormGeneratedDocument::STATUS_PENDING,
+                        'attempts' => 0,
+                    ]);
+                    $document->save();
+
+                    return $document;
+                });
+
+                return $created;
+            } catch (UniqueConstraintViolationException $exception) {
+                if ($attempt === $maxAttempts) {
+                    throw $exception;
+                }
+            }
+        }
+
+        throw new FormBuilderException('Unable to allocate document revision.', 'document_revision_conflict', 409);
     }
 
     private function nextRevision(string $submissionId, string $templateKey): int

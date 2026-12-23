@@ -6,14 +6,18 @@ namespace Eidos\Forms\I18n;
 
 use Eidos\Forms\Contracts\TranslationStoreContract;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Models\FormTranslation;
 use Eidos\Forms\SchemaSerializer;
 use Eidos\Forms\Support\SchemaHasher;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Schema;
 
 final class TranslationOverlayBuilder
 {
+    private ?bool $hasTranslationsTable = null;
+
     public function __construct(
         private readonly ?TranslationStoreManager $storeManager = null,
         private readonly ?SchemaSerializer $serializer = null,
@@ -236,8 +240,18 @@ final class TranslationOverlayBuilder
             $entries = [...$entries, ...$activeStore->load($formKey, $locale, $tenantId)];
         }
 
-        // Database tenant overrides always take top precedence when the DB table is available.
-        if (! $activeStore instanceof DatabaseTranslationStore) {
+        // Database tenant overrides take top precedence only when i18n store is not restricted to lang_files.
+        $container = $this->resolveContainer();
+        $storeDriver = $container->bound('config')
+            ? $container->make('config')->get('form-builder.i18n.store', 'lang_files')
+            : 'lang_files';
+        $normalizedStore = is_string($storeDriver) ? strtolower(trim($storeDriver)) : 'lang_files';
+
+        if (
+            $normalizedStore !== 'lang_files'
+            && ! $activeStore instanceof DatabaseTranslationStore
+            && $this->hasTranslationsTable()
+        ) {
             $dbStore = new DatabaseTranslationStore;
             $dbEntries = $dbStore->load($formKey, $locale, $tenantId);
             if ($dbEntries !== []) {
@@ -246,6 +260,15 @@ final class TranslationOverlayBuilder
         }
 
         return $entries;
+    }
+
+    private function hasTranslationsTable(): bool
+    {
+        if ($this->hasTranslationsTable !== null) {
+            return $this->hasTranslationsTable;
+        }
+
+        return $this->hasTranslationsTable = Schema::hasTable(FormTranslation::configuredTable());
     }
 
     /**
