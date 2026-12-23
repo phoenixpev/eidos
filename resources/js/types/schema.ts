@@ -342,6 +342,12 @@ export interface UploadedFilePayload {
     previewUrl?: string | null;
     status?: TempUploadWireStatus;
     scan?: UploadScanState | null;
+    meta?: {
+        width?: number | null;
+        height?: number | null;
+        sha256?: string | null;
+        duration_seconds?: number | null;
+    } | null;
 }
 
 export interface FileUploadFieldProps {

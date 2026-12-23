@@ -271,12 +271,33 @@ const annotatingIndex = shallowRef(0);
 
 function resolveImageMeta(item: UploadedFilePayload): LocalImageAnnotationMeta | null {
     const annotated = item as AnnotatedUploadedItem;
-    if (annotated.annotation?.image) {
+    if (
+        annotated.annotation?.image &&
+        annotated.annotation.image.width > 0 &&
+        annotated.annotation.image.height > 0 &&
+        typeof annotated.annotation.image.sha256 === 'string' &&
+        annotated.annotation.image.sha256.trim().length === 64
+    ) {
         return annotated.annotation.image;
     }
-    const width = typeof item.width === 'number' && item.width > 0 ? item.width : 0;
-    const height = typeof item.height === 'number' && item.height > 0 ? item.height : 0;
-    const sha256 = typeof annotated.sha256 === 'string' ? annotated.sha256.trim() : '';
+    const meta = item.meta;
+    const rawWidth =
+        typeof meta?.width === 'number' && Number.isFinite(meta.width) && meta.width > 0
+            ? meta.width
+            : item.width;
+    const rawHeight =
+        typeof meta?.height === 'number' && Number.isFinite(meta.height) && meta.height > 0
+            ? meta.height
+            : item.height;
+    const rawSha256 =
+        typeof meta?.sha256 === 'string' && meta.sha256.trim().length === 64
+            ? meta.sha256
+            : annotated.sha256;
+    const width =
+        typeof rawWidth === 'number' && Number.isFinite(rawWidth) && rawWidth > 0 ? rawWidth : 0;
+    const height =
+        typeof rawHeight === 'number' && Number.isFinite(rawHeight) && rawHeight > 0 ? rawHeight : 0;
+    const sha256 = typeof rawSha256 === 'string' ? rawSha256.trim().toLowerCase() : '';
     if (width > 0 && height > 0 && sha256.length === 64) {
         return { width, height, sha256 };
     }
@@ -288,12 +309,24 @@ function resolveInitialLayer(item: UploadedFilePayload): LocalAnnotationLayer | 
     return annotated.annotation ?? null;
 }
 
+function resolveAnnotatorUploadStatus(item: UploadedFilePayload): TempUploadWireStatus | null {
+    if (item.status !== undefined) {
+        return item.status;
+    }
+    const annotated = item as AnnotatedUploadedItem;
+    return annotated.annotation?.image ? 'clean' : null;
+}
+
 function canAnnotateItem(item: UploadedFilePayload): boolean {
     if (!annotationConfig.value || !annotatorComponent.value || isControlDisabled.value) {
         return false;
     }
-    if (!item.status) {
-        return true;
+    if (resolveImageMeta(item) === null) {
+        return false;
+    }
+    if (item.status === undefined) {
+        const annotated = item as AnnotatedUploadedItem;
+        return Boolean(annotated.annotation?.image);
     }
     return item.status === 'clean';
 }
@@ -798,6 +831,7 @@ function handleScanStatusUpdate(
         status: response.status,
         scan: response.scan,
         previewUrl: blocked ? null : response.previewUrl,
+        ...(!blocked && response.meta ? { meta: response.meta } : {}),
     };
 
     if (blocked) {
@@ -2137,7 +2171,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                     :filename="annotatingItem?.name ?? ''"
                     :image-src="annotatingItem ? safePreviewUrl(annotatingItem) : null"
                     :image-meta="annotatingItem ? resolveImageMeta(annotatingItem) : null"
-                    :upload-status="annotatingItem?.status ?? null"
+                    :upload-status="annotatingItem ? resolveAnnotatorUploadStatus(annotatingItem) : null"
                     :initial-layer="annotatingItem ? resolveInitialLayer(annotatingItem) : null"
                     :annotation="annotationConfig"
                     :hide-trigger="true"
@@ -2154,7 +2188,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                         :filename="annotatingItem.name"
                         :image-src="safePreviewUrl(annotatingItem)"
                         :image-meta="resolveImageMeta(annotatingItem)"
-                        :upload-status="annotatingItem.status ?? null"
+                        :upload-status="resolveAnnotatorUploadStatus(annotatingItem)"
                         :initial-layer="resolveInitialLayer(annotatingItem)"
                         :annotation="annotationConfig"
                         :hide-trigger="true"

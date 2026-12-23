@@ -529,17 +529,6 @@ watch(selectedScalarValue, (next) => {
                     {{ choice.liveAnnouncement.value }}
                 </span>
 
-                <span
-                    v-if="quizController && props.field.quiz?.graded !== false"
-                    data-slot="quiz-live-status"
-                    class="sr-only"
-                    role="status"
-                    aria-live="polite"
-                    aria-atomic="true"
-                >
-                    {{ quizController.liveAnnouncement.value }}
-                </span>
-
                 <div v-if="showQuizCheckButton" class="pt-1">
                     <button
                         type="button"
