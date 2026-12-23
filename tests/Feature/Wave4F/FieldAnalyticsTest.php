@@ -19,6 +19,8 @@ beforeEach(function (): void {
         $funnelMigration = require __DIR__.'/../../../database/migrations/create_form_funnel_metrics_daily_table.php.stub';
         $funnelMigration->up();
     }
+
+    config()->set('form-builder.analytics.enabled', true);
 });
 
 function insertW4FTelemetry(array $overrides): void
@@ -138,4 +140,19 @@ it('suppresses cohorts below min_cohort_size (10) and neutralizes CSV formula in
     expect($csv)->toContain('true');
     expect($csv)->toContain('false');
     expect($csv)->toContain('—');
+});
+
+it('returns zeroed aggregate stats without writing rollups when form-builder.analytics.enabled is false', function (): void {
+    config()->set('form-builder.analytics.enabled', false);
+
+    insertW4FTelemetry(['event_type' => 'field_focus', 'session_hash' => 'disabled-s1']);
+
+    $result = (new AnalyticsAggregator)->aggregateDate('2026-06-15');
+    expect($result)->toBe([
+        'date' => '2026-06-15',
+        'fieldRows' => 0,
+        'funnelRows' => 0,
+    ]);
+    expect(FormFieldMetricDaily::query()->count())->toBe(0)
+        ->and(FormFunnelMetricDaily::query()->count())->toBe(0);
 });

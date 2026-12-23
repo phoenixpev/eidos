@@ -3,6 +3,10 @@
 declare(strict_types=1);
 
 use Carbon\CarbonImmutable;
+use Eidos\Forms\Facades\FormBuilder;
+use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Models\FormSigningEnvelope;
 use Eidos\Forms\Models\FormSigningEvent;
 use Eidos\Forms\Models\FormSigningSigner;
@@ -12,7 +16,12 @@ use Eidos\Forms\Privacy\Resources\SigningSignersPrivacyResource;
 use Eidos\Forms\Privacy\Retention\AnonymisationPlan;
 use Eidos\Forms\Privacy\Retention\Anonymiser;
 use Eidos\Forms\Signing\EnvelopeService;
+use Eidos\Forms\Signing\Signer;
 use Eidos\Forms\Signing\SigningAuditLog;
+use Eidos\Forms\Signing\SigningEnvelope;
+use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Support\ContextTokenPayload;
+use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\Redactor;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Artisan;
@@ -199,4 +208,158 @@ it('voids active envelopes within 128-char key limit and anonymises signers whil
 
     expect(Artisan::call('form-builder:verify-envelope', ['id' => $freshEnvelope->id]))
         ->toBe(Command::SUCCESS);
+});
+
+final class W4FSigningContractForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'w4f-signing-contract';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/__w4f-signing-contract', 'POST')
+            ->signingEnvelopes([
+                SigningEnvelope::make('nda-primary')
+                    ->signer('applicant', Signer::email('jane.signer@example.test', 'Jane Signer'), order: 1),
+            ]);
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('contract_amount')->label('Contract Amount'),
+            TextInput::make('counterparty_note')->label('Counterparty Note')->signer('counterparty'),
+            TextInput::make('applicant_initials')->label('Applicant Initials')->signer('applicant'),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+it('rejects unallowlisted and frozen field keys submitted by external signers with 422 without altering submission payload (SEC-001)', function (): void {
+    config()->set('form-builder.signing.enabled', true);
+    FormBuilder::register(W4FSigningContractForm::class);
+
+    $originalPayload = [
+        'contract_amount' => '1000',
+        'counterparty_note' => 'Original counterparty note',
+    ];
+    $schemaHash = str_repeat('9', 64);
+
+    /** @var FormSubmission $submission */
+    $submission = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4SG-SEC001',
+        'form_key' => 'w4f-signing-contract',
+        'form_class' => W4FSigningContractForm::class,
+        'form_version' => 1,
+        'schema_hash' => $schemaHash,
+        'status' => 'submitted',
+        'processing_status' => 'completed',
+        'payload' => $originalPayload,
+        'submitted_at' => CarbonImmutable::now('UTC'),
+    ]);
+
+    $contentHash = SigningAuditLog::computeContentHash($originalPayload, $schemaHash, null);
+    /** @var FormSigningEnvelope $envelope */
+    $envelope = FormSigningEnvelope::query()->create([
+        'tenant_id' => null,
+        'submission_id' => $submission->id,
+        'envelope_key' => 'nda-primary',
+        'status' => FormSigningEnvelope::STATUS_IN_PROGRESS,
+        'current_order' => 1,
+        'content_hash' => $contentHash,
+        'expires_at' => CarbonImmutable::now('UTC')->addDays(7),
+    ]);
+
+    $selector = Str::random(22);
+    /** @var FormSigningSigner $signer */
+    $signer = FormSigningSigner::query()->create([
+        'tenant_id' => null,
+        'envelope_id' => $envelope->id,
+        'role' => 'applicant',
+        'order' => 1,
+        'name' => 'Jane Signer',
+        'email' => 'jane.signer@example.test',
+        'email_hash' => EnvelopeService::hashEmail('jane.signer@example.test'),
+        'user_type' => null,
+        'user_id' => null,
+        'status' => FormSigningSigner::STATUS_NOTIFIED,
+        'selector' => $selector,
+        'verifier_hash' => hash('sha256', 'secret-verifier'),
+    ]);
+
+    $sessionCookie = (string) config('session.cookie', 'laravel_session');
+    $sessionId = 'signingSec001Session00000000000000000001';
+    $this->withCredentials()->withCookie($sessionCookie, $sessionId);
+    $this->app['session']->driver()->setId($sessionId);
+    $this->app['session']->driver()->start();
+    $this->app['session']->driver()->put(EnvelopeService::sessionKey($signer->id), $selector);
+    $this->app['session']->driver()->save();
+
+    $now = CarbonImmutable::now('UTC')->getTimestamp();
+    $token = ContextSigner::issue(new ContextTokenPayload(
+        v: 1,
+        purpose: 'form',
+        formClass: W4FSigningContractForm::class,
+        formId: 'w4f-signing-contract',
+        version: 1,
+        subjectType: null,
+        subjectId: null,
+        tenantId: null,
+        ownerKey: 'guest:'.hash_hmac('sha256', $sessionId, (string) config('app.key')),
+        idempotencyKey: 'idem-sign-sec001',
+        optimisticLockHash: null,
+        allowedProviders: [],
+        allowedUploads: [],
+        issuedAt: $now,
+        expiresAt: $now + 3600,
+        schemaHash: $schemaHash,
+        submissionId: $submission->id,
+        envelopeId: $envelope->id,
+        signerId: $signer->id,
+        contentHash: $contentHash,
+    ));
+
+    // Frozen non-signer field rejected 422.
+    $this->withHeader('X-Form-Context-Token', $token)
+        ->postJson("/_form-builder/w4f-signing-contract/signing/{$signer->id}", [
+            'consent' => true,
+            'values' => ['contract_amount' => '999999'],
+        ])
+        ->assertStatus(422)
+        ->assertJsonPath('code', FormErrorCode::ValidationFailed->value)
+        ->assertJsonPath('details.field', 'contract_amount');
+
+    // Field belonging to another signer role rejected 422.
+    $this->withHeader('X-Form-Context-Token', $token)
+        ->postJson("/_form-builder/w4f-signing-contract/signing/{$signer->id}", [
+            'consent' => true,
+            'values' => ['counterparty_note' => 'Forged note'],
+        ])
+        ->assertStatus(422)
+        ->assertJsonPath('code', FormErrorCode::ValidationFailed->value)
+        ->assertJsonPath('details.field', 'counterparty_note');
+
+    // Mixed valid + frozen payload rejected atomically with no partial mutation.
+    $this->withHeader('X-Form-Context-Token', $token)
+        ->postJson("/_form-builder/w4f-signing-contract/signing/{$signer->id}", [
+            'consent' => true,
+            'values' => [
+                'applicant_initials' => 'JS',
+                'contract_amount' => '1',
+            ],
+        ])
+        ->assertStatus(422)
+        ->assertJsonPath('code', FormErrorCode::ValidationFailed->value)
+        ->assertJsonPath('details.field', 'contract_amount');
+
+    expect($submission->fresh()?->getAttribute('payload'))->toBe($originalPayload)
+        ->and($signer->fresh()?->status)->toBe(FormSigningSigner::STATUS_NOTIFIED);
 });

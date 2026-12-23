@@ -6,12 +6,17 @@ use Carbon\CarbonImmutable;
 use Eidos\Forms\Events\Submissions\SubmissionLinkRequested;
 use Eidos\Forms\Facades\FormBuilder;
 use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\Fields\Toggle;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Http\Controllers\Submissions\SubmissionLookupController;
+use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Models\FormSubmission;
+use Eidos\Forms\Support\ContextSigner;
+use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\KeyDerivation;
+use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Event;
@@ -73,12 +78,45 @@ final class W4FLookupDisabledForm extends AbstractForm
     }
 }
 
+final class W4FEditableRepeaterForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'w4f-editable-repeater';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/__w4f-editable-repeater', 'POST')
+            ->storeSubmissions(true, referencePrefix: 'W4ED');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('title')->label('Title')->required(),
+            Repeater::make('items')->schema([
+                TextInput::make('label')->label('Item Label')->required(),
+                Toggle::make('approved')->label('Approved')->canEdit(false),
+            ]),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
 beforeEach(function (): void {
     Cache::flush();
+    config()->set('form-builder.submissions.lookup.enabled', true);
     config()->set('form-builder.submissions.lookup.min_response_ms', 0);
     config()->set('form-builder.submissions.lookup.rate_limit_reference', '3,60');
     FormBuilder::register(W4FLookupEnabledForm::class);
     FormBuilder::register(W4FLookupDisabledForm::class);
+    FormBuilder::register(W4FEditableRepeaterForm::class);
 });
 
 it('registers lookup routes before whereUlid submission routes so lookup is never shadowed', function (): void {
@@ -235,4 +273,143 @@ it('silently suppresses lookup emails past the per-reference rate limit while st
     }
 
     Event::assertDispatched(SubmissionLinkRequested::class, 2);
+});
+
+it('returns 404 on lookup create and anti-oracle 202 without dispatching when submissions.lookup.enabled is false', function (): void {
+    Event::fake([SubmissionLinkRequested::class]);
+    config()->set('form-builder.submissions.lookup.enabled', false);
+
+    $blindKey = KeyDerivation::deriveKey(KeyDerivation::INFO_BLIND_INDEX);
+    $email = 'killswitch@example.test';
+    $emailHash = hash_hmac('sha256', 'type:guest_email:'.strtolower($email), $blindKey);
+
+    FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4LK-OFF01',
+        'form_key' => 'w4f-lookup-enabled',
+        'form_class' => W4FLookupEnabledForm::class,
+        'form_version' => 1,
+        'schema_hash' => str_repeat('f', 64),
+        'status' => 'submitted',
+        'processing_status' => 'completed',
+        'guest_email' => $email,
+        'guest_email_hash' => $emailHash,
+        'submitted_at' => CarbonImmutable::now('UTC'),
+    ]);
+
+    $this->getJson('/_form-builder/w4f-lookup-enabled/submissions/lookup')
+        ->assertNotFound()
+        ->assertJsonPath('code', FormErrorCode::FormNotFound->value);
+
+    $this->postJson('/_form-builder/w4f-lookup-enabled/submissions/lookup', [
+        'reference' => 'W4LK-OFF01',
+        'email' => $email,
+    ])
+        ->assertStatus(202)
+        ->assertExactJson(['message' => SubmissionLookupController::DEFAULT_RESPONSE_MESSAGE]);
+
+    Event::assertNotDispatched(SubmissionLinkRequested::class);
+});
+
+it('preserves wildcard items.*.approved canEdit(false) fields and includes details.current_lock_version on stale 409', function (): void {
+    $owner = TestUser::query()->create(['name' => 'Edit Owner', 'email' => 'edit-owner@test.local']);
+    $now = CarbonImmutable::now('UTC');
+
+    /** @var FormSubmission $submission */
+    $submission = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4ED-0001',
+        'form_key' => 'w4f-editable-repeater',
+        'form_class' => W4FEditableRepeaterForm::class,
+        'form_version' => 1,
+        'schema_hash' => str_repeat('a', 64),
+        'status' => 'submitted',
+        'processing_status' => 'completed',
+        'submitter_type' => $owner->getMorphClass(),
+        'submitter_id' => (string) $owner->getKey(),
+        'payload' => [
+            'title' => 'Original Title',
+            'items' => [
+                ['label' => 'Row One', 'approved' => false],
+            ],
+        ],
+        'editable_until' => $now->addHour(),
+        'edit_token_version' => 1,
+        'lock_version' => 2,
+        'submitted_at' => $now,
+    ]);
+
+    $token = ContextSigner::issue(new ContextTokenPayload(
+        v: 1,
+        purpose: 'form',
+        formClass: W4FEditableRepeaterForm::class,
+        formId: 'w4f-editable-repeater',
+        version: 1,
+        subjectType: null,
+        subjectId: null,
+        tenantId: null,
+        ownerKey: 'user:'.$owner->id,
+        idempotencyKey: 'idem-edit-sec005',
+        optimisticLockHash: null,
+        allowedProviders: [],
+        allowedUploads: [],
+        issuedAt: $now->getTimestamp(),
+        expiresAt: $now->addMinutes(30)->getTimestamp(),
+        meta: ['mode' => 'submission_edit'],
+        submissionId: $submission->id,
+        editGrant: 1,
+    ));
+
+    // Stale lockVersion returns 409 with details.current_lock_version (ARCH-8).
+    $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->putJson("/_form-builder/w4f-editable-repeater/submissions/{$submission->id}", [
+            'lockVersion' => 1,
+            'values' => [
+                'title' => 'Stale Edit',
+                'items' => [
+                    ['label' => 'Row One', 'approved' => true],
+                ],
+            ],
+        ])
+        ->assertStatus(409)
+        ->assertJsonPath('code', FormErrorCode::OptimisticLockConflict->value)
+        ->assertJsonPath('details.current_lock_version', 2);
+
+    // Valid lockVersion updates editable fields while keeping items.*.approved=false intact (SEC-005).
+    $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->putJson("/_form-builder/w4f-editable-repeater/submissions/{$submission->id}", [
+            'lockVersion' => 2,
+            'values' => [
+                'title' => 'Updated Title',
+                'items' => [
+                    ['label' => 'Updated Row One', 'approved' => true],
+                ],
+            ],
+        ])
+        ->assertOk()
+        ->assertJsonPath('submission.lockVersion', 3);
+
+    $afterNested = $submission->fresh()?->getAttribute('payload');
+    expect($afterNested['title'] ?? null)->toBe('Updated Title')
+        ->and($afterNested['items'][0]['label'] ?? null)->toBe('Updated Row One')
+        ->and($afterNested['items'][0]['approved'] ?? null)->toBeFalse();
+
+    // Dotted wildcard key cannot bypass canEdit(false) either.
+    $this->actingAs($owner)
+        ->withHeader('X-Form-Context-Token', $token)
+        ->putJson("/_form-builder/w4f-editable-repeater/submissions/{$submission->id}", [
+            'lockVersion' => 3,
+            'values' => [
+                'title' => 'Dotted Title',
+                'items.0.approved' => true,
+            ],
+        ])
+        ->assertOk()
+        ->assertJsonPath('submission.lockVersion', 4);
+
+    $afterDotted = $submission->fresh()?->getAttribute('payload');
+    expect($afterDotted['title'] ?? null)->toBe('Dotted Title')
+        ->and($afterDotted['items'][0]['approved'] ?? null)->toBeFalse();
 });

@@ -69,6 +69,7 @@ beforeEach(function (): void {
 
     W4FReminderForm::$reminders = null;
     FormBuilder::register(W4FReminderForm::class);
+    config()->set('form-builder.reminders.enabled', true);
     config()->set('auth.providers.users.model', TestUser::class);
 });
 
@@ -228,4 +229,26 @@ it('suppresses recipients, enforces guest consent, stop rules, and quiet hours d
     expect($expiredStats['skipped'])->toBe(1)
         ->and(FormDraftReminder::query()->where('draft_id', $quietDraft)->value('skip_reason'))
         ->toBe(FormDraftReminder::SKIP_QUIET_HOURS_EXPIRED);
+});
+
+it('returns zeroed stats and writes no ledger rows when form-builder.reminders.enabled is false', function (): void {
+    config()->set('form-builder.reminders.enabled', false);
+
+    $now = CarbonImmutable::parse('2026-12-21 12:00:00 UTC');
+    $user = TestUser::query()->create(['name' => 'Disabled Rem', 'email' => 'disabled-rem@test.local']);
+    w4fInsertDraft('user:'.$user->id, $now->subHours(3));
+
+    $planner = app(DraftReminderPlanner::class);
+    $planner->fake(true);
+    $planner->setUserResolver(static fn (): TestUser => $user);
+
+    expect($planner->run(now: $now))->toBe([
+        'sent' => 0,
+        'skipped' => 0,
+        'failed' => 0,
+        'deferred' => 0,
+        'tenants' => 0,
+    ]);
+    expect($planner->recorded())->toBe([])
+        ->and(FormDraftReminder::query()->count())->toBe(0);
 });
