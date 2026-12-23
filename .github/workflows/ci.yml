@@ -506,9 +506,8 @@ jobs:
   a11y-playground:
     # @axe-core/playwright is installed in root devDependencies (while staying an optional peer dependency
     # for package consumers), so CI runs full axe-core WCAG 2.2 AA audits in addition to structural,
-    # landmark, heading, focus, and error checks. Kept non-blocking until verified on ubuntu-latest.
+    # landmark, heading, focus, and error checks. Blocking after passing ubuntu-latest run 51426464318.
     name: A11y Playground (axe-core & structural checks)
-    continue-on-error: true
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
