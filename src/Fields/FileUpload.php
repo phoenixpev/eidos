@@ -53,6 +53,19 @@ class FileUpload extends AbstractField
 
     protected ?int $parallelParts = null;
 
+    /**
+     * @var array{
+     *     into: array<string, string|array<string, mixed>>,
+     *     consentRequired: bool|null,
+     *     disclosureText: string|null,
+     *     noticeUrl: string|null,
+     *     providerName: string|null,
+     *     maxBytes: int|null,
+     *     mimes: list<string>|null,
+     * }|null
+     */
+    protected ?array $aiExtractConfig = null;
+
     public function getComponent(): string
     {
         return 'file';
@@ -251,6 +264,87 @@ class FileUpload extends AbstractField
     public function isScanningDisabled(): bool
     {
         return $this->scanEnabled === false;
+    }
+
+    /**
+     * Configure opt-in AI document-to-form extraction for this upload field.
+     *
+     * The `into` field map stays strictly server-side; only public client disclosure
+     * and file-limit metadata are serialized under the field's `ai.extract` object.
+     *
+     * @param  array<string, string|array<string, mixed>>  $into
+     * @param  list<string>|null  $mimes
+     */
+    public function aiExtract(
+        array $into,
+        ?bool $consentRequired = null,
+        ?string $disclosureText = null,
+        ?string $noticeUrl = null,
+        ?string $providerName = null,
+        ?int $maxBytes = null,
+        ?array $mimes = null,
+    ): static {
+        if ($into === []) {
+            throw new InvalidArgumentException("Field [{$this->name}] aiExtract() requires at least one target field mapping.");
+        }
+
+        /** @var array<string, string|array<string, mixed>> $normalizedInto */
+        $normalizedInto = [];
+        foreach ($into as $path => $spec) {
+            $safePath = $this->validateSafeFieldPath($path, 'aiExtract target', allowRelative: false);
+
+            if (is_string($spec)) {
+                $trimmedSpec = trim($spec);
+                if ($trimmedSpec === '') {
+                    throw new InvalidArgumentException("Field [{$this->name}] aiExtract() target [{$safePath}] label cannot be empty.");
+                }
+                $normalizedInto[$safePath] = $trimmedSpec;
+            } else {
+                $normalizedInto[$safePath] = $spec;
+            }
+        }
+
+        $normalizedMimes = null;
+        if ($mimes !== null) {
+            $normalizedMimes = [];
+            foreach ($mimes as $mime) {
+                $trimmed = strtolower(trim($mime));
+                if ($trimmed !== '' && ! in_array($trimmed, $normalizedMimes, true)) {
+                    $normalizedMimes[] = $trimmed;
+                }
+            }
+            if ($normalizedMimes === []) {
+                $normalizedMimes = null;
+            }
+        }
+
+        $this->aiExtractConfig = [
+            'into' => $normalizedInto,
+            'consentRequired' => $consentRequired,
+            'disclosureText' => $disclosureText !== null && trim($disclosureText) !== '' ? trim($disclosureText) : null,
+            'noticeUrl' => $noticeUrl !== null && trim($noticeUrl) !== '' ? trim($noticeUrl) : null,
+            'providerName' => $providerName !== null && trim($providerName) !== '' ? trim($providerName) : null,
+            'maxBytes' => $maxBytes !== null ? max(1, $maxBytes) : null,
+            'mimes' => $normalizedMimes,
+        ];
+
+        return $this;
+    }
+
+    /**
+     * @return array{
+     *     into: array<string, string|array<string, mixed>>,
+     *     consentRequired: bool|null,
+     *     disclosureText: string|null,
+     *     noticeUrl: string|null,
+     *     providerName: string|null,
+     *     maxBytes: int|null,
+     *     mimes: list<string>|null,
+     * }|null
+     */
+    public function getAiExtractConfig(): ?array
+    {
+        return $this->aiExtractConfig;
     }
 
     public function resumable(ResumableTransport|string|bool $transport = ResumableTransport::Auto): static

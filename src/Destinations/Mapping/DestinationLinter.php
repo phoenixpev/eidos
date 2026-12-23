@@ -9,6 +9,7 @@ use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Destinations\Destination;
 use Eidos\Forms\Destinations\DestinationHttpClientFactory;
+use Eidos\Forms\Destinations\Drivers\HubSpotDestinationDriver;
 use Eidos\Forms\Destinations\Drivers\SheetsValueInput;
 use Eidos\Forms\Destinations\Drivers\TeamsUrlValidator;
 use Eidos\Forms\Exceptions\FormulaException;
@@ -81,6 +82,16 @@ final class DestinationLinter
                         meta: ['endpoint' => $config->key],
                     );
                 }
+            }
+
+            if ($config->driver === 'hubspot' && HubSpotDestinationDriver::hasConditionalEmailPartialUpsertWarning($config)) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'hubspot_conditional_email_partial_upsert',
+                    severity: 'warning',
+                    path: null,
+                    message: "HubSpot destination [{$config->key}] uses idProperty=email with conditional mapping; partial upserts may leave existing CRM contact properties unchanged.",
+                    meta: ['endpoint' => $config->key],
+                );
             }
 
             $mapping = $destination->getMapping();
