@@ -1,6 +1,7 @@
 import {
     computed,
-    onBeforeUnmount,
+    getCurrentScope,
+    onScopeDispose,
     shallowRef,
     toValue,
     watch,
@@ -94,6 +95,7 @@ export function useDeliveries(
 
     let pollTimer: ReturnType<typeof setTimeout> | null = null;
     let activeAbort: AbortController | null = null;
+    let detailAbort: AbortController | null = null;
     let disposed = false;
 
     const hasActiveDeliveries = computed<boolean>(() =>
@@ -217,9 +219,9 @@ export function useDeliveries(
         } finally {
             if (activeAbort === controller) {
                 activeAbort = null;
-            }
-            if (!disposed && !isPoll) {
-                loading.value = false;
+                if (!disposed && !isPoll) {
+                    loading.value = false;
+                }
             }
         }
     }
@@ -228,6 +230,9 @@ export function useDeliveries(
         id: string,
         opts: { unmasked?: boolean; reason?: string } = {},
     ): Promise<DeliveryDetail | null> {
+        if (disposed) {
+            return null;
+        }
         const params = new URLSearchParams();
         if (opts.unmasked) {
             params.set('unmasked', '1');
@@ -240,27 +245,43 @@ export function useDeliveries(
         if (!safeUrl) {
             return null;
         }
+        if (detailAbort) {
+            detailAbort.abort();
+        }
+        const controller = new AbortController();
+        detailAbort = controller;
         try {
             const response = await formFetch<{ data?: DeliveryDetail } | DeliveryDetail>(safeUrl, {
                 method: 'GET',
+                signal: controller.signal,
                 fetchImpl: options.fetchImpl,
             });
+            if (disposed || controller.signal.aborted) {
+                return null;
+            }
             if (response && 'data' in response && response.data) {
                 return response.data;
             }
             return response as DeliveryDetail;
         } catch (cause) {
+            if (disposed || isAbortError(cause)) {
+                return null;
+            }
             error.value =
                 cause instanceof FormHttpError
                     ? cause.message
                     : 'Unable to load delivery details.';
             return null;
+        } finally {
+            if (detailAbort === controller) {
+                detailAbort = null;
+            }
         }
     }
 
     async function replay(id: string, mode: 'original' | 'latest' = 'original'): Promise<boolean> {
         const safeUrl = sanitizeSameOriginUrl(`${endpoint}/${encodeURIComponent(id)}/replay`);
-        if (!safeUrl) {
+        if (!safeUrl || disposed) {
             return false;
         }
         try {
@@ -269,21 +290,26 @@ export function useDeliveries(
                 body: { mode },
                 fetchImpl: options.fetchImpl,
             });
+            if (disposed) {
+                return false;
+            }
             announcement.value = 'Delivery queued for replay.';
             await fetchList(false);
             return true;
         } catch (cause) {
-            error.value =
-                cause instanceof FormHttpError
-                    ? cause.message
-                    : 'Unable to replay delivery.';
+            if (!disposed) {
+                error.value =
+                    cause instanceof FormHttpError
+                        ? cause.message
+                        : 'Unable to replay delivery.';
+            }
             return false;
         }
     }
 
     async function cancel(id: string): Promise<boolean> {
         const safeUrl = sanitizeSameOriginUrl(`${endpoint}/${encodeURIComponent(id)}/cancel`);
-        if (!safeUrl) {
+        if (!safeUrl || disposed) {
             return false;
         }
         try {
@@ -291,14 +317,19 @@ export function useDeliveries(
                 method: 'POST',
                 fetchImpl: options.fetchImpl,
             });
+            if (disposed) {
+                return false;
+            }
             announcement.value = 'Delivery cancelled.';
             await fetchList(false);
             return true;
         } catch (cause) {
-            error.value =
-                cause instanceof FormHttpError
-                    ? cause.message
-                    : 'Unable to cancel delivery.';
+            if (!disposed) {
+                error.value =
+                    cause instanceof FormHttpError
+                        ? cause.message
+                        : 'Unable to cancel delivery.';
+            }
             return false;
         }
     }
@@ -309,6 +340,10 @@ export function useDeliveries(
         if (activeAbort) {
             activeAbort.abort();
             activeAbort = null;
+        }
+        if (detailAbort) {
+            detailAbort.abort();
+            detailAbort = null;
         }
         if (typeof document !== 'undefined') {
             document.removeEventListener('visibilitychange', handleVisibilityChange);
@@ -325,7 +360,9 @@ export function useDeliveries(
         { deep: true, immediate: options.immediate !== false },
     );
 
-    onBeforeUnmount(dispose);
+    if (getCurrentScope()) {
+        onScopeDispose(dispose);
+    }
 
     return {
         items,

@@ -101,9 +101,10 @@ function reloadPage(): void {
             <div class="space-y-1.5">
                 <Link
                     :href="backUrl"
-                    class="inline-flex items-center text-xs font-medium text-fb-primary underline-offset-4 fb-touch-target hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                    class="inline-flex items-center gap-1 text-xs font-medium text-fb-primary underline-offset-4 fb-touch-target hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
                 >
-                    ← Back to inbox
+                    <span aria-hidden="true" class="inline-block rtl:scale-x-[-1]">←</span>
+                    <span>Back to inbox</span>
                 </Link>
                 <div class="flex flex-wrap items-center gap-3">
                     <h1 class="font-mono text-2xl font-semibold tabular-nums">

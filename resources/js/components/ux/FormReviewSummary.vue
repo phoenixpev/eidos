@@ -132,9 +132,8 @@ function handleChangeClick(event: MouseEvent, row: ReviewSummaryRow): void {
                         </span>
                     </dd>
 
-                    <dd class="flex sm:col-span-2 sm:justify-end">
+                    <dd v-if="!readonly && row.canChange" class="flex sm:col-span-2 sm:justify-end">
                         <a
-                            v-if="!readonly && row.canChange"
                             :href="row.href"
                             data-slot="change-link"
                             :data-form-change-link="row.path"

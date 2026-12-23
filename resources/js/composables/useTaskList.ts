@@ -1,3 +1,4 @@
+import { compareUtf8Bytes, sha256HexSync } from '@eidos/form-builder-core';
 import {
     computed,
     getCurrentScope,
@@ -12,7 +13,7 @@ import {
     type Ref,
 } from 'vue';
 import { evaluateCondition, isEmptyValue } from '../engine/evaluateCondition';
-import { cloneValue, deepEqual, getByPath } from '../engine/path';
+import { cloneValue, deepEqual, getByPath, isSafeKey } from '../engine/path';
 import { buildQueryParamUrl } from '../engine/urlSafety';
 import type { ConditionAst } from '../types/schema';
 import type {
@@ -78,44 +79,26 @@ const VALID_STATUSES = new Set<TaskStatus>([
     'not_applicable',
 ]);
 
-function stableStringify(value: unknown): string {
-    if (value === null || value === undefined) {
-        return 'null';
-    }
-    if (typeof value === 'boolean' || typeof value === 'number' || typeof value === 'string') {
-        return JSON.stringify(value);
-    }
-    if (Array.isArray(value)) {
-        return `[${value.map((item) => stableStringify(item)).join(',')}]`;
-    }
-    if (typeof value === 'object') {
-        const record = value as Record<string, unknown>;
-        const keys = Object.keys(record).sort();
-        return `{${keys.map((key) => `${JSON.stringify(key)}:${stableStringify(record[key])}`).join(',')}}`;
-    }
-    return 'null';
-}
-
 /**
- * Computes a deterministic FNV-1a hex digest for a task's visible field values
- * so completed tasks automatically invalidate when any contained answer changes.
+ * Computes a deterministic SHA-256 hex digest matching PHP
+ * `TaskStatusResolver::hashTaskValues()` byte-for-byte (UTF-8 SORT_STRING keys,
+ * JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) so completed tasks invalidate
+ * consistently on client and server when any visible answer changes.
  */
 export function hashTaskValues(
     values: Record<string, unknown>,
     fieldPaths: readonly string[],
 ): string {
-    const sorted = [...fieldPaths].sort();
-    const parts: string[] = [];
+    const sorted = [...new Set(fieldPaths.filter(isSafeKey))].sort(compareUtf8Bytes);
+    if (sorted.length === 0) {
+        return sha256HexSync('[]');
+    }
+    const entries: string[] = [];
     for (const path of sorted) {
-        parts.push(`${JSON.stringify(path)}:${stableStringify(getByPath(values, path, null))}`);
+        const raw = getByPath(values, path, null);
+        entries.push(`${JSON.stringify(path)}:${JSON.stringify(raw === undefined ? null : raw)}`);
     }
-    const payload = parts.join('|');
-    let hash = 0x811c9dc5;
-    for (let i = 0; i < payload.length; i += 1) {
-        hash ^= payload.charCodeAt(i);
-        hash = Math.imul(hash, 0x01000193);
-    }
-    return (hash >>> 0).toString(16).padStart(8, '0');
+    return sha256HexSync(`{${entries.join(',')}}`);
 }
 
 function normalizeInitialState(raw: TaskState | undefined): TaskState {
@@ -209,7 +192,7 @@ export function useTaskList(options: UseTaskListOptions): UseTaskListReturn {
         return taskSchema.value?.urlSync !== false;
     });
 
-    function evalCondition(ast: ConditionAst | undefined): boolean {
+    function evalCondition(ast: ConditionAst | null | undefined): boolean {
         if (!ast) {
             return true;
         }

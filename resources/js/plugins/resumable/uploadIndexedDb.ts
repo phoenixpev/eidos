@@ -63,6 +63,20 @@ export const UPLOAD_INDEXED_DB_NAME = 'fb-uploads' as const;
 export const UPLOAD_INDEXED_DB_STORE = 'fb-uploads' as const;
 export const UPLOAD_INDEXED_DB_BLOB_STORE = 'fb-upload-blobs' as const;
 const DB_VERSION = 2;
+const BLOCKED_FALLBACK_TIMEOUT_MS = 2500;
+
+function isQuotaError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') {
+        return false;
+    }
+    const candidate = err as { name?: unknown; code?: unknown };
+    return (
+        candidate.name === 'QuotaExceededError' ||
+        candidate.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+        candidate.code === 22 ||
+        candidate.code === 1014
+    );
+}
 
 interface StoredUploadBlobRecord {
     key: string;
@@ -209,6 +223,14 @@ export function createUploadIndexedDbStore(
     let useFallback = factory === null;
     let dbPromise: Promise<IDBDatabase | null> | null = null;
     let openedDb: IDBDatabase | null = null;
+    let blockedTimer: ReturnType<typeof setTimeout> | null = null;
+
+    function clearBlockedTimer(): void {
+        if (blockedTimer !== null) {
+            clearTimeout(blockedTimer);
+            blockedTimer = null;
+        }
+    }
 
     function readMemoryRecord(key: string): UploadIndexedDbRecord | null {
         const entry = memory.get(key);
@@ -235,6 +257,7 @@ export function createUploadIndexedDbStore(
     }
 
     function switchToFallback(): null {
+        clearBlockedTimer();
         useFallback = true;
         factory = null;
         if (openedDb) {
@@ -287,34 +310,47 @@ export function createUploadIndexedDbStore(
                         if (!cursor) {
                             return;
                         }
+                        const advanceCursor = (): void => {
+                            try {
+                                cursor.continue();
+                            } catch {
+                                // Ignore cursor completion errors during abort/upgrade.
+                            }
+                        };
                         const raw: unknown = cursor.value;
                         if (isRecord(raw) && 'blob' in raw && typeof raw.key === 'string') {
                             const key = raw.key;
                             const rawBlob = raw.blob;
                             const migratedBlob = isBlobLike(rawBlob) ? rawBlob : null;
-                            if (rawBlob === null || migratedBlob !== null) {
-                                const putReq = blobStore.put({ key, blob: migratedBlob });
-                                putReq.onsuccess = () => {
-                                    const cleaned: Record<string, unknown> = { ...raw };
-                                    delete cleaned.blob;
-                                    const metaPutReq = metaStore.put(cleaned);
-                                    metaPutReq.onerror = (metaErrEvent) => {
-                                        metaErrEvent.preventDefault();
-                                    };
-                                };
-                                putReq.onerror = (putErrEvent) => {
-                                    putErrEvent.preventDefault();
-                                };
-                            } else if (rawBlob === undefined) {
+                            const writeCleanedMeta = (): void => {
                                 const cleaned: Record<string, unknown> = { ...raw };
                                 delete cleaned.blob;
                                 const metaPutReq = metaStore.put(cleaned);
+                                metaPutReq.onsuccess = () => {
+                                    advanceCursor();
+                                };
                                 metaPutReq.onerror = (metaErrEvent) => {
                                     metaErrEvent.preventDefault();
+                                    advanceCursor();
                                 };
+                            };
+                            if (rawBlob === null || migratedBlob !== null) {
+                                const putReq = blobStore.put({ key, blob: migratedBlob });
+                                putReq.onsuccess = () => {
+                                    writeCleanedMeta();
+                                };
+                                putReq.onerror = (putErrEvent) => {
+                                    putErrEvent.preventDefault();
+                                    advanceCursor();
+                                };
+                                return;
+                            }
+                            if (rawBlob === undefined) {
+                                writeCleanedMeta();
+                                return;
                             }
                         }
-                        cursor.continue();
+                        advanceCursor();
                     };
                     cursorRequest.onerror = (cursorErrEvent) => {
                         cursorErrEvent.preventDefault();
@@ -322,22 +358,48 @@ export function createUploadIndexedDbStore(
                 }
             };
 
+            let settled = false;
+            const resolveOnce = (db: IDBDatabase | null): void => {
+                if (settled) {
+                    return;
+                }
+                settled = true;
+                clearBlockedTimer();
+                resolve(db);
+            };
+
             request.onsuccess = () => {
+                clearBlockedTimer();
+                if (useFallback) {
+                    try {
+                        request.result.close();
+                    } catch {
+                        // Ignore close errors after falling back.
+                    }
+                    resolveOnce(null);
+                    return;
+                }
                 openedDb = request.result;
                 openedDb.onversionchange = () => {
                     openedDb?.close();
                     openedDb = null;
                     dbPromise = null;
                 };
-                resolve(openedDb);
+                resolveOnce(openedDb);
             };
 
             request.onerror = () => {
-                resolve(switchToFallback());
+                resolveOnce(switchToFallback());
             };
 
             request.onblocked = () => {
-                resolve(switchToFallback());
+                if (blockedTimer !== null || settled) {
+                    return;
+                }
+                blockedTimer = setTimeout(() => {
+                    blockedTimer = null;
+                    resolveOnce(switchToFallback());
+                }, BLOCKED_FALLBACK_TIMEOUT_MS);
             };
         });
         return dbPromise;
@@ -398,11 +460,21 @@ export function createUploadIndexedDbStore(
                 try {
                     const tx = db.transaction(storeName, 'readwrite');
                     const req = tx.objectStore(storeName).put(metadata);
-                    req.onsuccess = () => {
-                        memory.set(metadata.key, metadata);
+                    req.onerror = (event) => {
+                        event.preventDefault();
+                    };
+                    tx.oncomplete = () => {
                         resolve();
                     };
-                    req.onerror = () => {
+                    tx.onerror = (event) => {
+                        event.preventDefault();
+                        if (useFallback) {
+                            memory.set(metadata.key, metadata);
+                        }
+                        resolve();
+                    };
+                    tx.onabort = () => {
+                        switchToFallback();
                         memory.set(metadata.key, metadata);
                         resolve();
                     };
@@ -414,27 +486,44 @@ export function createUploadIndexedDbStore(
                 return;
             }
 
+            let retriedWithoutBlob = false;
             const retryWithoutBlob = (): void => {
-                memory.set(metadata.key, metadata);
-                memoryBlobs.set(metadata.key, null);
+                if (retriedWithoutBlob) {
+                    return;
+                }
+                retriedWithoutBlob = true;
                 try {
                     const retryTx = db.transaction([storeName, blobStoreName], 'readwrite');
                     const metaReq = retryTx.objectStore(storeName).put(metadata);
                     const blobReq = retryTx
                         .objectStore(blobStoreName)
                         .put({ key: metadata.key, blob: null });
-                    let pending = 2;
-                    const done = (): void => {
-                        pending -= 1;
-                        if (pending === 0) {
-                            resolve();
-                        }
+                    metaReq.onerror = (event) => {
+                        event.preventDefault();
                     };
-                    metaReq.onsuccess = done;
-                    metaReq.onerror = done;
-                    blobReq.onsuccess = done;
-                    blobReq.onerror = done;
+                    blobReq.onerror = (event) => {
+                        event.preventDefault();
+                    };
+                    retryTx.oncomplete = () => {
+                        resolve();
+                    };
+                    retryTx.onerror = (event) => {
+                        event.preventDefault();
+                        switchToFallback();
+                        memory.set(metadata.key, metadata);
+                        memoryBlobs.set(metadata.key, null);
+                        resolve();
+                    };
+                    retryTx.onabort = () => {
+                        switchToFallback();
+                        memory.set(metadata.key, metadata);
+                        memoryBlobs.set(metadata.key, null);
+                        resolve();
+                    };
                 } catch {
+                    switchToFallback();
+                    memory.set(metadata.key, metadata);
+                    memoryBlobs.set(metadata.key, null);
                     resolve();
                 }
             };
@@ -445,50 +534,55 @@ export function createUploadIndexedDbStore(
                 const blobReq = tx
                     .objectStore(blobStoreName)
                     .put({ key: metadata.key, blob: nextBlob });
-                let metaDone = false;
-                let blobDone = false;
-                let failed = false;
+                let sawQuotaError = false;
 
-                const finish = (): void => {
-                    if (failed || !metaDone || !blobDone) {
-                        return;
+                metaReq.onerror = (event) => {
+                    event.preventDefault();
+                    if (isQuotaError(metaReq.error)) {
+                        sawQuotaError = true;
                     }
-                    memory.set(metadata.key, metadata);
-                    memoryBlobs.set(metadata.key, nextBlob);
-                    resolve();
+                };
+                blobReq.onerror = (event) => {
+                    event.preventDefault();
+                    if (nextBlob !== null && isQuotaError(blobReq.error)) {
+                        sawQuotaError = true;
+                    }
                 };
 
-                metaReq.onsuccess = () => {
-                    metaDone = true;
-                    finish();
-                };
-                blobReq.onsuccess = () => {
-                    blobDone = true;
-                    finish();
-                };
-                metaReq.onerror = () => {
-                    if (failed) {
-                        return;
-                    }
-                    failed = true;
-                    memory.set(metadata.key, metadata);
-                    memoryBlobs.set(metadata.key, nextBlob);
-                    resolve();
-                };
-                blobReq.onerror = () => {
-                    if (failed) {
-                        return;
-                    }
-                    failed = true;
-                    if (nextBlob !== null) {
+                tx.oncomplete = () => {
+                    if (sawQuotaError && nextBlob !== null) {
                         retryWithoutBlob();
                         return;
                     }
-                    memory.set(metadata.key, metadata);
-                    memoryBlobs.set(metadata.key, null);
                     resolve();
                 };
-            } catch {
+                tx.onerror = (event) => {
+                    event.preventDefault();
+                    if ((sawQuotaError || isQuotaError(tx.error)) && nextBlob !== null) {
+                        sawQuotaError = true;
+                        retryWithoutBlob();
+                        return;
+                    }
+                    switchToFallback();
+                    memory.set(metadata.key, metadata);
+                    memoryBlobs.set(metadata.key, nextBlob);
+                    resolve();
+                };
+                tx.onabort = () => {
+                    if ((sawQuotaError || isQuotaError(tx.error)) && nextBlob !== null) {
+                        retryWithoutBlob();
+                        return;
+                    }
+                    switchToFallback();
+                    memory.set(metadata.key, metadata);
+                    memoryBlobs.set(metadata.key, nextBlob);
+                    resolve();
+                };
+            } catch (err) {
+                if (isQuotaError(err) && nextBlob !== null) {
+                    retryWithoutBlob();
+                    return;
+                }
                 switchToFallback();
                 memory.set(metadata.key, metadata);
                 memoryBlobs.set(metadata.key, nextBlob);
@@ -498,10 +592,10 @@ export function createUploadIndexedDbStore(
     }
 
     async function remove(key: string): Promise<void> {
-        memory.delete(key);
-        memoryBlobs.delete(key);
         const db = await openDb();
         if (db === null) {
+            memory.delete(key);
+            memoryBlobs.delete(key);
             return;
         }
         await new Promise<void>((resolve) => {
@@ -509,19 +603,29 @@ export function createUploadIndexedDbStore(
                 const tx = db.transaction([storeName, blobStoreName], 'readwrite');
                 const metaReq = tx.objectStore(storeName).delete(key);
                 const blobReq = tx.objectStore(blobStoreName).delete(key);
-                let pending = 2;
-                const done = (): void => {
-                    pending -= 1;
-                    if (pending === 0) {
-                        resolve();
-                    }
+                metaReq.onerror = (event) => {
+                    event.preventDefault();
                 };
-                metaReq.onsuccess = done;
-                metaReq.onerror = done;
-                blobReq.onsuccess = done;
-                blobReq.onerror = done;
+                blobReq.onerror = (event) => {
+                    event.preventDefault();
+                };
+                tx.oncomplete = () => {
+                    resolve();
+                };
+                tx.onerror = (event) => {
+                    event.preventDefault();
+                    resolve();
+                };
+                tx.onabort = () => {
+                    switchToFallback();
+                    memory.delete(key);
+                    memoryBlobs.delete(key);
+                    resolve();
+                };
             } catch {
                 switchToFallback();
+                memory.delete(key);
+                memoryBlobs.delete(key);
                 resolve();
             }
         });
@@ -589,10 +693,10 @@ export function createUploadIndexedDbStore(
     }
 
     async function clear(): Promise<void> {
-        memory.clear();
-        memoryBlobs.clear();
         const db = await openDb();
         if (db === null) {
+            memory.clear();
+            memoryBlobs.clear();
             return;
         }
         await new Promise<void>((resolve) => {
@@ -600,25 +704,36 @@ export function createUploadIndexedDbStore(
                 const tx = db.transaction([storeName, blobStoreName], 'readwrite');
                 const metaReq = tx.objectStore(storeName).clear();
                 const blobReq = tx.objectStore(blobStoreName).clear();
-                let pending = 2;
-                const done = (): void => {
-                    pending -= 1;
-                    if (pending === 0) {
-                        resolve();
-                    }
+                metaReq.onerror = (event) => {
+                    event.preventDefault();
                 };
-                metaReq.onsuccess = done;
-                metaReq.onerror = done;
-                blobReq.onsuccess = done;
-                blobReq.onerror = done;
+                blobReq.onerror = (event) => {
+                    event.preventDefault();
+                };
+                tx.oncomplete = () => {
+                    resolve();
+                };
+                tx.onerror = (event) => {
+                    event.preventDefault();
+                    resolve();
+                };
+                tx.onabort = () => {
+                    switchToFallback();
+                    memory.clear();
+                    memoryBlobs.clear();
+                    resolve();
+                };
             } catch {
                 switchToFallback();
+                memory.clear();
+                memoryBlobs.clear();
                 resolve();
             }
         });
     }
 
     function dispose(): void {
+        clearBlockedTimer();
         if (openedDb !== null) {
             try {
                 openedDb.close();

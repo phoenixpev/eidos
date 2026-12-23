@@ -25,6 +25,7 @@ export * from './engine/interpolate';
 export * from './engine/units';
 export * from './engine/calendarUnits';
 export * from './engine/graph';
+export { compareUtf8Bytes, encodeUtf8, sha256HexSync } from './engine/sha256';
 
 export {
     MAX_EXPRESSION_LENGTH,

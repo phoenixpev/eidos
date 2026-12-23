@@ -1,6 +1,7 @@
 import {
     computed,
-    onBeforeUnmount,
+    getCurrentScope,
+    onScopeDispose,
     shallowRef,
     watch,
     type ComputedRef,
@@ -215,14 +216,16 @@ export function useUndoSend(
         }
     }
 
-    onBeforeUnmount(() => {
-        disposed = true;
-        clearTimer();
-        if (activeAbort) {
-            activeAbort.abort();
-            activeAbort = null;
-        }
-    });
+    if (getCurrentScope()) {
+        onScopeDispose(() => {
+            disposed = true;
+            clearTimer();
+            if (activeAbort) {
+                activeAbort.abort();
+                activeAbort = null;
+            }
+        });
+    }
 
     return {
         remainingMs,
