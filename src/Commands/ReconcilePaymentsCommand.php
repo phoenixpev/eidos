@@ -4,7 +4,9 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Commands;
 
+use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Payments\PaymentService;
+use Eidos\Forms\Support\TenantContext;
 use Illuminate\Console\Command;
 
 final class ReconcilePaymentsCommand extends Command
@@ -60,8 +62,17 @@ final class ReconcilePaymentsCommand extends Command
         }
 
         $dryRun = (bool) $this->option('dry-run');
+        $tenantId = null;
         $rawTenant = $this->option('tenant');
-        $tenantId = is_string($rawTenant) && trim($rawTenant) !== '' ? trim($rawTenant) : null;
+        if (is_string($rawTenant) && trim($rawTenant) !== '') {
+            try {
+                $tenantId = TenantContext::normalize($rawTenant);
+            } catch (InvalidTenantContextException) {
+                $this->error("Invalid --tenant identifier [{$rawTenant}].");
+
+                return self::FAILURE;
+            }
+        }
 
         $summary = $paymentService->reconcile($minutes, $action, $tenantId, $dryRun, $maxBatches);
         $prefix = $dryRun ? '[Dry run] Reconciled payments' : 'Reconciled payments';

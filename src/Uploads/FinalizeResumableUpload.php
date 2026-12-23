@@ -151,6 +151,17 @@ final class FinalizeResumableUpload
             }
 
             throw $exception;
+        } catch (Throwable $exception) {
+            if (! $alreadyClaimed && $session->status === UploadSessionStatus::Completing) {
+                $sessionMeta = is_array($session->metadata) ? $session->metadata : [];
+                if (($sessionMeta['s3_completed'] ?? false) === true) {
+                    $this->markFailed($session, 'finalize_failed');
+                } else {
+                    $this->revertToActive($session);
+                }
+            }
+
+            throw $exception;
         }
 
         if ($completed->size !== $session->upload_length) {
@@ -262,7 +273,9 @@ final class FinalizeResumableUpload
         } catch (Throwable $exception) {
             $this->safeDelete($tempDisk, $targetPath);
             $this->safeDelete($tempDisk, $sidecarPath);
-            $this->markFailed($session, 'ledger_write_failed');
+            if (! $alreadyClaimed) {
+                $this->markFailed($session, 'ledger_write_failed');
+            }
 
             throw $exception;
         }
