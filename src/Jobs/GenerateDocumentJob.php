@@ -10,8 +10,8 @@ use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Models\FormGeneratedDocument;
 use Eidos\Forms\Models\FormSubmission;
-use Eidos\Forms\Support\Redactor;
 use Illuminate\Bus\Queueable;
+use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
@@ -48,13 +48,32 @@ final class GenerateDocumentJob implements ShouldQueue
         public readonly int $revision,
         public readonly ?string $tenantId = null,
         public readonly ?string $envelopeId = null,
-    ) {}
+    ) {
+        $container = IlluminateContainer::getInstance();
+        if ($container->bound('config')) {
+            $configuredTimeout = $container->make('config')->get('form-builder.documents.timeout_seconds', 60);
+            if (is_numeric($configuredTimeout) && (int) $configuredTimeout > 0) {
+                $this->timeout = (int) $configuredTimeout;
+            }
+        }
+    }
 
     public function handle(
         DocumentGenerator $generator,
         FormBuilderRegistry $registry,
         ConfigRepository $config,
     ): void {
+        if ($config->get('form-builder.documents.enabled', false) !== true) {
+            Log::warning('form_builder.documents.job_skipped_disabled', [
+                'document_id' => $this->documentId,
+                'submission_id' => $this->submissionId,
+                'template_key' => $this->templateKey,
+                'revision' => $this->revision,
+            ]);
+
+            return;
+        }
+
         $configuredTimeout = $config->get('form-builder.documents.timeout_seconds', 60);
         if (is_numeric($configuredTimeout) && (int) $configuredTimeout > 0) {
             $this->timeout = (int) $configuredTimeout;
@@ -116,7 +135,7 @@ final class GenerateDocumentJob implements ShouldQueue
 
         if ($document instanceof FormGeneratedDocument && $document->status !== FormGeneratedDocument::STATUS_COMPLETED) {
             $document->status = FormGeneratedDocument::STATUS_FAILED;
-            $document->error = mb_substr(Redactor::scrub($exception->getMessage(), []), 0, 2000, 'UTF-8');
+            $document->error = 'document_job_failed: '.$exception::class;
             $document->save();
 
             Event::dispatch(new DocumentGenerationFailed(
@@ -137,7 +156,6 @@ final class GenerateDocumentJob implements ShouldQueue
             'submission_id' => $this->submissionId,
             'template_key' => $this->templateKey,
             'revision' => $this->revision,
-            'tenant_id' => $this->tenantId,
             'exception' => $exception::class,
         ]);
     }

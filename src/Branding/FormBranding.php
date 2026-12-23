@@ -200,7 +200,8 @@ final class FormBranding
     {
         $vars = [];
         foreach ($this->colors as $token => $value) {
-            $vars["--color-fb-{$token}"] = $value;
+            $cssVar = $token === 'surface-foreground' ? '--color-fb-foreground' : "--color-fb-{$token}";
+            $vars[$cssVar] = $value;
         }
 
         foreach ($this->radii as $name => $value) {
@@ -217,7 +218,8 @@ final class FormBranding
     {
         $vars = [];
         foreach ($this->darkColors as $token => $value) {
-            $vars["--color-fb-{$token}"] = $value;
+            $cssVar = $token === 'surface-foreground' ? '--color-fb-foreground' : "--color-fb-{$token}";
+            $vars[$cssVar] = $value;
         }
 
         return $vars;

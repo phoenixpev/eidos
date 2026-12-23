@@ -170,7 +170,7 @@ final class InboxExportController
                         'includeFileUrls' => $includeFileUrls,
                         'meta' => ['viewer' => $user],
                     ],
-                    rows: $query->toEloquent()->orderBy('id')->cursor(),
+                    rows: $query->toEloquent()->reorder('id')->lazyById(500),
                     columns: $columns,
                 );
             } catch (FormBuilderException $exception) {

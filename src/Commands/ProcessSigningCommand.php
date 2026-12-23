@@ -8,6 +8,7 @@ use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Signing\EnvelopeService;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 
 final class ProcessSigningCommand extends Command
 {
@@ -17,8 +18,14 @@ final class ProcessSigningCommand extends Command
 
     protected $description = 'Expire overdue signing envelopes and send due signer reminders';
 
-    public function handle(EnvelopeService $envelopes): int
+    public function handle(EnvelopeService $envelopes, ConfigRepository $config): int
     {
+        if ($config->get('form-builder.signing.enabled', false) !== true) {
+            $this->warn('Form builder e-signing is disabled (form-builder.signing.enabled is false).');
+
+            return self::SUCCESS;
+        }
+
         $tenantFilter = null;
         $rawTenant = $this->option('tenant');
         if (is_string($rawTenant) && trim($rawTenant) !== '') {

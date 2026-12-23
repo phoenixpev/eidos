@@ -34,6 +34,9 @@ final class ExportSubmissionsJob implements ShouldQueue
     use InteractsWithQueue;
     use Queueable;
 
+    /** @var list<int> */
+    public array $backoff = [10, 60, 300];
+
     public function __construct(
         public readonly string $exportId,
         public readonly ?string $tenantId = null,
@@ -92,7 +95,32 @@ final class ExportSubmissionsJob implements ShouldQueue
             $policy = $container->bound(FormSubmissionPolicy::class)
                 ? $container->make(FormSubmissionPolicy::class)
                 : new FormSubmissionPolicy(container: $container);
-            $allowSensitive = $requester !== null && $policy->exportSensitive($requester, $export->form_key);
+
+            if ($requester === null || ! $policy->export($requester, $export->form_key)) {
+                $export->forceFill([
+                    'status' => FormSubmissionExport::STATUS_FAILED,
+                    'error' => 'Export requester is no longer authorized.',
+                ])->save();
+
+                if ($container->bound(Dispatcher::class)) {
+                    $container->make(Dispatcher::class)->dispatch(new SubmissionExportFailed($export, 'unauthorized_requester'));
+                }
+
+                try {
+                    if ($container->bound('log')) {
+                        Log::warning('Submission export job aborted: requester is missing or unauthorized.', [
+                            'export_id' => $export->id,
+                            'form_key' => $export->form_key,
+                        ]);
+                    }
+                } catch (Throwable) {
+                    // Preserve abort outcome.
+                }
+
+                return;
+            }
+
+            $allowSensitive = $policy->exportSensitive($requester, $export->form_key);
 
             $query = $this->buildQuery($export, $form, $requester);
             $disk = $this->exportDisk($container);
@@ -105,7 +133,7 @@ final class ExportSubmissionsJob implements ShouldQueue
                 ? $container->make(SubmissionExporterContract::class)
                 : new SubmissionExporter($container);
 
-            $columns = is_array($export->columns) ? $export->columns : [];
+            $columns = $this->filterAuthorizedColumns($query, $export->columns);
 
             $result = $exporter->export(
                 request: [
@@ -123,9 +151,23 @@ final class ExportSubmissionsJob implements ShouldQueue
                         'viewer' => $requester,
                     ],
                 ],
-                rows: $query->toEloquent()->orderBy('id')->cursor(),
+                rows: $query->toEloquent()->reorder('id')->lazyById(500),
                 columns: $columns,
             );
+
+            if ($exporter instanceof SubmissionExporter && $exporter->decryptionFailureCount() > 0) {
+                try {
+                    if ($container->bound('log')) {
+                        Log::warning('Submission export completed with decryption failures.', [
+                            'export_id' => $export->id,
+                            'form_key' => $export->form_key,
+                            'decryption_failure_count' => $exporter->decryptionFailureCount(),
+                        ]);
+                    }
+                } catch (Throwable) {
+                    // Never fail export completion on logging errors.
+                }
+            }
 
             $now = CarbonImmutable::now('UTC');
             $ttlMinutes = $this->readPositiveIntConfig($container, 'form-builder.export.download_ttl_minutes', 1440);
@@ -313,6 +355,49 @@ final class ExportSubmissionsJob implements ShouldQueue
         }
 
         return $query;
+    }
+
+    /**
+     * Re-filter persisted export columns against the requester's currently authorized columns.
+     *
+     * @return list<array{key: string, label: string, path?: string|null, redacted?: bool, encrypted?: bool}>
+     */
+    private function filterAuthorizedColumns(SubmissionQuery $query, mixed $rawColumns): array
+    {
+        if (! is_array($rawColumns) || $rawColumns === []) {
+            return [];
+        }
+
+        $allowedByPath = [];
+        foreach ($query->columns() as $col) {
+            $allowedByPath[$col['path']] = $col;
+        }
+
+        $filtered = [];
+        foreach ($rawColumns as $col) {
+            if (! is_array($col)) {
+                continue;
+            }
+            $path = isset($col['path']) && is_string($col['path']) && trim($col['path']) !== ''
+                ? trim($col['path'])
+                : (isset($col['key']) && is_string($col['key']) && trim($col['key']) !== '' ? trim($col['key']) : '');
+            if ($path === '' || ! isset($allowedByPath[$path])) {
+                continue;
+            }
+
+            $label = $allowedByPath[$path]['label']
+                ?? (isset($col['label']) && is_string($col['label']) && trim($col['label']) !== ''
+                    ? trim($col['label'])
+                    : ucwords(str_replace(['_', '.'], ' ', $path)));
+
+            $filtered[] = [
+                'key' => $path,
+                'label' => $label,
+                'path' => $path,
+            ];
+        }
+
+        return $filtered;
     }
 
     private function buildDownloadUrl(FormSubmissionExport $export, CarbonImmutable $expiresAt, IlluminateContainer $container): string

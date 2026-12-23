@@ -53,7 +53,7 @@ final class LaravelAiDriver implements AiDriverContract
                 'locale' => $request['locale'],
             ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 
-            $response = $this->invokeAgent($agent, $prompt);
+            $response = $this->invokeAgent($agent, $prompt, $this->extractTimeoutSeconds($request));
             $decoded = $this->decodeStructuredOutput($response);
 
             /** @var list<array{value: int|string, confidence: float}> $suggestions */
@@ -99,7 +99,7 @@ final class LaravelAiDriver implements AiDriverContract
                 'mime' => $request['mime'],
             ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 
-            $response = $this->invokeAgent($agent, $prompt);
+            $response = $this->invokeAgent($agent, $prompt, $this->extractTimeoutSeconds($request));
             $decoded = $this->decodeStructuredOutput($response);
 
             /** @var array<string, array{value: mixed, confidence: float}> $values */
@@ -139,7 +139,7 @@ final class LaravelAiDriver implements AiDriverContract
                 'allowedRules' => $request['allowedRules'],
             ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR);
 
-            $response = $this->invokeAgent($agent, $prompt);
+            $response = $this->invokeAgent($agent, $prompt, $this->extractTimeoutSeconds($request));
             $decoded = $this->decodeStructuredOutput($response);
 
             return [
@@ -208,7 +208,7 @@ final class LaravelAiDriver implements AiDriverContract
         return self::AGENT_FUNCTION;
     }
 
-    private function invokeAgent(mixed $agent, string $prompt): mixed
+    private function invokeAgent(mixed $agent, string $prompt, ?int $timeoutSeconds = null): mixed
     {
         if (! is_object($agent) || ! is_callable([$agent, 'prompt'])) {
             throw new AiUnavailableException('Incompatible laravel/ai agent response.');
@@ -221,8 +221,24 @@ final class LaravelAiDriver implements AiDriverContract
         if ($this->model !== null && $this->model !== '') {
             $options['model'] = $this->model;
         }
+        if ($timeoutSeconds !== null && $timeoutSeconds > 0) {
+            $options['timeout'] = $timeoutSeconds;
+        }
 
         return call_user_func([$agent, 'prompt'], $prompt, $options);
+    }
+
+    /**
+     * @param  array<string, mixed>  $request
+     */
+    private function extractTimeoutSeconds(array $request): ?int
+    {
+        $raw = $request['timeoutSeconds'] ?? null;
+        if (is_int($raw) && $raw > 0) {
+            return $raw;
+        }
+
+        return is_numeric($raw) && (int) $raw > 0 ? (int) $raw : null;
     }
 
     /**

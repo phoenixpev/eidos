@@ -9,7 +9,10 @@ use Eidos\Forms\Events\Submissions\SubmissionSendCancelled;
 use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Models\FormSubmissionTransition;
+use Eidos\Forms\Persistence\DatabaseIdempotencyStore;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
+use Eidos\Forms\Persistence\IdempotencyKey;
+use Eidos\Forms\Persistence\IdempotencyStore;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\KeyDerivation;
@@ -20,7 +23,6 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Database\Query\Builder;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
@@ -41,7 +43,7 @@ final class UndoSendCoordinator
 
     public const DEFAULT_CLOCK_SKEW_MS = 500;
 
-    private const CANCELLED_IDEMPOTENCY_HASH_META_KEY = 'cancelled_idempotency_hash';
+    public const CANCELLED_IDEMPOTENCY_HASH_META_KEY = 'cancelled_idempotency_hash';
 
     private const CANCEL_IDEM_HKDF_INFO = 'fb-undo-cancel-idem-v1';
 
@@ -155,6 +157,11 @@ final class UndoSendCoordinator
         $skewMs = $this->resolveClockSkewMs();
         $cutoff = $now->addMilliseconds($skewMs)->toDateTimeString();
         $nowString = $now->toDateTimeString();
+        $deferredTable = $this->deferredStore->tableName();
+        $transitionsTable = $this->transitionsTableName();
+        // Perform schema metadata checks outside the locked transaction so Postgres never aborts on metadata checks.
+        $hasDeferredTable = $connection instanceof Connection && $connection->getSchemaBuilder()->hasTable($deferredTable);
+        $hasTransitionsTable = $connection instanceof Connection && $connection->getSchemaBuilder()->hasTable($transitionsTable);
         /** @var array<string, mixed> $persistedMeta */
         $persistedMeta = [];
 
@@ -165,6 +172,9 @@ final class UndoSendCoordinator
             $context,
             $cancelledHash,
             $deferredSubmissionId,
+            $deferredTable,
+            $hasDeferredTable,
+            $hasTransitionsTable,
             $cutoff,
             $nowString,
             &$persistedMeta,
@@ -190,6 +200,11 @@ final class UndoSendCoordinator
                 ->update([
                     'processing_status' => 'cancelled',
                     'payload' => null,
+                    'display_snapshot' => null,
+                    'index_data' => null,
+                    'search_text' => null,
+                    'guest_email' => null,
+                    'guest_email_hash' => null,
                     'idempotency_key' => null,
                     'meta' => json_encode($updatedMeta, JSON_THROW_ON_ERROR),
                     'updated_at' => $nowString,
@@ -222,6 +237,8 @@ final class UndoSendCoordinator
                             expectedCancelledHash: $cancelledHash,
                         )
                     ) {
+                        $this->logCancelRejected($submission, 'idempotency_mismatch');
+
                         throw new FormBuilderException(
                             message: 'The form context token cannot cancel this submission.',
                             errorCode: FormErrorCode::InvalidContextToken->value,
@@ -249,17 +266,22 @@ final class UndoSendCoordinator
 
             $persistedMeta = $updatedMeta;
 
-            $deferredCancelled = $this->cancelDeferredRow(
+            $deferredCancelled = $hasDeferredTable && $this->cancelDeferredRow(
                 connection: $connection,
+                deferredTable: $deferredTable,
                 submission: $submission,
+                context: $context,
                 idempotencyKey: $context->idempotencyKey,
                 explicitDeferredId: $deferredSubmissionId,
                 nowString: $nowString,
             );
 
-            $transitionsTable = $this->transitionsTableName();
-            if ($connection instanceof Connection && $connection->getSchemaBuilder()->hasTable($transitionsTable)) {
+            if ($hasTransitionsTable && $connection instanceof Connection) {
                 $transition = new FormSubmissionTransition;
+                $connectionName = $connection->getName();
+                if ($connectionName !== null && $connectionName !== '') {
+                    $transition->setConnection($connectionName);
+                }
                 $transition->fill([
                     'tenant_id' => $submission->tenant_id,
                     'submission_id' => $submission->id,
@@ -291,10 +313,15 @@ final class UndoSendCoordinator
         if (! $outcome['alreadyCancelled']) {
             $submission->processing_status = 'cancelled';
             $submission->payload = null;
+            $submission->display_snapshot = null;
+            $submission->index_data = null;
+            $submission->search_text = null;
+            $submission->guest_email = null;
+            $submission->guest_email_hash = null;
             $submission->idempotency_key = null;
             $submission->meta = $persistedMeta;
 
-            $this->releaseIdempotencyEntry($context->idempotencyKey, $submission->tenant_id);
+            $this->releaseIdempotencyEntry($context->idempotencyKey, $submission->tenant_id, $submission->form_key);
             $this->dispatchCancelledEvent($connection, $submission);
         }
 
@@ -320,12 +347,86 @@ final class UndoSendCoordinator
         return $affected === 1;
     }
 
+    /**
+     * Claim any `form_submissions` row linked to a deferred submission before job execution.
+     * Returns false only if a linked submission is already cancelled or could not be claimed due to cancellation.
+     */
+    public function claimLinkedSubmissionForProcessing(object $deferredRow): bool
+    {
+        $connection = $this->db !== null ? $this->db->connection() : DB::connection();
+        if (! $connection instanceof Connection) {
+            return true;
+        }
+
+        $model = new FormSubmission;
+        $submissionsTable = $model->getTable();
+        if (! $connection->getSchemaBuilder()->hasTable($submissionsTable)) {
+            return true;
+        }
+
+        $tenantId = DeferredSubmissionStore::stringProperty($deferredRow, 'tenant_id');
+        $formKey = DeferredSubmissionStore::stringProperty($deferredRow, 'form_key') ?? '';
+        $idempotencyKey = DeferredSubmissionStore::stringProperty($deferredRow, 'idempotency_key') ?? '';
+        $deferredId = DeferredSubmissionStore::stringProperty($deferredRow, 'id') ?? '';
+
+        if ($formKey === '') {
+            return true;
+        }
+
+        $linked = null;
+        if ($idempotencyKey !== '') {
+            $linked = $this->applyTenantScope($connection->table($submissionsTable), $tenantId)
+                ->where('form_key', $formKey)
+                ->where('idempotency_key', $idempotencyKey)
+                ->first(['id', 'processing_status']);
+        }
+
+        if ($linked === null && $deferredId !== '') {
+            $linked = $this->applyTenantScope($connection->table($submissionsTable), $tenantId)
+                ->where('form_key', $formKey)
+                ->where('meta->deferred_submission_id', $deferredId)
+                ->first(['id', 'processing_status']);
+        }
+
+        if ($linked === null || ! property_exists($linked, 'id') || ! is_string($linked->id)) {
+            return true;
+        }
+
+        $status = property_exists($linked, 'processing_status') && is_string($linked->processing_status)
+            ? strtolower(trim($linked->processing_status))
+            : '';
+
+        if ($status === 'cancelled') {
+            return false;
+        }
+
+        if (! in_array($status, ['pending', 'queued'], true)) {
+            return true;
+        }
+
+        $submission = new FormSubmission;
+        $submission->id = $linked->id;
+        $submission->tenant_id = TenantContext::normalize($tenantId);
+
+        if ($this->claimForProcessing($submission)) {
+            return true;
+        }
+
+        $recheck = $this->applyTenantScope($connection->table($submissionsTable), $tenantId)
+            ->where('id', $linked->id)
+            ->value('processing_status');
+
+        return ! (is_string($recheck) && strtolower(trim($recheck)) === 'cancelled');
+    }
+
     private function assertCancelAuthorized(FormSubmission $submission, ContextTokenPayload $context): string
     {
         $normalizedContextTenant = TenantContext::normalize($context->tenantId);
         $normalizedSubmissionTenant = TenantContext::normalize($submission->tenant_id);
 
         if ($normalizedContextTenant !== $normalizedSubmissionTenant) {
+            $this->logCancelRejected($submission, 'tenant_mismatch');
+
             throw new FormBuilderException(
                 message: 'The form context token is invalid for this submission.',
                 errorCode: FormErrorCode::InvalidContextToken->value,
@@ -334,6 +435,8 @@ final class UndoSendCoordinator
         }
 
         if (! hash_equals($submission->form_key, $context->formId)) {
+            $this->logCancelRejected($submission, 'form_mismatch');
+
             throw new FormBuilderException(
                 message: 'The form context token does not match this form.',
                 errorCode: FormErrorCode::InvalidContextToken->value,
@@ -342,6 +445,8 @@ final class UndoSendCoordinator
         }
 
         if ($context->idempotencyKey === '') {
+            $this->logCancelRejected($submission, 'missing_idempotency_key');
+
             throw new FormBuilderException(
                 message: 'The form context token cannot cancel this submission.',
                 errorCode: FormErrorCode::InvalidContextToken->value,
@@ -358,6 +463,8 @@ final class UndoSendCoordinator
             rawMeta: $submission->meta,
             expectedCancelledHash: $expectedCancelledHash,
         )) {
+            $this->logCancelRejected($submission, 'idempotency_mismatch');
+
             throw new FormBuilderException(
                 message: 'The form context token cannot cancel this submission.',
                 errorCode: FormErrorCode::InvalidContextToken->value,
@@ -396,7 +503,7 @@ final class UndoSendCoordinator
         return hash_equals($storedHash, $expectedCancelledHash);
     }
 
-    private function computeCancelledIdempotencyHash(
+    public function computeCancelledIdempotencyHash(
         FormSubmission $submission,
         string $idempotencyKey,
     ): string {
@@ -453,17 +560,14 @@ final class UndoSendCoordinator
 
     private function cancelDeferredRow(
         object $connection,
+        string $deferredTable,
         FormSubmission $submission,
+        ContextTokenPayload $context,
         string $idempotencyKey,
         ?string $explicitDeferredId,
         string $nowString,
     ): bool {
         if (! $connection instanceof Connection) {
-            return false;
-        }
-
-        $deferredTable = $this->deferredStore->tableName();
-        if (! $connection->getSchemaBuilder()->hasTable($deferredTable)) {
             return false;
         }
 
@@ -475,23 +579,44 @@ final class UndoSendCoordinator
             ? $explicitDeferredId
             : $metaDeferredId;
 
+        // Always bind deferred lookup to both idempotency_hash and owner_key to close IDOR even when targetDeferredId is supplied.
+        $idempotencyHash = DeferredSubmissionStore::computeIdempotencyHash(
+            $submission->tenant_id,
+            $submission->form_key,
+            $idempotencyKey,
+        );
+
         $query = $this->applyTenantScope($connection->table($deferredTable), $submission->tenant_id)
             ->where('form_key', $submission->form_key)
-            ->whereIn('status', ['pending', 'queued', 'scheduled']);
+            ->where('idempotency_hash', $idempotencyHash)
+            ->where('owner_key', $context->ownerKey);
 
         if ($targetDeferredId !== null && Str::isUuid($targetDeferredId)) {
             $query->where('id', $targetDeferredId);
-        } else {
-            $idempotencyHash = DeferredSubmissionStore::computeIdempotencyHash(
-                $submission->tenant_id,
-                $submission->form_key,
-                $idempotencyKey,
-            );
-            $query->where('idempotency_hash', $idempotencyHash);
         }
 
-        $row = $query->first(['id']);
+        $row = $query->lockForUpdate()->first(['id', 'status']);
         if ($row === null || ! property_exists($row, 'id') || ! is_string($row->id)) {
+            return false;
+        }
+
+        $rowStatus = property_exists($row, 'status') && is_string($row->status)
+            ? strtolower(trim($row->status))
+            : '';
+
+        if ($rowStatus === 'processing' || $rowStatus === 'completed') {
+            throw new FormBuilderException(
+                message: 'The deferred submission is already being processed and can no longer be cancelled.',
+                errorCode: FormErrorCode::NotCancellable->value,
+                statusCode: 409,
+                details: [
+                    'reason' => 'deferred_already_'.$rowStatus,
+                    'processingStatus' => $rowStatus,
+                ],
+            );
+        }
+
+        if (! in_array($rowStatus, ['pending', 'queued', 'scheduled'], true)) {
             return false;
         }
 
@@ -500,6 +625,8 @@ final class UndoSendCoordinator
         $releasedHash = hash('sha256', 'cancelled:'.$row->id.':'.Str::uuid()->toString());
         $updated = $this->applyTenantScope($connection->table($deferredTable), $submission->tenant_id)
             ->where('id', $row->id)
+            ->where('idempotency_hash', $idempotencyHash)
+            ->where('owner_key', $context->ownerKey)
             ->whereIn('status', ['pending', 'queued', 'scheduled'])
             ->update([
                 'status' => 'cancelled',
@@ -512,22 +639,22 @@ final class UndoSendCoordinator
         return $updated === 1;
     }
 
-    private function releaseIdempotencyEntry(string $idempotencyKey, ?string $tenantId): void
+    private function releaseIdempotencyEntry(string $idempotencyKey, ?string $tenantId, ?string $formKey = null): void
     {
         if (trim($idempotencyKey) === '') {
             return;
         }
 
-        try {
-            $normalizedTenant = TenantContext::normalize($tenantId);
-            $scopedPrefix = $normalizedTenant !== null
-                ? 'fb:idem:'.substr(hash('sha256', $normalizedTenant), 0, 24).":{$idempotencyKey}"
-                : "fb:idem:{$idempotencyKey}";
+        $container = $this->resolveContainer();
 
-            Cache::store()->forget("{$scopedPrefix}:result");
+        try {
+            $cacheStore = $container->bound(IdempotencyStore::class)
+                ? $container->make(IdempotencyStore::class)
+                : new IdempotencyStore;
+            $cacheStore->forget($idempotencyKey, $tenantId);
         } catch (Throwable $exception) {
             try {
-                if ($this->resolveContainer()->bound('log')) {
+                if ($container->bound('log')) {
                     Log::warning('Failed to release idempotency cache entry after undo-send cancel.', [
                         'idempotency_key_hash' => hash('sha256', $idempotencyKey),
                         'exception' => $exception::class,
@@ -536,6 +663,48 @@ final class UndoSendCoordinator
             } catch (Throwable) {
                 // Logging failures must never break cancel completion.
             }
+        }
+
+        try {
+            $dbStore = $container->bound(DatabaseIdempotencyStore::class)
+                ? $container->make(DatabaseIdempotencyStore::class)
+                : new DatabaseIdempotencyStore;
+
+            if ($formKey !== null && trim($formKey) !== '') {
+                $dbStore->releaseCompleted(new IdempotencyKey(
+                    tenantId: TenantContext::normalize($tenantId),
+                    formKey: $formKey,
+                    key: $idempotencyKey,
+                ));
+            } else {
+                $dbStore->deleteByKey($idempotencyKey, $tenantId);
+            }
+        } catch (Throwable $exception) {
+            try {
+                if ($container->bound('log')) {
+                    Log::warning('Failed to release durable idempotency entry after undo-send cancel.', [
+                        'idempotency_key_hash' => hash('sha256', $idempotencyKey),
+                        'exception' => $exception::class,
+                    ]);
+                }
+            } catch (Throwable) {
+                // Logging failures must never break cancel completion.
+            }
+        }
+    }
+
+    private function logCancelRejected(FormSubmission $submission, string $reason): void
+    {
+        try {
+            if ($this->resolveContainer()->bound('log')) {
+                Log::warning('form_builder.undo_send.cancel_rejected', [
+                    'submission_id' => $submission->id,
+                    'form_key' => $submission->form_key,
+                    'reason' => $reason,
+                ]);
+            }
+        } catch (Throwable) {
+            // Never mask authorization exception with logging errors.
         }
     }
 

@@ -18,6 +18,7 @@ use Eidos\Forms\Destinations\DestinationEvent;
 use Eidos\Forms\Destinations\DestinationHttpClientFactory;
 use Eidos\Forms\Destinations\DestinationPayloadSnapshot;
 use Eidos\Forms\Destinations\EndpointConfig;
+use Eidos\Forms\Destinations\EndpointHealthTracker;
 use Eidos\Forms\Destinations\IdempotencyStrategy;
 use Eidos\Forms\Destinations\Mapping\Map;
 use Eidos\Forms\Destinations\Mapping\MappingEvaluator;
@@ -31,6 +32,8 @@ use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Response;
+use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Facades\Log;
 use SensitiveParameter;
 use stdClass;
 use Throwable;
@@ -250,7 +253,7 @@ final class SalesforceDestinationDriver implements OutboundDestinationContract
         }
 
         // Enforce daily API allocation pause even when attempt() is invoked directly outside EndpointHealthTracker.
-        if ($this->isUsagePaused($credentials->meta)) {
+        if ($this->isUsagePaused($credentials->meta, $credentials->connectionId)) {
             return new DeliveryResult(
                 outcome: AttemptOutcome::RateLimited,
                 retryAfterSeconds: self::USAGE_PAUSE_SECONDS,
@@ -637,6 +640,14 @@ final class SalesforceDestinationDriver implements OutboundDestinationContract
             return;
         }
 
+        $now = CarbonImmutable::now('UTC');
+        $pauseRatio = $this->readFloatConfig(
+            'form-builder.integrations.drivers.salesforce.pause_at_usage_ratio',
+            self::DEFAULT_PAUSE_USAGE_RATIO,
+        );
+        $newRatio = $parsed['limit'] > 0 ? ((float) $parsed['used'] / (float) $parsed['limit']) : 0.0;
+        $isNowPaused = $parsed['limit'] > 0 && $newRatio >= $pauseRatio;
+
         try {
             $connection = $context->endpoint->connectionKey !== null
                 ? $this->connectionManager->resolveModel($context->endpoint->connectionKey, $context->delivery->tenant_id)
@@ -647,22 +658,52 @@ final class SalesforceDestinationDriver implements OutboundDestinationContract
             }
 
             $meta = is_array($connection->meta) ? $connection->meta : [];
+            $previousUsage = is_array($meta['api_usage'] ?? null) ? $meta['api_usage'] : null;
+            $previousRatio = ($previousUsage !== null && is_numeric($previousUsage['used'] ?? null) && is_numeric($previousUsage['limit'] ?? null) && (float) $previousUsage['limit'] > 0.0)
+                ? ((float) $previousUsage['used'] / (float) $previousUsage['limit'])
+                : 0.0;
+            $wasPaused = $previousRatio >= $pauseRatio;
+
+            // Throttle telemetry writes unless pause threshold is crossed or 60s elapsed.
+            $elapsed = $this->secondsSince($previousUsage['updated_at'] ?? null, $now);
+            $crossedThreshold = $wasPaused !== $isNowPaused;
+            if (! $crossedThreshold && $elapsed !== null && $elapsed < 60) {
+                return;
+            }
+
             $meta['api_usage'] = [
                 'used' => $parsed['used'],
                 'limit' => $parsed['limit'],
-                'updated_at' => CarbonImmutable::now('UTC')->toIso8601ZuluString(),
+                'updated_at' => $now->toIso8601ZuluString(),
             ];
             $connection->meta = $meta;
             $connection->save();
-        } catch (Throwable) {
+
+            // Clear half-open probe locks once fresh limit info has been persisted.
+            $this->forgetUsageProbeKeys($connection->id);
+
+            if (! $wasPaused && $isNowPaused) {
+                $this->logWarning('form_builder.salesforce.api_usage_paused', [
+                    'connection_id' => $connection->id,
+                    'used' => $parsed['used'],
+                    'limit' => $parsed['limit'],
+                    'ratio' => round($newRatio, 4),
+                    'pause_ratio' => $pauseRatio,
+                ]);
+            }
+        } catch (Throwable $exception) {
             // Usage telemetry persistence must never fail the delivery attempt itself.
+            $this->logWarning('form_builder.salesforce.api_usage_persist_failed', [
+                'connection_id' => $credentials->connectionId,
+                'exception' => $exception::class,
+            ]);
         }
     }
 
     /**
      * @param  array<string, mixed>  $meta
      */
-    private function isUsagePaused(array $meta): bool
+    private function isUsagePaused(array $meta, ?string $connectionId = null): bool
     {
         $usage = $meta['api_usage'] ?? null;
         if (! is_array($usage) || ! is_numeric($usage['used'] ?? null) || ! is_numeric($usage['limit'] ?? null)) {
@@ -679,7 +720,79 @@ final class SalesforceDestinationDriver implements OutboundDestinationContract
             self::DEFAULT_PAUSE_USAGE_RATIO,
         );
 
-        return ((float) $usage['used'] / $limit) >= $pauseRatio;
+        if (((float) $usage['used'] / $limit) < $pauseRatio) {
+            return false;
+        }
+
+        $elapsed = $this->secondsSince($usage['updated_at'] ?? null, CarbonImmutable::now('UTC'));
+        if ($elapsed !== null && $elapsed >= self::USAGE_PAUSE_SECONDS && $connectionId !== null && $connectionId !== '') {
+            $container = IlluminateContainer::getInstance();
+            if ($container->bound('cache')) {
+                try {
+                    $cache = Cache::store();
+                    // Consume a probe permit already granted by EndpointHealthTracker::admit().
+                    if ($cache->pull(EndpointHealthTracker::salesforceUsageProbePendingKey($connectionId)) === '1') {
+                        return false;
+                    }
+
+                    // Otherwise gate direct attempt() callers with the same atomic probe lock.
+                    if ($cache->add(EndpointHealthTracker::salesforceUsageProbeCacheKey($connectionId), '1', self::USAGE_PAUSE_SECONDS)) {
+                        return false;
+                    }
+                } catch (Throwable $exception) {
+                    $this->logWarning('form_builder.salesforce.api_usage_probe_cache_failed', [
+                        'connection_id' => $connectionId,
+                        'exception' => $exception::class,
+                    ]);
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private function secondsSince(mixed $timestamp, CarbonImmutable $now): ?int
+    {
+        if (! is_string($timestamp) || trim($timestamp) === '') {
+            return null;
+        }
+
+        try {
+            return $now->getTimestamp() - CarbonImmutable::parse($timestamp, 'UTC')->getTimestamp();
+        } catch (Throwable) {
+            return null;
+        }
+    }
+
+    private function forgetUsageProbeKeys(string $connectionId): void
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('cache')) {
+            return;
+        }
+
+        try {
+            $cache = Cache::store();
+            $cache->forget(EndpointHealthTracker::salesforceUsageProbeCacheKey($connectionId));
+            $cache->forget(EndpointHealthTracker::salesforceUsageProbePendingKey($connectionId));
+        } catch (Throwable) {
+            // Probe keys expire naturally after USAGE_PAUSE_SECONDS.
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function logWarning(string $message, array $context): void
+    {
+        try {
+            $container = IlluminateContainer::getInstance();
+            if ($container->bound('log')) {
+                Log::warning($message, $context);
+            }
+        } catch (Throwable) {
+            // Logging failures must never fail delivery attempts.
+        }
     }
 
     private function extractSalesforceErrorCode(Response $response): ?string
