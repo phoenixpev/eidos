@@ -2,8 +2,12 @@
 import { Link, usePage } from '@inertiajs/vue3';
 import {
     ChevronRight,
+    ExternalLink,
     FileCheck2,
+    FileText,
+    Folder,
     GitBranch,
+    Globe,
     Home,
     Layers,
     LayoutGrid,
@@ -13,8 +17,10 @@ import {
     PanelRightOpen,
     Repeat,
     Save,
+    Settings,
     SlidersHorizontal,
     Sparkles,
+    Star,
     Sun,
     Users,
     X,
@@ -44,6 +50,20 @@ const NAV_ITEMS: readonly NavEntry[] = [
     { label: 'Plugins', href: '/demo/plugins', icon: SlidersHorizontal },
 ];
 
+const WAVE_4F_NAV_ITEMS: readonly NavEntry[] = [
+    { label: 'Task list & review', href: '/demo/task-list', icon: ListChecks },
+    { label: 'Embeddable forms', href: '/demo/embed', icon: ExternalLink },
+    { label: 'Branding', href: '/demo/branding', icon: Star },
+    { label: 'i18n & RTL', href: '/demo/i18n', icon: Globe },
+    { label: 'Headless core', href: '/demo/headless', icon: Layers },
+    { label: 'Analytics', href: '/demo/analytics', icon: FileText },
+    { label: 'Dev tooling', href: '/demo/dev-tooling', icon: Settings },
+    { label: 'AI assist', href: '/demo/ai-assist', icon: Sparkles },
+    { label: 'Inbox & lifecycle', href: '/demo/inbox', icon: Folder },
+];
+
+const ALL_NAV_ITEMS: readonly NavEntry[] = [...NAV_ITEMS, ...WAVE_4F_NAV_ITEMS];
+
 const page = usePage<DemoSharedProps>();
 const { isDark, toggleDark } = useDemoTheme();
 
@@ -57,7 +77,7 @@ const currentPath = computed<string>(() => {
 });
 
 const activeNavLabel = computed<string>(() => {
-    const found = NAV_ITEMS.find((item) => isRouteActive(item.href));
+    const found = ALL_NAV_ITEMS.find((item) => isRouteActive(item.href));
     return found?.label ?? 'Demo';
 });
 
@@ -187,6 +207,31 @@ onBeforeUnmount(() => {
                                 </Link>
                             </li>
                         </ul>
+
+                        <p
+                            id="mobile-wave-4f-nav-label"
+                            class="mt-5 px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+                        >
+                            Wave 4F
+                        </p>
+                        <ul aria-labelledby="mobile-wave-4f-nav-label" class="space-y-0.5">
+                            <li v-for="item in WAVE_4F_NAV_ITEMS" :key="item.href">
+                                <Link
+                                    :href="item.href"
+                                    :aria-current="isRouteActive(item.href) ? 'page' : undefined"
+                                    class="flex items-center gap-2.5 border-s-2 px-3 py-2 text-sm motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fb-ring"
+                                    :class="
+                                        isRouteActive(item.href)
+                                            ? 'border-fb-primary bg-fb-primary/8 font-medium text-fb-primary'
+                                            : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                                    "
+                                    @click="closeMobileMenu"
+                                >
+                                    <component :is="item.icon" class="size-4 shrink-0" aria-hidden="true" />
+                                    <span>{{ item.label }}</span>
+                                </Link>
+                            </li>
+                        </ul>
                     </nav>
                 </aside>
             </div>
@@ -210,6 +255,30 @@ onBeforeUnmount(() => {
                 <nav aria-label="Showcases" class="flex-1 overflow-y-auto px-2 py-4">
                     <ul class="space-y-0.5">
                         <li v-for="item in NAV_ITEMS" :key="item.href">
+                            <Link
+                                :href="item.href"
+                                :aria-current="isRouteActive(item.href) ? 'page' : undefined"
+                                class="flex items-center gap-2.5 border-s-2 px-3 py-2 text-sm motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-fb-ring"
+                                :class="
+                                    isRouteActive(item.href)
+                                        ? 'border-fb-primary bg-fb-primary/8 font-medium text-fb-primary'
+                                        : 'border-transparent text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-slate-800/70 dark:hover:text-slate-100'
+                                "
+                            >
+                                <component :is="item.icon" class="size-4 shrink-0" aria-hidden="true" />
+                                <span>{{ item.label }}</span>
+                            </Link>
+                        </li>
+                    </ul>
+
+                    <p
+                        id="desktop-wave-4f-nav-label"
+                        class="mt-5 px-3 pb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400"
+                    >
+                        Wave 4F
+                    </p>
+                    <ul aria-labelledby="desktop-wave-4f-nav-label" class="space-y-0.5">
+                        <li v-for="item in WAVE_4F_NAV_ITEMS" :key="item.href">
                             <Link
                                 :href="item.href"
                                 :aria-current="isRouteActive(item.href) ? 'page' : undefined"
