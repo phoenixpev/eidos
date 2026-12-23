@@ -16,4 +16,5 @@ enum FormMode: string
     case BulkEdit = 'bulk_edit';
     case Conversational = 'conversational';
     case Comparison = 'comparison';
+    case TaskList = 'task_list';
 }
