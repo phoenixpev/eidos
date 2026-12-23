@@ -12,8 +12,10 @@ use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Exceptions\InvalidUploadTokenException;
+use Eidos\Forms\Fields\AudioRecorder;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\ImageUpload;
+use Eidos\Forms\Fields\VideoRecorder;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\Config\FileScanningConfig;
@@ -22,6 +24,7 @@ use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Media\MediaDurationInspector;
 use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\SchemaSerializer;
@@ -116,8 +119,18 @@ final class TempUploadController
         );
 
         $uploadField = $this->findUploadField($effective['nodes'], $matchedFieldPath, null, $authContext);
-        if (! $uploadField instanceof FileUpload) {
+        if ($uploadField === null) {
             return $this->forbiddenUploadFieldResponse();
+        }
+
+        $measuredDurationSeconds = null;
+        if ($uploadField instanceof AudioRecorder || $uploadField instanceof VideoRecorder) {
+            $durationCheck = $this->inspectRecorderDuration($uploadedFile, $uploadField);
+            if ($durationCheck['exceeded']) {
+                return $this->durationExceededResponse($durationCheck);
+            }
+
+            $measuredDurationSeconds = $durationCheck['durationSeconds'];
         }
 
         $stored = $this->uploads->store(
@@ -140,7 +153,11 @@ final class TempUploadController
             scanOverrides: $uploadField->getScanOverrides(),
         );
 
-        return new JsonResponse([
+        if ($measuredDurationSeconds !== null && $this->uploads->isLedgerAvailable()) {
+            $this->persistDurationMeta($stored['token'], $context->ownerKey, $context->formId, $context->tenantId, $measuredDurationSeconds);
+        }
+
+        $payload = [
             'token' => $stored['token'],
             'name' => $stored['name'],
             'size' => $stored['size'],
@@ -150,7 +167,20 @@ final class TempUploadController
             'previewUrl' => $stored['previewUrl'],
             'status' => $stored['status'],
             'scan' => $stored['scan'],
-        ], 201);
+        ];
+
+        $imageMeta = $this->cleanImageMeta(
+            status: $stored['status'],
+            mime: $stored['mime'],
+            width: $stored['width'],
+            height: $stored['height'],
+            sha256: $stored['checksumSha256'],
+        );
+        if ($imageMeta !== null) {
+            $payload['meta'] = $imageMeta;
+        }
+
+        return new JsonResponse($payload, 201);
     }
 
     public function status(Request $request, string $formKey, string $token): JsonResponse
@@ -206,12 +236,28 @@ final class TempUploadController
             fn (): array => $this->resolveFieldScanSettings($request, $form, $context, $record->field_path),
         );
 
-        return new JsonResponse([
+        $payload = [
             'token' => $token,
             'status' => $record->status->value,
             'scan' => $this->uploads->formatScanState($record),
             'previewUrl' => $canPreview ? $this->uploads->previewUrlFor($formKey, $token, $context->tenantId) : null,
-        ], 200);
+        ];
+
+        $recordMeta = is_array($record->meta) ? $record->meta : [];
+        $width = isset($recordMeta['width']) && is_int($recordMeta['width']) ? $recordMeta['width'] : null;
+        $height = isset($recordMeta['height']) && is_int($recordMeta['height']) ? $recordMeta['height'] : null;
+        $imageMeta = $this->cleanImageMeta(
+            status: $record->status->value,
+            mime: $record->detected_mime ?? $record->client_mime,
+            width: $width,
+            height: $height,
+            sha256: $record->checksum_sha256,
+        );
+        if ($imageMeta !== null) {
+            $payload['meta'] = $imageMeta;
+        }
+
+        return new JsonResponse($payload, 200);
     }
 
     public function rescan(Request $request, string $formKey, string $token): JsonResponse
@@ -663,6 +709,175 @@ final class TempUploadController
     {
         $translated = trans($key);
 
-        return is_string($translated) ? $translated : $fallback;
+        return is_string($translated) && $translated !== '' && $translated !== $key
+            ? $translated
+            : $fallback;
+    }
+
+    /**
+     * @return array{width: int, height: int, sha256: string}|null
+     */
+    private function cleanImageMeta(
+        string $status,
+        ?string $mime,
+        ?int $width,
+        ?int $height,
+        ?string $sha256,
+    ): ?array {
+        if ($status !== TempUploadStatus::Clean->value) {
+            return null;
+        }
+
+        $normalizedMime = $mime !== null ? strtolower(trim($mime)) : '';
+        if ($normalizedMime === '' || ! str_starts_with($normalizedMime, 'image/') || $normalizedMime === 'image/svg+xml') {
+            return null;
+        }
+
+        if ($width === null || $width <= 0 || $height === null || $height <= 0) {
+            return null;
+        }
+
+        if ($sha256 === null || trim($sha256) === '') {
+            return null;
+        }
+
+        return [
+            'width' => $width,
+            'height' => $height,
+            'sha256' => strtolower(trim($sha256)),
+        ];
+    }
+
+    /**
+     * @return array{
+     *     durationSeconds: float|null,
+     *     method: 'ffprobe'|'size_ceiling'|'unavailable',
+     *     exceeded: bool,
+     *     maxAllowedBytes: int|null,
+     *     maxDurationSeconds: int,
+     * }
+     */
+    private function inspectRecorderDuration(UploadedFile $uploadedFile, AudioRecorder|VideoRecorder $field): array
+    {
+        $maxDuration = $field->getMaxDuration();
+        $realPath = $uploadedFile->getRealPath();
+        if (! is_string($realPath) || $realPath === '') {
+            return [
+                'durationSeconds' => null,
+                'method' => 'unavailable',
+                'exceeded' => false,
+                'maxAllowedBytes' => null,
+                'maxDurationSeconds' => $maxDuration,
+            ];
+        }
+
+        $bitsPerSecond = $field instanceof AudioRecorder
+            ? $field->getAudioBitsPerSecond()
+            : $field->getVideoBitsPerSecond();
+        $rawSize = $uploadedFile->getSize();
+        $fileSize = is_int($rawSize) && $rawSize >= 0 ? $rawSize : null;
+
+        $inspector = $this->resolveDurationInspector();
+        $result = $inspector->inspect(
+            filePath: $realPath,
+            maxDurationSeconds: $maxDuration,
+            bitsPerSecond: $bitsPerSecond,
+            fileSizeBytes: $fileSize,
+        );
+
+        return [
+            ...$result,
+            'maxDurationSeconds' => $maxDuration,
+        ];
+    }
+
+    private function resolveDurationInspector(): MediaDurationInspector
+    {
+        if ($this->container->bound(MediaDurationInspector::class)) {
+            return $this->container->make(MediaDurationInspector::class);
+        }
+
+        $ffprobePath = null;
+        $toleranceSeconds = 1.0;
+
+        if ($this->container->bound('config')) {
+            $config = $this->container->make('config');
+            $rawPath = $config->get('form-builder.media_capture.ffprobe_path');
+            if (is_string($rawPath) && trim($rawPath) !== '') {
+                $ffprobePath = trim($rawPath);
+            }
+
+            $rawTolerance = $config->get('form-builder.media_capture.duration_tolerance_seconds', 1.0);
+            if (is_numeric($rawTolerance)) {
+                $candidate = (float) $rawTolerance;
+                if (is_finite($candidate) && $candidate >= 0.0) {
+                    $toleranceSeconds = $candidate;
+                }
+            }
+        }
+
+        return new MediaDurationInspector(
+            ffprobePath: $ffprobePath,
+            toleranceSeconds: $toleranceSeconds,
+        );
+    }
+
+    /**
+     * @param  array{
+     *     durationSeconds: float|null,
+     *     method: 'ffprobe'|'size_ceiling'|'unavailable',
+     *     exceeded: bool,
+     *     maxAllowedBytes: int|null,
+     *     maxDurationSeconds: int,
+     * }  $check
+     */
+    private function durationExceededResponse(array $check): JsonResponse
+    {
+        $message = $this->translatedMessage(
+            'form-builder::form-builder.upload.duration_exceeded',
+            'The recording exceeds the maximum allowed duration.',
+        );
+
+        /** @var array<string, mixed> $details */
+        $details = [
+            'reason' => 'duration_exceeded',
+            'method' => $check['method'],
+            'maxDurationSeconds' => $check['maxDurationSeconds'],
+        ];
+
+        if ($check['durationSeconds'] !== null) {
+            $details['durationSeconds'] = $check['durationSeconds'];
+        }
+        if ($check['maxAllowedBytes'] !== null) {
+            $details['maxAllowedBytes'] = $check['maxAllowedBytes'];
+        }
+
+        return new JsonResponse([
+            'error' => FormErrorCode::ValidationFailed->value,
+            'code' => FormErrorCode::ValidationFailed->value,
+            'message' => $message,
+            'details' => $details,
+            'errors' => [
+                'file' => [$message],
+            ],
+        ], 422);
+    }
+
+    private function persistDurationMeta(
+        string $token,
+        string $ownerKey,
+        string $formId,
+        int|string|null $tenantId,
+        float $durationSeconds,
+    ): void {
+        $record = $this->uploads->findRecordForStatus($token, $ownerKey, $formId, $tenantId);
+        if ($record === null) {
+            return;
+        }
+
+        $meta = is_array($record->meta) ? $record->meta : [];
+        $meta['duration_seconds'] = $durationSeconds;
+        $record->meta = $meta;
+        $record->save();
     }
 }
