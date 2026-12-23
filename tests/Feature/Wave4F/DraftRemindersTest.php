@@ -195,7 +195,7 @@ it('suppresses recipients, enforces guest consent, stop rules, and quiet hours d
         ->max(1)
         ->quietHours('22:00', '08:00')
         ->requireGuestConsent(true)
-        ->stopWhen(static fn (DraftRecord $draft): bool => ($draft->values['title'] ?? null) === 'STOP');
+        ->stopWhen(static fn (DraftRecord $draft): bool => ($draft->payload['title'] ?? null) === 'STOP');
 
     $users = [
         'user:'.$suppressedUser->id => $suppressedUser,
