@@ -19,6 +19,7 @@ use Eidos\Forms\DataProviders\OptionCollection;
 use Eidos\Forms\DataProviders\OptionContext;
 use Eidos\Forms\DataProviders\OptionItem;
 use Eidos\Forms\DataProviders\OptionQuery;
+use Eidos\Forms\Enums\AmountMismatch;
 use Eidos\Forms\Enums\AnnotationTool;
 use Eidos\Forms\Enums\DurationStorage;
 use Eidos\Forms\Enums\Operator;
@@ -27,7 +28,10 @@ use Eidos\Forms\Enums\ResumableTransport;
 use Eidos\Forms\Enums\ScanMode;
 use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\Enums\UploadSessionStatus;
+use Eidos\Forms\Events\PaymentAmountMismatched;
 use Eidos\Forms\Events\PaymentConsumed;
+use Eidos\Forms\Events\PaymentOrphaned;
+use Eidos\Forms\Events\PaymentRefunded;
 use Eidos\Forms\Events\QuizAttemptGraded;
 use Eidos\Forms\Events\QuizAttemptSubmitted;
 use Eidos\Forms\Events\QuizFailed;
@@ -103,6 +107,7 @@ use Illuminate\Console\Command;
 use Illuminate\Contracts\Cache\Lock;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\Events\QueryExecuted;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Session\ArraySessionHandler;
 use Illuminate\Session\Store;
@@ -1631,7 +1636,7 @@ it('scopes EnforceFormTimers null-tenant expiry strictly to NULL tenant rows wit
 // 4. Quiz grading & locked_answers enforcement
 // ---------------------------------------------------------------------------
 
-it('grades CheckboxGroup and MultiSelect via Option::correct(), applies locked_answers to validated/payload/model, and skips re-grading closed attempts', function (): void {
+it('grades CheckboxGroup and MultiSelect via Option::correct(), applies locked_answers to validated/payload/model, and rejects re-submitting closed attempts with 423 attempt_closed', function (): void {
     Event::fake([QuizAttemptSubmitted::class, QuizAttemptGraded::class, QuizPassed::class, QuizFailed::class]);
     FormBuilder::register(W4EQuizForm::class);
 
@@ -1664,11 +1669,19 @@ it('grades CheckboxGroup and MultiSelect via Option::correct(), applies locked_a
         'subjectId' => $project->id,
     ]);
 
-    W4EQuizForm::make()->forRecord($project)->submit(w4eMakeRequest($user, $token, [
+    $firstRequest = w4eMakeRequest($user, $token, [
         'title' => 'Tampered Title',
         'checks' => ['a', 'c'],
         'multi' => ['x', 'y'],
-    ]));
+    ], headers: ['Accept' => 'application/json']);
+
+    $firstResponse = W4EQuizForm::make()->forRecord($project)->submit($firstRequest);
+    expect($firstResponse)->toBeInstanceOf(JsonResponse::class);
+    /** @var array<string, mixed> $firstBody */
+    $firstBody = $firstResponse->getData(true);
+    expect($firstBody['contextToken'] ?? null)->toBeString();
+    $rotated = ContextSigner::verify((string) $firstBody['contextToken'], $firstRequest, 'w4e-quiz');
+    expect($rotated->attemptId)->toBeNull();
 
     $stored = FormSubmission::query()->where('idempotency_key', 'quiz-run-1')->firstOrFail();
     $attempt->refresh();
@@ -1686,16 +1699,21 @@ it('grades CheckboxGroup and MultiSelect via Option::correct(), applies locked_a
     Event::assertDispatchedTimes(QuizAttemptSubmitted::class, 1);
     Event::assertDispatchedTimes(QuizAttemptGraded::class, 1);
 
-    // Re-submitting against an already-submitted attempt skips re-grading with ZERO duplicate events.
+    // Re-submitting against an already-submitted attempt fails closed with 423 attempt_closed and ZERO duplicate events.
     $replayToken = w4eIssueToken(W4EQuizForm::class, 'w4e-quiz', 'user:'.$user->id, [
         'idempotencyKey' => 'quiz-run-2',
         'attemptId' => $attempt->id,
     ]);
-    W4EQuizForm::make()->submit(w4eMakeRequest($user, $replayToken, [
+    $replayResponse = W4EQuizForm::make()->submit(w4eMakeRequest($user, $replayToken, [
         'title' => 'Another Try',
         'checks' => ['b'],
         'multi' => ['z'],
-    ]));
+    ], headers: ['Accept' => 'application/json']));
+
+    expect($replayResponse)->toBeInstanceOf(JsonResponse::class)
+        ->and($replayResponse->getStatusCode())->toBe(423)
+        ->and($replayResponse->getData(true)['code'] ?? null)->toBe(FormErrorCode::AttemptClosed->value)
+        ->and(FormSubmission::query()->where('idempotency_key', 'quiz-run-2')->exists())->toBeFalse();
 
     Event::assertDispatchedTimes(QuizAttemptSubmitted::class, 1);
     Event::assertDispatchedTimes(QuizAttemptGraded::class, 1);
@@ -2479,4 +2497,298 @@ it('uses Condition::contains for multi-select Combobox companion other() in both
         ->and($condition->operator)->toBe(Operator::Contains)
         ->and($condition->field)->toBe('tags')
         ->and($condition->value)->toBe('__other__');
+});
+
+// ---------------------------------------------------------------------------
+// 6. Gate 4E Cycle 3 security & savepoint regressions
+// ---------------------------------------------------------------------------
+
+it('rejects consumeAtomically on refund metadata flags and non-allowlisted statuses and defers PaymentConsumed until commit', function (): void {
+    Event::fake([PaymentConsumed::class]);
+    $service = app(PaymentService::class);
+
+    $blockedCases = [
+        ['mismatch_refund_in_progress', PaymentStatus::Succeeded, ['mismatch_refund_in_progress' => true]],
+        ['mismatch_refunded', PaymentStatus::Succeeded, ['mismatch_refunded' => true]],
+        ['orphan_refunded', PaymentStatus::Succeeded, ['orphan_refunded' => true]],
+        ['orphan_refund_in_progress', PaymentStatus::Succeeded, ['orphan_refund_in_progress' => true]],
+        ['disputed', PaymentStatus::Disputed, []],
+        ['canceled', PaymentStatus::Canceled, []],
+        ['failed', PaymentStatus::Failed, []],
+    ];
+
+    foreach ($blockedCases as [$label, $status, $metadata]) {
+        ['payment' => $payment] = w4eSeedPayment(
+            'w4e-pay-v2',
+            W4EPaymentV2Form::class,
+            'payment',
+            'consume-block-'.$label,
+            1500,
+            ['status' => $status, 'metadata' => $metadata],
+        );
+
+        expect($service->consumeAtomically($payment, 'sub-'.$label))->toBeFalse();
+        expect($payment->fresh()?->consumed_at)->toBeNull();
+    }
+
+    Event::assertNotDispatched(PaymentConsumed::class);
+
+    // Savepoint rollback inside an outer transaction must NOT emit PaymentConsumed.
+    ['payment' => $rollbackPay] = w4eSeedPayment(
+        'w4e-pay-v2',
+        W4EPaymentV2Form::class,
+        'payment',
+        'consume-rollback',
+        1500,
+        ['status' => PaymentStatus::Succeeded],
+    );
+
+    try {
+        DB::transaction(static function () use ($service, $rollbackPay): void {
+            expect($service->consumeAtomically($rollbackPay, 'sub-rollback'))->toBeTrue();
+            throw new RuntimeException('Force outer rollback.');
+        });
+        test()->fail('Expected outer transaction rollback exception.');
+    } catch (RuntimeException $exception) {
+        expect($exception->getMessage())->toBe('Force outer rollback.');
+    }
+
+    expect($rollbackPay->fresh()?->consumed_at)->toBeNull();
+    Event::assertNotDispatched(PaymentConsumed::class);
+
+    // Allowlisted status commits and dispatches PaymentConsumed after commit.
+    ['payment' => $okPay] = w4eSeedPayment(
+        'w4e-pay-v2',
+        W4EPaymentV2Form::class,
+        'payment',
+        'consume-ok',
+        1500,
+        ['status' => PaymentStatus::Processing],
+    );
+
+    expect($service->consumeAtomically($okPay, 'sub-ok'))->toBeTrue();
+    expect($okPay->fresh()?->consumed_at)->not->toBeNull();
+    Event::assertDispatchedTimes(PaymentConsumed::class, 1);
+});
+
+it('refuses to refund or cancel consumed, orphan-refunding, or non-refundable payments in handleAmountMismatch', function (): void {
+    Event::fake([PaymentRefunded::class, PaymentAmountMismatched::class]);
+    $fake = Payments::fake();
+    $service = app(PaymentService::class);
+
+    $cases = [
+        ['consumed', PaymentStatus::Succeeded, ['consumed_at' => CarbonImmutable::now('UTC')]],
+        ['orphan_in_progress', PaymentStatus::Succeeded, ['metadata' => ['orphan_refund_in_progress' => true]]],
+        ['orphan_refunded', PaymentStatus::Succeeded, ['metadata' => ['orphan_refunded' => true]]],
+        ['disputed', PaymentStatus::Disputed, []],
+        ['canceled', PaymentStatus::Canceled, []],
+    ];
+
+    foreach ($cases as [$label, $status, $overrides]) {
+        ['payment' => $payment, 'intentId' => $intentId] = w4eSeedPayment(
+            'w4e-pay-v2',
+            W4EPaymentV2Form::class,
+            'payment',
+            'mismatch-guard-'.$label,
+            1500,
+            ['status' => $status, ...$overrides],
+        );
+
+        // Simulate a stale succeeded gateway intent to prove DB status/guards govern the decision.
+        $staleIntent = new GatewayIntent(
+            id: $intentId,
+            status: PaymentStatus::Succeeded->value,
+            amount: 1500,
+            currency: 'gbp',
+            clientSecret: $intentId.'_secret',
+            livemode: false,
+            metadata: ['fb_payment_id' => $payment->id, 'fb_form_key' => 'w4e-pay-v2'],
+        );
+
+        $service->handleAmountMismatch($payment, $staleIntent, 3000, 'gbp', AmountMismatch::RefundAndRetry, $fake);
+
+        $fresh = $payment->fresh();
+        expect($fresh?->metadata['mismatch_refund_in_progress'] ?? null)->toBeNull();
+    }
+
+    expect($fake->refunds)->toBe([])
+        ->and($fake->cancellations)->toBe([]);
+    Event::assertNotDispatched(PaymentRefunded::class);
+    Event::assertDispatchedTimes(PaymentAmountMismatched::class, count($cases));
+});
+
+it('skips mismatch-refunding, mismatch-refunded, disputed, and canceled payments in reconcile', function (): void {
+    Event::fake([PaymentRefunded::class, PaymentOrphaned::class]);
+    $fake = Payments::fake();
+    $service = app(PaymentService::class);
+    $staleAt = CarbonImmutable::now('UTC')->subMinutes(90);
+
+    $cases = [
+        ['mismatch_in_progress', PaymentStatus::Succeeded, ['mismatch_refund_in_progress' => true]],
+        ['mismatch_refunded', PaymentStatus::Succeeded, ['mismatch_refunded' => true]],
+        ['disputed', PaymentStatus::Disputed, []],
+        ['canceled', PaymentStatus::Canceled, []],
+    ];
+
+    foreach ($cases as [$label, $status, $metadata]) {
+        ['payment' => $payment] = w4eSeedPayment(
+            'w4e-pay-v2',
+            W4EPaymentV2Form::class,
+            'payment',
+            'reconcile-skip-'.$label,
+            2000,
+            ['status' => $status, 'metadata' => $metadata],
+        );
+        DB::table('form_payments')->where('id', $payment->id)->update(['updated_at' => $staleAt]);
+    }
+
+    $result = $service->reconcile(orphanMinutes: 30, orphanAction: 'refund');
+
+    expect($result['orphans'])->toBe(0)
+        ->and($result['refunded'])->toBe(0)
+        ->and($result['failed'])->toBe(0)
+        ->and($fake->refunds)->toBe([]);
+    Event::assertNotDispatched(PaymentRefunded::class);
+    Event::assertNotDispatched(PaymentOrphaned::class);
+});
+
+it('defers QuizService::gradeAttempt events until outer transaction commit', function (): void {
+    Event::fake([QuizAttemptSubmitted::class, QuizAttemptGraded::class, QuizPassed::class, QuizFailed::class]);
+    $quizService = app(QuizService::class);
+    $config = new QuizConfig(passMark: 50.0);
+
+    $attempt = $quizService->startOrResumeAttempt(
+        config: $config,
+        formKey: 'w4e-quiz-after-commit',
+        formClass: W4EQuizForm::class,
+        formVersion: 1,
+        schemaHash: 'hash-after-commit',
+        respondentKey: 'user:77',
+        drawnQuestions: ['title'],
+    );
+
+    try {
+        DB::transaction(static function () use ($quizService, $attempt, $config): void {
+            $quizService->gradeAttempt($attempt, $config, ['title' => 'Locked Title'], [], []);
+            throw new RuntimeException('Abort quiz outer tx.');
+        });
+        test()->fail('Expected outer transaction abort exception.');
+    } catch (RuntimeException $exception) {
+        expect($exception->getMessage())->toBe('Abort quiz outer tx.');
+    }
+
+    expect($attempt->fresh()?->status)->toBe('in_progress');
+    Event::assertNotDispatched(QuizAttemptSubmitted::class);
+    Event::assertNotDispatched(QuizAttemptGraded::class);
+    Event::assertNotDispatched(QuizPassed::class);
+    Event::assertNotDispatched(QuizFailed::class);
+});
+
+it('rejects step extend when parent form timer is submitted or non-WarnOnly expired and allows clamped extend under WarnOnly expired parent', function (): void {
+    $now = CarbonImmutable::parse('2026-12-23T12:00:00Z');
+    Carbon::setTestNow($now);
+    CarbonImmutable::setTestNow($now);
+
+    $timers = app(TimerService::class);
+    $stepCfg = new StepTimerConfig(
+        minutes: 5,
+        onExpire: TimerExpiry::LockAndAdvance,
+        warnAt: [60],
+        grace: 30,
+        extendable: TimerExtension::by(minutes: 2, times: 2),
+    );
+
+    // 1. Submitted parent rejects step extension with 409 timer_expired.
+    $submittedParentCfg = new TimerConfig(
+        minutes: 10,
+        startOn: TimerStart::StartButton,
+        onExpire: TimerExpiry::AutoSubmit,
+        grace: 30,
+        essential: true,
+    );
+    $submittedParent = $timers->start('w4e-timed', 1, 'sref-sub', 'run-sub', 'form', 600, $submittedParentCfg);
+    $submittedStep = $timers->start('w4e-timed', 1, 'sref-sub', 'run-sub', 'step:part1', 300, $stepCfg);
+    $timers->markSubmitted($submittedParent);
+
+    try {
+        $timers->extend($submittedStep, $stepCfg, parentConfig: $submittedParentCfg);
+        test()->fail('Expected 409 timer_expired for submitted parent.');
+    } catch (FormBuilderException $exception) {
+        expect($exception->statusCode)->toBe(409)
+            ->and($exception->errorCode)->toBe(FormErrorCode::TimerExpired->value);
+    }
+
+    // 2. Non-WarnOnly expired parent rejects step extension with 409 timer_expired.
+    $autoParentCfg = new TimerConfig(
+        minutes: 10,
+        startOn: TimerStart::StartButton,
+        onExpire: TimerExpiry::AutoSubmit,
+        grace: 30,
+        essential: true,
+    );
+    $autoParent = $timers->start('w4e-timed', 1, 'sref-exp', 'run-exp', 'form', 600, $autoParentCfg);
+    $autoStep = $timers->start('w4e-timed', 1, 'sref-exp', 'run-exp', 'step:part1', 300, $stepCfg);
+    $autoParent->status = TimerStatus::Expired->value;
+    $autoParent->expired_at = $now;
+    $autoParent->save();
+
+    try {
+        $timers->extend($autoStep, $stepCfg, parentConfig: $autoParentCfg);
+        test()->fail('Expected 409 timer_expired for non-WarnOnly expired parent.');
+    } catch (FormBuilderException $exception) {
+        expect($exception->statusCode)->toBe(409)
+            ->and($exception->errorCode)->toBe(FormErrorCode::TimerExpired->value);
+    }
+
+    // 3. WarnOnly expired parent allows step extension clamped to parent deadline_at.
+    $warnParentCfg = new TimerConfig(
+        minutes: 10,
+        startOn: TimerStart::StartButton,
+        onExpire: TimerExpiry::WarnOnly,
+        grace: 30,
+        essential: true,
+    );
+    $parentDeadline = $now->addSeconds(360);
+    $warnParent = $timers->start('w4e-timed', 1, 'sref-warn', 'run-warn', 'form', 600, $warnParentCfg);
+    $warnParent->status = TimerStatus::Expired->value;
+    $warnParent->expired_at = $now;
+    $warnParent->deadline_at = $parentDeadline;
+    $warnParent->save();
+    $warnStep = $timers->start('w4e-timed', 1, 'sref-warn', 'run-warn', 'step:part1', 300, $stepCfg);
+
+    $extended = $timers->extend($warnStep, $stepCfg, parentConfig: $warnParentCfg);
+    expect($extended->extensions_used)->toBe(1)
+        ->and($extended->deadline_at?->equalTo($parentDeadline))->toBeTrue();
+});
+
+it('inherits parent TimerConfig graceSeconds in TimerService::commitStep when step grace is null', function (): void {
+    $now = CarbonImmutable::parse('2026-12-23T12:00:00Z');
+    Carbon::setTestNow($now);
+    CarbonImmutable::setTestNow($now);
+
+    config()->set('form-builder.timers.grace_seconds', 5);
+    $timers = app(TimerService::class);
+    $parentCfg = new TimerConfig(
+        minutes: 10,
+        startOn: TimerStart::StartButton,
+        onExpire: TimerExpiry::AutoSubmit,
+        grace: 120,
+        essential: true,
+    );
+    $stepCfg = new StepTimerConfig(
+        minutes: 5,
+        onExpire: TimerExpiry::LockAndAdvance,
+        warnAt: [60],
+        grace: null,
+    );
+
+    $step = $timers->start('w4e-timed', 1, 'sref-grace', 'run-grace', 'step:part1', 300, $stepCfg, parentConfig: $parentCfg);
+
+    // 60s past deadline exceeds global default grace (5s) but is inside parent grace (120s).
+    Carbon::setTestNow($now->addSeconds(360));
+    CarbonImmutable::setTestNow($now->addSeconds(360));
+
+    $committed = $timers->commitStep($step, ['reading' => 'Within parent grace'], ['reading'], $stepCfg, $parentCfg);
+    expect($committed->status)->toBe(TimerStatus::Committed->value)
+        ->and($committed->committed_values)->toBe(['reading' => 'Within parent grace']);
 });

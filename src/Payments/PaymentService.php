@@ -63,12 +63,21 @@ final class PaymentService
                 ->lockForUpdate()
                 ->first();
 
+            $allowedStatuses = [
+                PaymentStatus::Succeeded,
+                PaymentStatus::RequiresCapture,
+                PaymentStatus::Processing,
+            ];
+            $meta = is_array($locked?->metadata) ? $locked->metadata : [];
+
             if (
                 $locked === null
                 || $locked->consumed_at !== null
-                || $locked->status === PaymentStatus::Refunded
-                || $locked->status === PaymentStatus::PartiallyRefunded
-                || (is_array($locked->metadata) && ($locked->metadata['orphan_refund_in_progress'] ?? false) === true)
+                || ! in_array($locked->status, $allowedStatuses, true)
+                || ($meta['orphan_refund_in_progress'] ?? false) === true
+                || ($meta['orphan_refunded'] ?? false) === true
+                || ($meta['mismatch_refund_in_progress'] ?? false) === true
+                || ($meta['mismatch_refunded'] ?? false) === true
             ) {
                 return null;
             }
@@ -95,7 +104,7 @@ final class PaymentService
         $payment->submission_reference = $submissionReference;
         $payment->status = $consumed->status;
 
-        $this->dispatch(new PaymentConsumed(
+        $event = new PaymentConsumed(
             paymentId: $consumed->id,
             formKey: $consumed->form_key,
             tenantId: $consumed->tenant_id,
@@ -103,7 +112,11 @@ final class PaymentService
             currency: $consumed->currency,
             status: $consumed->status->value,
             submissionId: $submissionId,
-        ));
+        );
+
+        DB::afterCommit(function () use ($event): void {
+            $this->dispatch($event);
+        });
 
         return true;
     }
@@ -235,8 +248,23 @@ final class PaymentService
             $action = 'none';
             $alreadyRefunded = ($meta['mismatch_refunded'] ?? false) === true;
             $inProgress = ($meta['mismatch_refund_in_progress'] ?? false) === true;
+            $orphanRefunded = ($meta['orphan_refunded'] ?? false) === true;
+            $orphanInProgress = ($meta['orphan_refund_in_progress'] ?? false) === true;
+            $refundableStatuses = [
+                PaymentStatus::Succeeded,
+                PaymentStatus::RequiresCapture,
+                PaymentStatus::PartiallyRefunded,
+            ];
 
-            if ($policy === AmountMismatch::RefundAndRetry && ! $alreadyRefunded && ! $inProgress) {
+            if (
+                $policy === AmountMismatch::RefundAndRetry
+                && $locked->consumed_at === null
+                && ! $alreadyRefunded
+                && ! $inProgress
+                && ! $orphanRefunded
+                && ! $orphanInProgress
+                && in_array($locked->status, $refundableStatuses, true)
+            ) {
                 $status = PaymentStatus::tryFrom($intent->status) ?? $locked->status;
                 if ($status === PaymentStatus::Succeeded || $status === PaymentStatus::PartiallyRefunded) {
                     $action = 'refund';
@@ -435,12 +463,27 @@ final class PaymentService
                                 ->lockForUpdate()
                                 ->first();
 
-                            if ($locked === null || $locked->consumed_at !== null) {
+                            $allowedStatuses = [
+                                PaymentStatus::Succeeded,
+                                PaymentStatus::RequiresCapture,
+                                PaymentStatus::Processing,
+                            ];
+
+                            if (
+                                $locked === null
+                                || $locked->consumed_at !== null
+                                || ! in_array($locked->status, $allowedStatuses, true)
+                            ) {
                                 return false;
                             }
 
                             $freshMeta = is_array($locked->metadata) ? $locked->metadata : [];
-                            if (($freshMeta['orphan_refunded'] ?? false) === true || ($freshMeta['orphan_refund_in_progress'] ?? false) === true) {
+                            if (
+                                ($freshMeta['orphan_refunded'] ?? false) === true
+                                || ($freshMeta['orphan_refund_in_progress'] ?? false) === true
+                                || ($freshMeta['mismatch_refund_in_progress'] ?? false) === true
+                                || ($freshMeta['mismatch_refunded'] ?? false) === true
+                            ) {
                                 return false;
                             }
 
