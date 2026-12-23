@@ -1004,7 +1004,7 @@ final class SubmissionExporter implements SubmissionExporterContract
                     'exception' => $exception::class,
                 ];
 
-                if ($exception instanceof RuntimeException) {
+                if ($exception::class === RuntimeException::class) {
                     Log::debug('form_builder.export.file_url_generation_unavailable', $context);
                 } else {
                     Log::warning('form_builder.export.file_url_generation_failed', $context);
