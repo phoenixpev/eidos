@@ -2701,7 +2701,7 @@ abstract class AbstractForm
         ContextTokenPayload $payload,
         array $nodes,
         array $authContext,
-        array $validated,
+        array &$validated,
         array &$persistable,
         array $originalState,
         ?string $actionName,
@@ -2794,7 +2794,8 @@ abstract class AbstractForm
                 $authContext,
                 $nodes,
                 &$persistable,
-                $validated,
+                &$validated,
+                $originalState,
                 $warnings,
                 $positive,
                 $info,
@@ -2891,6 +2892,23 @@ abstract class AbstractForm
                 // Atomic Wave 4E capacity claims inside the submission transaction (rolls back on any throw).
                 $this->claimCapacityForSubmission($container, $nodes, $validated, $payload, $waitlistAcknowledged, $clientHoldTokens);
 
+                // Lock quiz attempt row and sync locked immediate-check answers before persistence.
+                $quizConfig = $config->getQuizConfig();
+                $lockedQuizAttempt = null;
+                if ($quizConfig !== null && $container->bound(QuizService::class) && $payload->attemptId !== null) {
+                    $lockedQuizAttempt = $this->lockQuizAttemptForSubmission($payload);
+                    if ($lockedQuizAttempt instanceof FormQuizAttempt && $lockedQuizAttempt->status === 'in_progress') {
+                        $lockedAnswers = $lockedQuizAttempt->locked_answers;
+                        if (is_array($lockedAnswers) && $lockedAnswers !== []) {
+                            $quizService = $container->make(QuizService::class);
+                            $validated = $quizService->applyLockedAnswers($lockedQuizAttempt, $validated);
+                            $persistable = $quizService->applyLockedAnswers($lockedQuizAttempt, $persistable);
+                            $this->lastValidatedData = $validated;
+                            $this->currentChanges = StateDiffer::diff($originalState, $persistable, $this->getRedactedPaths());
+                        }
+                    }
+                }
+
                 $submissionConfig = $config->getSubmissionConfig();
                 $shouldStoreSubmission = $submissionConfig !== null
                     ? $submissionConfig->enabled
@@ -2953,15 +2971,18 @@ abstract class AbstractForm
                 }
 
                 // Grade Wave 4E quiz attempt after submission persistence so QuizAttemptSubmitted carries submissionId.
-                $this->gradeQuizForSubmission(
-                    $container,
-                    $config,
-                    $nodes,
-                    $validated,
-                    $payload,
-                    $authContext,
-                    $storedSubmission?->id,
-                );
+                if ($lockedQuizAttempt instanceof FormQuizAttempt && $lockedQuizAttempt->status === 'in_progress') {
+                    $this->gradeQuizForSubmission(
+                        $container,
+                        $config,
+                        $nodes,
+                        $validated,
+                        $payload,
+                        $authContext,
+                        $storedSubmission?->id,
+                        $lockedQuizAttempt,
+                    );
+                }
 
                 if ($storedSubmission instanceof FormSubmission && $this->lastQuizResult !== null) {
                     $updatedMeta = is_array($storedSubmission->meta) ? $storedSubmission->meta : [];
@@ -7931,7 +7952,8 @@ abstract class AbstractForm
         $tenantId = TenantContext::normalize($payload->tenantId);
         $sessionRef = TimerService::sessionRefFromOwnerKey($payload->ownerKey);
         $runKey = $payload->attemptId ?? $payload->idempotencyKey;
-        $startScopeRaw = $request->attributes->get(EnforceFormTimers::TIMER_START_ATTRIBUTE);
+        $startScopeRaw = $request->attributes->get(EnforceFormTimers::TIMER_START_ATTRIBUTE)
+            ?? $request->header(EnforceFormTimers::TIMER_START_HEADER);
         $startScope = is_string($startScopeRaw) && trim($startScopeRaw) !== '' ? trim($startScopeRaw) : null;
 
         /** @var array<string, array{fields: list<string>, config: StepTimerConfig}> $timedSteps */
@@ -7963,7 +7985,7 @@ abstract class AbstractForm
                 ->where('session_ref', $sessionRef)
                 ->where('run_key', $runKey)
                 ->whereIn('scope', $stepScopes)
-                ->whereIn('status', [TimerStatus::Committed->value, TimerStatus::Expired->value]);
+                ->whereIn('status', [TimerStatus::Committed->value, TimerStatus::Expired->value, TimerStatus::Running->value]);
 
             if ($tenantId !== null) {
                 $stepQuery->where('tenant_id', $tenantId);
@@ -7971,18 +7993,42 @@ abstract class AbstractForm
                 $stepQuery->whereNull('tenant_id');
             }
 
+            $rawDefaultGrace = $container->bound('config')
+                ? $container->make('config')->get('form-builder.timers.grace_seconds', 30)
+                : 30;
+            $fallbackGrace = $timerConfig !== null
+                ? $timerConfig->graceSeconds()
+                : (is_int($rawDefaultGrace) && $rawDefaultGrace >= 0 ? $rawDefaultGrace : 30);
+            $stepCheckNow = CarbonImmutable::now('UTC');
+
             /** @var FormTimedSession $stepSession */
             foreach ($stepQuery->get() as $stepSession) {
                 $stepName = str_starts_with($stepSession->scope, 'step:')
                     ? substr($stepSession->scope, 5)
                     : $stepSession->scope;
-                if (isset($timedSteps[$stepName])) {
-                    $input = $timerService->applyLockedStepValues(
-                        session: $stepSession,
-                        values: $input,
-                        stepFields: $timedSteps[$stepName]['fields'],
-                    );
+                if (! isset($timedSteps[$stepName])) {
+                    continue;
                 }
+
+                if ($stepSession->status === TimerStatus::Running->value) {
+                    $stepGrace = max(0, $timedSteps[$stepName]['config']->grace ?? $fallbackGrace);
+                    if ($stepSession->deadline_at === null || ! $stepCheckNow->greaterThan($stepSession->deadline_at->addSeconds($stepGrace))) {
+                        continue;
+                    }
+
+                    if (! $timerService->expireIfOverdue($stepSession, $stepGrace, $stepCheckNow)) {
+                        $stepSession->refresh();
+                        if (! in_array($stepSession->status, [TimerStatus::Committed->value, TimerStatus::Expired->value], true)) {
+                            continue;
+                        }
+                    }
+                }
+
+                $input = $timerService->applyLockedStepValues(
+                    session: $stepSession,
+                    values: $input,
+                    stepFields: $timedSteps[$stepName]['fields'],
+                );
             }
         }
 
@@ -8566,6 +8612,29 @@ abstract class AbstractForm
         return $normalized;
     }
 
+    private function lockQuizAttemptForSubmission(ContextTokenPayload $payload): ?FormQuizAttempt
+    {
+        if ($payload->attemptId === null) {
+            return null;
+        }
+
+        $tenantId = TenantContext::normalize($payload->tenantId);
+        $query = FormQuizAttempt::query()
+            ->whereKey($payload->attemptId)
+            ->where('form_key', $this->id());
+
+        if ($tenantId !== null) {
+            $query->where('tenant_id', $tenantId);
+        } else {
+            $query->whereNull('tenant_id');
+        }
+
+        /** @var FormQuizAttempt|null $attempt */
+        $attempt = $query->lockForUpdate()->first();
+
+        return $attempt;
+    }
+
     /**
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $validated
@@ -8575,24 +8644,25 @@ abstract class AbstractForm
         Container $container,
         FormConfig $config,
         array $nodes,
-        array $validated,
+        array &$validated,
         ContextTokenPayload $payload,
         array $authContext,
         ?string $submissionId = null,
+        ?FormQuizAttempt $lockedAttempt = null,
     ): void {
         $quizConfig = $config->getQuizConfig();
         if ($quizConfig === null || ! $container->bound(QuizService::class) || $payload->attemptId === null) {
             return;
         }
 
-        /** @var FormQuizAttempt|null $attempt */
-        $attempt = FormQuizAttempt::query()->whereKey($payload->attemptId)->where('form_key', $this->id())->first();
-        if (! $attempt instanceof FormQuizAttempt) {
+        $attempt = $lockedAttempt ?? $this->lockQuizAttemptForSubmission($payload);
+        if (! $attempt instanceof FormQuizAttempt || $attempt->status !== 'in_progress') {
             return;
         }
 
         $quizService = $container->make(QuizService::class);
         $lockedValues = $quizService->applyLockedAnswers($attempt, $validated);
+        $validated = $lockedValues;
         /** @var array<string, QuestionKey> $keysByPath */
         $keysByPath = [];
         /** @var array<string, array{label: string, section: string|null, sectionLabel: string|null, kind: string, yourAnswerLabels: list<string>, correctAnswerLabels: list<string>}> $metaByPath */
@@ -9093,6 +9163,7 @@ abstract class AbstractForm
                             : $node->getPath();
                         $isMulti = $node instanceof CheckboxGroup
                             || $node instanceof MultiSelect
+                            || ($node instanceof Combobox && $node->isMultiple())
                             || ($node instanceof TreeSelect && $node->isMultiple());
                         $companion->visibleWhen(
                             $isMulti

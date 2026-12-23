@@ -72,10 +72,11 @@ final class EnforceFormTimers
             $tenantId = TenantContext::normalize($context->tenantId);
             $timerConfig = $this->resolveTimerConfig($context->formId);
             $this->timers->expireOverdueTimers(
-                graceSeconds: $timerConfig instanceof TimerConfig ? $timerConfig->graceSeconds() : null,
+                graceSeconds: null,
                 formKey: $context->formId,
                 sessionRef: $sessionRef,
                 tenantId: $tenantId,
+                matchNullTenant: true,
             );
 
             $route = $request->route();

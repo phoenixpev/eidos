@@ -339,32 +339,68 @@ final class QuizService
         ?string $submissionId = null,
         bool $markExpired = false,
     ): QuizResult {
-        $effectiveValues = $this->applyLockedAnswers($attempt, $values);
-        $now = CarbonImmutable::now('UTC');
+        /** @var list<object> $events */
+        $events = [];
 
-        $attempt->status = $markExpired ? 'expired' : 'submitted';
-        $attempt->submitted_at = $attempt->submitted_at ?? $now;
-        if ($submissionId !== null) {
-            $attempt->submission_id = $submissionId;
+        /** @var QuizResult $result */
+        $result = DB::transaction(function () use (
+            $attempt,
+            $config,
+            $values,
+            $keysByPath,
+            $metaByPath,
+            $submissionId,
+            $markExpired,
+            &$events,
+        ): QuizResult {
+            $lockedQuery = FormQuizAttempt::query()
+                ->whereKey($attempt->id)
+                ->where('form_key', $attempt->form_key);
+
+            if ($attempt->tenant_id !== null) {
+                $lockedQuery->where('tenant_id', $attempt->tenant_id);
+            } else {
+                $lockedQuery->whereNull('tenant_id');
+            }
+
+            /** @var FormQuizAttempt|null $lockedAttempt */
+            $lockedAttempt = $lockedQuery->lockForUpdate()->first();
+            if ($lockedAttempt === null || $lockedAttempt->status !== 'in_progress') {
+                throw QuizAttemptException::attemptClosed();
+            }
+
+            $effectiveValues = $this->applyLockedAnswers($lockedAttempt, $values);
+            $now = CarbonImmutable::now('UTC');
+
+            $lockedAttempt->status = $markExpired ? 'expired' : 'submitted';
+            $lockedAttempt->submitted_at = $lockedAttempt->submitted_at ?? $now;
+            if ($submissionId !== null) {
+                $lockedAttempt->submission_id = $submissionId;
+            }
+            $lockedAttempt->save();
+
+            $events[] = new QuizAttemptSubmitted(
+                attemptId: $lockedAttempt->id,
+                formKey: $lockedAttempt->form_key,
+                attemptNumber: $lockedAttempt->attempt_number,
+                submissionId: $submissionId,
+                tenantId: $lockedAttempt->tenant_id,
+            );
+
+            return $this->computeAndPersistGrade(
+                attempt: $lockedAttempt,
+                config: $config,
+                values: $effectiveValues,
+                keysByPath: $keysByPath,
+                metaByPath: $metaByPath,
+                isRegrade: false,
+                deferredEvents: $events,
+            );
+        });
+
+        foreach ($events as $event) {
+            $this->dispatchEvent($event);
         }
-        $attempt->save();
-
-        $this->dispatchEvent(new QuizAttemptSubmitted(
-            attemptId: $attempt->id,
-            formKey: $attempt->form_key,
-            attemptNumber: $attempt->attempt_number,
-            submissionId: $submissionId,
-            tenantId: $attempt->tenant_id,
-        ));
-
-        $result = $this->computeAndPersistGrade(
-            attempt: $attempt,
-            config: $config,
-            values: $effectiveValues,
-            keysByPath: $keysByPath,
-            metaByPath: $metaByPath,
-            isRegrade: false,
-        );
 
         return $result;
     }
@@ -499,6 +535,7 @@ final class QuizService
      * @param  array<string, mixed>  $values
      * @param  array<string, QuestionKey>  $keysByPath
      * @param  array<string, array{label: string, section: string|null, sectionLabel: string|null, kind: string, yourAnswerLabels: list<string>, correctAnswerLabels: list<string>}>  $metaByPath
+     * @param  list<object>|null  $deferredEvents
      */
     private function computeAndPersistGrade(
         FormQuizAttempt $attempt,
@@ -507,6 +544,7 @@ final class QuizService
         array $keysByPath,
         array $metaByPath,
         bool $isRegrade,
+        ?array &$deferredEvents = null,
     ): QuizResult {
         $oldScorePercent = $attempt->score_percent;
         $oldPassed = $attempt->passed;
@@ -621,8 +659,10 @@ final class QuizService
         $attempt->question_results = $storedResults;
         $attempt->save();
 
+        /** @var list<object> $toEmit */
+        $toEmit = [];
         if ($isRegrade) {
-            $this->dispatchEvent(new QuizAttemptRegraded(
+            $toEmit[] = new QuizAttemptRegraded(
                 attemptId: $attempt->id,
                 formKey: $attempt->form_key,
                 oldScorePercent: $oldScorePercent,
@@ -630,9 +670,9 @@ final class QuizService
                 oldPassed: $oldPassed,
                 newPassed: $scored['passed'],
                 tenantId: $attempt->tenant_id,
-            ));
+            );
         } else {
-            $this->dispatchEvent(new QuizAttemptGraded(
+            $toEmit[] = new QuizAttemptGraded(
                 attemptId: $attempt->id,
                 formKey: $attempt->form_key,
                 scoreRaw: $scored['raw'],
@@ -640,24 +680,32 @@ final class QuizService
                 scorePercent: $scored['percent'],
                 passed: $scored['passed'],
                 tenantId: $attempt->tenant_id,
-            ));
+            );
 
             if ($scored['passed'] === true) {
-                $this->dispatchEvent(new QuizPassed(
+                $toEmit[] = new QuizPassed(
                     attemptId: $attempt->id,
                     formKey: $attempt->form_key,
                     scorePercent: $scored['percent'],
                     passMark: $config->passMark,
                     tenantId: $attempt->tenant_id,
-                ));
+                );
             } elseif ($scored['passed'] === false) {
-                $this->dispatchEvent(new QuizFailed(
+                $toEmit[] = new QuizFailed(
                     attemptId: $attempt->id,
                     formKey: $attempt->form_key,
                     scorePercent: $scored['percent'],
                     passMark: $config->passMark,
                     tenantId: $attempt->tenant_id,
-                ));
+                );
+            }
+        }
+
+        if ($deferredEvents !== null) {
+            array_push($deferredEvents, ...$toEmit);
+        } else {
+            foreach ($toEmit as $event) {
+                $this->dispatchEvent($event);
             }
         }
 
