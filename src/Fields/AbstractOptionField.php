@@ -8,9 +8,6 @@ use BackedEnum;
 use Closure;
 use Eidos\Forms\Capacity\FullBehavior;
 use Eidos\Forms\Contracts\CapacityProviderContract;
-use Eidos\Forms\Contracts\HasColor;
-use Eidos\Forms\Contracts\HasDescription;
-use Eidos\Forms\Contracts\HasIcon;
 use Eidos\Forms\Contracts\HasLabel;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\DataProviders\OptionItem;
@@ -21,6 +18,7 @@ use Eidos\Forms\Fields\Options\Option;
 use Eidos\Forms\Fields\Traits\HasQuizScoring;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Reporting\ReportingMeta;
+use Eidos\Forms\Support\EnumOptionResolver;
 use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 
@@ -1207,18 +1205,8 @@ abstract class AbstractOptionField extends AbstractField
             throw new \InvalidArgumentException("Option enum [{$enumClass}] must be a BackedEnum class.");
         }
 
-        $items = [];
-        foreach ($enumClass::cases() as $case) {
-            $items[] = new OptionItem(
-                value: $case->value,
-                label: $this->resolveEnumCaseLabel($case),
-                description: $case instanceof HasDescription ? $case->getDescription() : null,
-                icon: $case instanceof HasIcon ? $case->getIcon() : null,
-                color: $case instanceof HasColor ? $case->getColor() : null,
-            );
-        }
-
-        return $items;
+        // Preserve Wave 4A non-strict color compatibility (e.g. Tailwind palette tokens) via EnumOptionResolver.
+        return EnumOptionResolver::resolveAll($enumClass, validateColor: false);
     }
 
     private function resolveEnumCaseLabel(BackedEnum $case): string

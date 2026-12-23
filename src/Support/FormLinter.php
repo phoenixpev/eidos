@@ -2629,7 +2629,7 @@ final class FormLinter
                 if ($provider instanceof ScoutOptionProvider && $provider->hasQueryWithoutEloquentScope()) {
                     $diagnostics[] = $this->diagnostic(
                         rule: 'scout_missing_eloquent_scope',
-                        severity: 'warning',
+                        severity: 'error',
                         path: $path,
                         message: "Field [{$path}] uses ScoutOptionProvider::query() without eloquentScope(); selected/submitted validation will not apply the Scout filter.",
                     );

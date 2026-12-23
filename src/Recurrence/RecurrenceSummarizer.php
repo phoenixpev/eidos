@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Recurrence;
 
+use InvalidArgumentException;
+
 /**
  * Package-owned human-readable RRULE summarizer mirroring TS `summarizeRecurrence()`
  * character-for-character across E10 parity fixtures.
@@ -56,19 +58,27 @@ final class RecurrenceSummarizer
 
     public function summarize(string $rrule, bool $allDay = false, ?string $tzid = null, int $exdatesCount = 0): string
     {
-        $parsed = $this->engine->parse($rrule);
+        try {
+            $parsed = $this->engine->parse($rrule);
+        } catch (InvalidArgumentException) {
+            return 'Custom recurrence rule';
+        }
+
         $interval = $parsed['interval'];
         $freq = $parsed['freq'];
 
         $phrase = match ($freq) {
-            'MINUTELY' => $interval === 1 ? 'Every minute' : "Every {$interval} minutes",
             'HOURLY' => $interval === 1 ? 'Every hour' : "Every {$interval} hours",
             'DAILY' => $interval === 1 ? 'Every day' : "Every {$interval} days",
             'WEEKLY' => $this->weeklyPhrase($interval, $parsed['byday']),
             'MONTHLY' => $this->monthlyPhrase($interval, $parsed['bymonthday'], $parsed['byday']),
-            'YEARLY' => $this->yearlyPhrase($interval, $parsed['bymonth'], $parsed['bymonthday'], $parsed['byday']),
-            default => "Every {$interval} ".strtolower($freq),
+            'YEARLY' => $this->yearlyPhrase($interval, $parsed['bymonth'], $parsed['bymonthday']),
+            default => null,
         };
+
+        if ($phrase === null) {
+            return 'Custom recurrence rule';
+        }
 
         if ($parsed['count'] !== null) {
             $unit = $parsed['count'] === 1 ? 'time' : 'times';
@@ -100,7 +110,7 @@ final class RecurrenceSummarizer
         $codes = [];
         foreach ($byday as $token) {
             $code = substr($token, -2);
-            if (isset(self::WEEKDAY_NAMES[$code]) && ! in_array($code, $codes, true)) {
+            if (isset(self::WEEKDAY_NAMES[$code])) {
                 $codes[] = $code;
             }
         }
@@ -119,7 +129,20 @@ final class RecurrenceSummarizer
     {
         $base = $interval === 1 ? 'Every month' : "Every {$interval} months";
 
-        if ($byday !== []) {
+        if (count($bymonthday) === 1) {
+            $md = $bymonthday[0];
+            if ($md === -1) {
+                return "{$base} on the last day";
+            }
+
+            if ($md === 31) {
+                return "{$base} on day 31 (months without day 31 are skipped)";
+            }
+
+            return "{$base} on day {$md}";
+        }
+
+        if (count($byday) === 1) {
             $first = $byday[0];
             if (preg_match('/\A(-?[1-5])?(MO|TU|WE|TH|FR|SA|SU)\z/', $first, $matches) === 1) {
                 $weekday = self::WEEKDAY_NAMES[$matches[2]];
@@ -128,30 +151,8 @@ final class RecurrenceSummarizer
                     return "{$base} on the {$ordinal} {$weekday}";
                 }
 
-                $names = array_map(
-                    static fn (string $tok): string => self::WEEKDAY_NAMES[substr($tok, -2)] ?? $tok,
-                    $byday,
-                );
-
-                return $base.' on '.$this->joinList($names);
+                return "{$base} on {$weekday}";
             }
-        }
-
-        if ($bymonthday !== []) {
-            if ($bymonthday === [-1]) {
-                return "{$base} on the last day";
-            }
-
-            if ($bymonthday === [31]) {
-                return "{$base} on day 31 (months without day 31 are skipped)";
-            }
-
-            $labels = array_map(
-                static fn (int $d): string => $d === -1 ? 'the last day' : (string) $d,
-                $bymonthday,
-            );
-
-            return $base.' on day '.$this->joinList($labels);
         }
 
         return $base;
@@ -160,35 +161,20 @@ final class RecurrenceSummarizer
     /**
      * @param  list<int>  $bymonth
      * @param  list<int>  $bymonthday
-     * @param  list<string>  $byday
      */
-    private function yearlyPhrase(int $interval, array $bymonth, array $bymonthday, array $byday): string
+    private function yearlyPhrase(int $interval, array $bymonth, array $bymonthday): string
     {
         $base = $interval === 1 ? 'Every year' : "Every {$interval} years";
-        if ($bymonth === []) {
+        if (count($bymonth) !== 1 || count($bymonthday) !== 1) {
             return $base;
         }
 
-        $monthNames = array_map(
-            static fn (int $m): string => self::MONTH_NAMES[$m] ?? (string) $m,
-            $bymonth,
-        );
-
-        if (count($bymonth) === 1 && count($bymonthday) === 1) {
-            return "{$base} on {$bymonthday[0]} {$monthNames[0]}";
+        $monthName = self::MONTH_NAMES[$bymonth[0]] ?? null;
+        if ($monthName === null) {
+            return $base;
         }
 
-        if (count($bymonth) === 1 && $byday !== []) {
-            $first = $byday[0];
-            if (preg_match('/\A(-?[1-5])(MO|TU|WE|TH|FR|SA|SU)\z/', $first, $matches) === 1) {
-                $ordinal = self::ORDINAL_NAMES[(int) $matches[1]] ?? $matches[1];
-                $weekday = self::WEEKDAY_NAMES[$matches[2]];
-
-                return "{$base} on the {$ordinal} {$weekday} of {$monthNames[0]}";
-            }
-        }
-
-        return $base.' in '.$this->joinList($monthNames);
+        return "{$base} on {$bymonthday[0]} {$monthName}";
     }
 
     private function formatUntilDate(string $until, bool $allDay = false, ?string $tzid = null): string

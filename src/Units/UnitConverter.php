@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Eidos\Forms\Units;
 
 use Eidos\Forms\Exceptions\InvalidFieldConfigurationException;
+use InvalidArgumentException;
 
 final class UnitConverter
 {
@@ -39,11 +40,16 @@ final class UnitConverter
             );
         }
 
+        $base = $from->toBase($value);
+        if ($from->dimension === 'temperature' && $base < -self::ABSOLUTE_ZERO_EPSILON) {
+            throw new InvalidArgumentException('validation.unit.below_absolute_zero');
+        }
+
         if ($from->key === $to->key) {
             return $value == 0.0 ? 0.0 : $value;
         }
 
-        $converted = $to->fromBase($from->toBase($value));
+        $converted = $to->fromBase($base);
 
         return $converted == 0.0 ? 0.0 : $converted;
     }
