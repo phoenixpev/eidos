@@ -2415,7 +2415,7 @@ final class SchemaSerializer
                             'snapshots' => $publicSnapshots === [] ? new stdClass : $publicSnapshots,
                             'options' => $publicSnapshots === [] ? new stdClass : $publicSnapshots,
                         ];
-                    } catch (\Throwable) {
+                    } catch (Throwable) {
                         // Schema serialization remains resilient if capacity tables are not yet migrated.
                     }
                 }
@@ -3807,7 +3807,7 @@ final class SchemaSerializer
                 : CarbonImmutable::parse($modelUpdatedAt);
 
             return $savedCarbon->greaterThan($modelCarbon);
-        } catch (\Throwable) {
+        } catch (Throwable) {
             return false;
         }
     }
@@ -3907,7 +3907,7 @@ final class SchemaSerializer
     {
         $instance = $this->container->make($providerClass);
         if (! $instance instanceof OptionProviderContract) {
-            throw new \InvalidArgumentException("Option provider [{$providerClass}] must implement ".OptionProviderContract::class.'.');
+            throw new InvalidArgumentException("Option provider [{$providerClass}] must implement ".OptionProviderContract::class.'.');
         }
 
         return $instance;
@@ -5188,7 +5188,7 @@ final class SchemaSerializer
         $childFormClass = $createConfig['formClass'];
         $childForm = $this->container->make($childFormClass);
         if (! $childForm instanceof AbstractForm) {
-            throw new \InvalidArgumentException("Create option form [{$childFormClass}] must extend ".AbstractForm::class.'.');
+            throw new InvalidArgumentException("Create option form [{$childFormClass}] must extend ".AbstractForm::class.'.');
         }
 
         $childFormId = $childForm->id();
@@ -6440,7 +6440,7 @@ final class SchemaSerializer
             }
 
             return $query->first();
-        } catch (\Throwable) {
+        } catch (Throwable) {
             return null;
         }
     }

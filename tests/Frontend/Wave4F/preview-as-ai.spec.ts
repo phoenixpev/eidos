@@ -30,7 +30,7 @@ function makePreviewController(overrides: {
     const allowRealUsers = computed(() => false);
     const active = readonly(shallowRef(overrides.active ?? true));
     const targetLabel = readonly(shallowRef<string | null>(overrides.targetLabel ?? 'Support Agent'));
-    const diff = readonly(shallowRef<PreviewAsDiff | null>(overrides.diff ?? null));
+    const diff = computed<PreviewAsDiff | null>(() => overrides.diff ?? null);
     const nullRef = readonly(shallowRef<string | null>(null));
     const falseRef = readonly(shallowRef(false));
 
@@ -45,7 +45,7 @@ function makePreviewController(overrides: {
         targetKey: nullRef,
         targetLabel,
         previewToken: readonly(shallowRef<string | null>('prev_tok')),
-        previewSchema: readonly(shallowRef<FormSchema | null>(null)),
+        previewSchema: computed<FormSchema | null>(() => null),
         diff,
         error: nullRef,
         errorCode: nullRef,
