@@ -10,6 +10,7 @@ use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\Fields\DateRangePicker;
+use Eidos\Forms\Fields\MorphToSelect;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
@@ -22,6 +23,7 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Database\Eloquent\Relations\MorphMany;
 use Illuminate\Database\Eloquent\Relations\MorphOne;
+use Illuminate\Database\Eloquent\Relations\MorphTo;
 use Illuminate\Support\Facades\Crypt;
 
 final class EloquentPersister
@@ -45,11 +47,16 @@ final class EloquentPersister
             $encryptedAttributes = [];
             /** @var list<Closure(Model): bool> $relationCallbacks */
             $relationCallbacks = [];
+            /** @var list<Closure(Model): void> $beforeSaveCallbacks */
+            $beforeSaveCallbacks = [];
 
-            $this->collectPersistencePlan($schema, $data, $effectiveState, $attributes, $relationCallbacks, $context, $encryptedAttributes);
+            $this->collectPersistencePlan($schema, $data, $effectiveState, $attributes, $relationCallbacks, $context, $encryptedAttributes, $beforeSaveCallbacks);
             $this->applyModelEncryption($record, $attributes, $encryptedAttributes);
 
             $record->fill($attributes);
+            foreach ($beforeSaveCallbacks as $callback) {
+                $callback($record);
+            }
             $parentChanged = ! $record->exists || $record->isDirty();
             $record->save();
 
@@ -86,6 +93,7 @@ final class EloquentPersister
      * @param  list<Closure(Model): bool>  $relationCallbacks
      * @param  array<string, mixed>  $context
      * @param  list<string>  $encryptedAttributes
+     * @param  list<Closure(Model): void>  $beforeSaveCallbacks
      */
     private function collectPersistencePlan(
         array $nodes,
@@ -95,6 +103,7 @@ final class EloquentPersister
         array &$relationCallbacks,
         array $context,
         array &$encryptedAttributes = [],
+        array &$beforeSaveCallbacks = [],
     ): void {
         foreach ($nodes as $node) {
             if (! $this->nodeCanBeSeen($node, $context) || ! $this->nodeCanBeEdited($node, $context)) {
@@ -119,13 +128,13 @@ final class EloquentPersister
             }
 
             if ($node instanceof Group) {
-                $this->planGroup($node, $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes);
+                $this->planGroup($node, $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes, $beforeSaveCallbacks);
 
                 continue;
             }
 
             if ($node instanceof ContainerContract) {
-                $this->collectPersistencePlan($node->getChildren(), $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes);
+                $this->collectPersistencePlan($node->getChildren(), $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes, $beforeSaveCallbacks);
 
                 continue;
             }
@@ -136,6 +145,12 @@ final class EloquentPersister
 
             if ($node instanceof AbstractOptionField && $node->getRelationship() !== null) {
                 $this->planOptionRelationship($node, $data, $relationCallbacks);
+
+                continue;
+            }
+
+            if ($node instanceof MorphToSelect && $node->getRelationship() !== null) {
+                $this->planMorphToRelationship($node, $data, $context, $beforeSaveCallbacks);
 
                 continue;
             }
@@ -163,6 +178,7 @@ final class EloquentPersister
      * @param  list<Closure(Model): bool>  $relationCallbacks
      * @param  array<string, mixed>  $context
      * @param  list<string>  $encryptedAttributes
+     * @param  list<Closure(Model): void>  $beforeSaveCallbacks
      */
     private function planGroup(
         Group $group,
@@ -172,6 +188,7 @@ final class EloquentPersister
         array &$relationCallbacks,
         array $context,
         array &$encryptedAttributes = [],
+        array &$beforeSaveCallbacks = [],
     ): void {
         $relationship = $group->getRelationship();
         $prefix = $group->getPrefix();
@@ -206,7 +223,7 @@ final class EloquentPersister
             $nestedAttributes = [];
             /** @var list<string> $nestedEncrypted */
             $nestedEncrypted = [];
-            $this->collectPersistencePlan($group->getChildren(), $nestedData, $state, $nestedAttributes, $relationCallbacks, $context, $nestedEncrypted);
+            $this->collectPersistencePlan($group->getChildren(), $nestedData, $state, $nestedAttributes, $relationCallbacks, $context, $nestedEncrypted, $beforeSaveCallbacks);
 
             if ($nestedAttributes !== []) {
                 $attributes[$prefix] = $nestedAttributes;
@@ -218,7 +235,7 @@ final class EloquentPersister
             return;
         }
 
-        $this->collectPersistencePlan($group->getChildren(), $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes);
+        $this->collectPersistencePlan($group->getChildren(), $data, $state, $attributes, $relationCallbacks, $context, $encryptedAttributes, $beforeSaveCallbacks);
     }
 
     /**
@@ -292,6 +309,54 @@ final class EloquentPersister
     }
 
     /**
+     * @param  array<string, mixed>  $data
+     * @param  array<string, mixed>  $context
+     * @param  list<Closure(Model): void>  $beforeSaveCallbacks
+     */
+    private function planMorphToRelationship(
+        MorphToSelect $field,
+        array $data,
+        array $context,
+        array &$beforeSaveCallbacks,
+    ): void {
+        $relationship = $field->getRelationship();
+        $name = $field->getName();
+
+        if ($relationship === null || $name === '' || ! array_key_exists($name, $data)) {
+            return;
+        }
+
+        $rawValue = $data[$name];
+        if ($rawValue === null || $rawValue === '') {
+            $beforeSaveCallbacks[] = static function (Model $parent) use ($relationship): void {
+                $relation = $parent->{$relationship}();
+                if ($relation instanceof MorphTo) {
+                    $relation->dissociate();
+                }
+            };
+
+            return;
+        }
+
+        $reference = $field->toMorphReference($rawValue, $context);
+        if ($reference === null) {
+            return;
+        }
+
+        $beforeSaveCallbacks[] = static function (Model $parent) use ($relationship, $reference): void {
+            $relation = $parent->{$relationship}();
+            if (! $relation instanceof MorphTo) {
+                return;
+            }
+
+            $target = $reference->model();
+            if ($target instanceof Model) {
+                $relation->associate($target);
+            }
+        };
+    }
+
+    /**
      * @param  list<NodeContract>  $children
      * @param  array<string, mixed>  $groupData
      * @param  array<string, mixed>  $state
@@ -315,19 +380,27 @@ final class EloquentPersister
         $childEncrypted = [];
         /** @var list<Closure(Model): bool> $nestedCallbacks */
         $nestedCallbacks = [];
+        /** @var list<Closure(Model): void> $childBeforeSave */
+        $childBeforeSave = [];
 
-        $this->collectPersistencePlan($children, $groupData, $state, $childAttributes, $nestedCallbacks, $context, $childEncrypted);
+        $this->collectPersistencePlan($children, $groupData, $state, $childAttributes, $nestedCallbacks, $context, $childEncrypted, $childBeforeSave);
 
         $related = $relation->first();
         if ($related instanceof Model) {
             $this->applyModelEncryption($related, $childAttributes, $childEncrypted);
             $related->fill($childAttributes);
+            foreach ($childBeforeSave as $callback) {
+                $callback($related);
+            }
             $changed = $related->isDirty();
             $related->save();
         } else {
             $related = $relation->make([]);
             $this->applyModelEncryption($related, $childAttributes, $childEncrypted);
             $related->fill($childAttributes);
+            foreach ($childBeforeSave as $callback) {
+                $callback($related);
+            }
             $relation->save($related);
             $changed = true;
         }
@@ -409,8 +482,10 @@ final class EloquentPersister
             $rowEncrypted = [];
             /** @var list<Closure(Model): bool> $nestedCallbacks */
             $nestedCallbacks = [];
+            /** @var list<Closure(Model): void> $rowBeforeSave */
+            $rowBeforeSave = [];
 
-            $this->collectPersistencePlan($children, $row, $state, $rowAttributes, $nestedCallbacks, $context, $rowEncrypted);
+            $this->collectPersistencePlan($children, $row, $state, $rowAttributes, $nestedCallbacks, $context, $rowEncrypted, $rowBeforeSave);
 
             // Never allow mass-assignment to mutate the primary key.
             unset($rowAttributes[$relatedKeyName]);
@@ -426,6 +501,9 @@ final class EloquentPersister
                 $model = $existingByKey[$incomingKeyString];
                 $this->applyModelEncryption($model, $rowAttributes, $rowEncrypted);
                 $model->fill($rowAttributes);
+                foreach ($rowBeforeSave as $callback) {
+                    $callback($model);
+                }
                 if ($model->isDirty()) {
                     $changed = true;
                 }
@@ -435,6 +513,9 @@ final class EloquentPersister
                 $model = $relation->make([]);
                 $this->applyModelEncryption($model, $rowAttributes, $rowEncrypted);
                 $model->fill($rowAttributes);
+                foreach ($rowBeforeSave as $callback) {
+                    $callback($model);
+                }
                 $relation->save($model);
                 $changed = true;
                 $newKey = $model->getKey();
