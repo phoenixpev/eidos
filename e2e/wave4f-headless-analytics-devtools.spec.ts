@@ -206,10 +206,17 @@ test.describe('Wave 4F headless core, analytics, dev tooling, and AI assist', ()
             .getByRole('checkbox', {
                 name: 'I understand and want to generate AI suggestions for review',
             })
-            .check();
+            .click();
+        // FormAiReviewDialog unmounts its inline consent notice once consentAccepted becomes true.
+        await expect(reviewDialog.locator('[data-slot="ai-consent-notice"]')).toBeHidden();
         await expect(confirmBtn).toBeEnabled();
         await confirmBtn.click();
         await expect(reviewDialog).toBeHidden();
+        await expect(
+            consentSection.getByRole('checkbox', {
+                name: 'I understand and want to generate AI suggestions for review',
+            }),
+        ).toBeChecked();
         await expect(extractSection).toContainText(
             'Confirmed extraction review for: vendor_name, invoice_total.',
         );
