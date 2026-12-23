@@ -359,26 +359,41 @@ describe('offline outbox v2 schema, crypto, banner, and outbox UI', () => {
         expect(await getOutboxItem(db, freshQueued.clientItemId)).toBeNull();
     });
 
-    it('renders FormOfflineBanner politely only when offline and enabled', () => {
+    it('renders a persistent polite status region and shows FormOfflineBanner only when offline and enabled', async () => {
         const onlineWrapper = mount(FormOfflineBanner, {
             props: { online: true, offlineEnabled: true },
         });
+        const persistentStatus = onlineWrapper.find('[role="status"]');
+        expect(persistentStatus.exists()).toBe(true);
+        expect(persistentStatus.attributes('aria-live')).toBe('polite');
+        expect(persistentStatus.attributes('aria-atomic')).toBe('true');
         expect(onlineWrapper.find('[data-slot="offline-banner"]').exists()).toBe(false);
+
+        const initialStatusEl = persistentStatus.element;
+        await onlineWrapper.setProps({ online: false });
+        expect(onlineWrapper.find('[role="status"]').element).toBe(initialStatusEl);
+        const transitionedBanner = onlineWrapper.find('[data-slot="offline-banner"]');
+        expect(transitionedBanner.exists()).toBe(true);
+        expect(transitionedBanner.text()).toContain("You're offline");
         onlineWrapper.unmount();
 
         const disabledWrapper = mount(FormOfflineBanner, {
             props: { online: false, offlineEnabled: false },
         });
+        expect(disabledWrapper.find('[role="status"]').attributes('aria-live')).toBe('polite');
         expect(disabledWrapper.find('[data-slot="offline-banner"]').exists()).toBe(false);
         disabledWrapper.unmount();
 
         const offlineWrapper = mount(FormOfflineBanner, {
             props: { online: false, offlineEnabled: true },
         });
-        const banner = offlineWrapper.find('[data-slot="offline-banner"]');
+        const statusRegion = offlineWrapper.find('[role="status"]');
+        expect(statusRegion.exists()).toBe(true);
+        expect(statusRegion.attributes('aria-live')).toBe('polite');
+        expect(statusRegion.attributes('aria-atomic')).toBe('true');
+        const banner = statusRegion.find('[data-slot="offline-banner"]');
         expect(banner.exists()).toBe(true);
-        expect(banner.attributes('role')).toBe('status');
-        expect(banner.attributes('aria-live')).toBe('polite');
+        expect(banner.attributes('role')).toBeUndefined();
         expect(banner.text()).toContain("You're offline");
         offlineWrapper.unmount();
     });

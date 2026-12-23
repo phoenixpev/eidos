@@ -400,7 +400,16 @@ class FakeUploadIdbControl {
                     mode: mode ?? 'readonly',
                 });
 
-                return {
+                let pending = 0;
+                let completeScheduled = false;
+                const tx = {
+                    error: null as DOMException | null,
+                    oncomplete: null as ((ev: Event) => void) | null,
+                    onerror: null as ((ev: Event) => void) | null,
+                    onabort: null as ((ev: Event) => void) | null,
+                    abort(): void {
+                        tx.onabort?.(new Event('abort'));
+                    },
                     objectStore(name: string): IDBObjectStore {
                         if (!scopedNames.includes(name)) {
                             throw new DOMException(
@@ -425,9 +434,20 @@ class FakeUploadIdbControl {
                                 onsuccess: null,
                                 onerror: null,
                             };
+                            pending += 1;
+                            completeScheduled = false;
                             queueMicrotask(() => {
                                 req.result = compute();
                                 req.onsuccess?.(new Event('success'));
+                                pending -= 1;
+                                if (pending === 0 && !completeScheduled) {
+                                    completeScheduled = true;
+                                    queueMicrotask(() => {
+                                        if (pending === 0) {
+                                            tx.oncomplete?.(new Event('complete'));
+                                        }
+                                    });
+                                }
                             });
                             return req as unknown as IDBRequest<TResult>;
                         };
@@ -467,7 +487,9 @@ class FakeUploadIdbControl {
                             },
                         } as unknown as IDBObjectStore;
                     },
-                } as unknown as IDBTransaction;
+                };
+
+                return tx as unknown as IDBTransaction;
             },
         } as unknown as IDBDatabase;
 

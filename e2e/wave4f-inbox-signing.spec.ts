@@ -15,6 +15,7 @@ test.describe('Wave 4F inbox, conflict resolution, and blank print links', () =>
         // Filter status tabs trigger a scoped Inertia reload against /demo/inbox
         const statusNav = inbox.getByRole('navigation', { name: 'Filter by status' });
         await expect(statusNav).toBeVisible();
+        const allTab = statusNav.getByRole('button', { name: 'All', exact: true });
         const submittedTab = statusNav.getByRole('button', { name: /^Submitted\b/i });
         const reloadPromise = page.waitForResponse(
             (res) => res.url().includes('/demo/inbox') && res.request().method() === 'GET',
@@ -22,7 +23,17 @@ test.describe('Wave 4F inbox, conflict resolution, and blank print links', () =>
         await submittedTab.click();
         const reloadRes = await reloadPromise;
         expect(reloadRes.status()).toBeLessThan(400);
+        await reloadRes.finished();
+        // Wait for Inertia props reconciliation and confirm Submitted stays sticky (no snap-back to All)
+        await expect(page).toHaveURL(/[?&]status/);
+        await page.evaluate(
+            () =>
+                new Promise<void>((resolve) => {
+                    requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+                }),
+        );
         await expect(submittedTab).toHaveAttribute('aria-pressed', 'true');
+        await expect(allTab).toHaveAttribute('aria-pressed', 'false');
 
         // Saved filter presets: apply system preset and save a new custom preset
         const presetsSection = page.locator('section[aria-labelledby="filter-presets-heading"]');
@@ -34,7 +45,10 @@ test.describe('Wave 4F inbox, conflict resolution, and blank print links', () =>
         await expect(overdueOption).toBeVisible();
         await overdueOption.click();
         await expect(
-            presetsSection.locator('p[role="status"]').filter({ hasText: 'Applied filter preset' }),
+            presetsWidget.locator('span[role="status"]'),
+        ).toContainText('sys-overdue');
+        await expect(
+            presetsSection.locator('p').filter({ hasText: 'Applied filter preset' }),
         ).toContainText('sys-overdue');
         await expect(
             presetsWidget.getByRole('button', { name: 'Manage active filter preset' }),
@@ -47,7 +61,10 @@ test.describe('Wave 4F inbox, conflict resolution, and blank print links', () =>
         await saveDialog.getByRole('button', { name: 'Save' }).click();
         await expect(saveDialog).toBeHidden();
         await expect(
-            presetsSection.locator('p[role="status"]').filter({ hasText: 'Saved preset' }),
+            presetsWidget.locator('span[role="status"]'),
+        ).toContainText('Urgent queue');
+        await expect(
+            presetsSection.locator('p').filter({ hasText: 'Saved preset' }),
         ).toContainText('Urgent queue');
 
         // Conflict resolution dialog: validation gate, masked safety, auto-merged summary, and 3-way apply

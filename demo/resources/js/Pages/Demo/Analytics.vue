@@ -118,7 +118,10 @@ const SAMPLE_REPORT: FormAnalyticsReport = {
 const SAMPLE_EXPERIMENT: ExperimentReport = {
     key: 'onboarding-copy-v3',
     formKey: 'onboarding-intake',
+    warnings: [],
     srm: {
+        chiSquare: 0,
+        df: 1,
         pValue: 0.4821,
         mismatch: false,
     },
@@ -152,6 +155,7 @@ const SAMPLE_EXPERIMENT: ExperimentReport = {
             pValue: 0.047,
             significant: true,
             warnings: [],
+            label: 'Completion rate',
         },
     ],
     funnelByVariant: {
