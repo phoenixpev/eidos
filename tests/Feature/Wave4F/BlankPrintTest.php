@@ -13,6 +13,7 @@ use Eidos\Forms\Events\Ux\BlankFormPrinted;
 use Eidos\Forms\Fields\Calculated;
 use Eidos\Forms\Fields\HiddenInput;
 use Eidos\Forms\Fields\RadioGroup;
+use Eidos\Forms\Fields\SignatureField;
 use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
@@ -246,4 +247,56 @@ it('serves guest public blank print URLs bypassing form auth middleware and reje
         'guest' => '1',
     ]);
     $this->get($badLocaleSigned)->assertStatus(422);
+});
+
+final class W4FBlankPrintA11yForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'w4f-blank-a11y';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config
+            ->endpoint('/w4f-blank-a11y', 'POST')
+            ->blankPrintable(enabled: true, public: false);
+    }
+
+    public function schema(): array
+    {
+        return [
+            Section::make('1. Applicant Details', 'applicant')->schema([
+                TextInput::make('full_name')->label('Full name'),
+                RadioGroup::make('consent_choice')->label('Consent')->options([
+                    'yes' => 'Yes',
+                    'no' => 'No',
+                ]),
+                SignatureField::make('applicant_signature')->label('Applicant signature'),
+            ]),
+            Repeater::make('items')->label('Line items')->minItems(2)->schema([
+                TextInput::make('item_name')->label('Item name'),
+            ]),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
+
+it('renders accessible blank print HTML without orphaned label-for, double section numbers, or unannotated tables', function (): void {
+    $html = app(BlankPrintRenderer::class)->toHtml(
+        new W4FBlankPrintA11yForm,
+        BlankPrintOptions::make()->numbering(NumberingStyle::Hierarchical)->repeaterRows(2),
+    );
+
+    expect(preg_match('/<label\b[^>]*\bfor=/i', $html))->toBe(0)
+        ->and($html)->toContain('<fieldset')
+        ->and($html)->toContain('<legend')
+        ->and($html)->toContain('<th scope="col">')
+        ->and($html)->toContain('class="fb-print-signature" role="presentation"')
+        ->and($html)->toContain('1. Applicant Details')
+        ->and($html)->not->toContain('1. 1.');
 });

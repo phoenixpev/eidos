@@ -5,18 +5,49 @@ declare(strict_types=1);
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Events\Submissions\SubmissionSendCancelled;
 use Eidos\Forms\Exceptions\FormBuilderException;
+use Eidos\Forms\Facades\FormBuilder;
+use Eidos\Forms\Fields\TextInput;
+use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Models\FormSubmissionTransition;
 use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Submissions\UndoSendCoordinator;
+use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
+use Eidos\Forms\Tests\Fixtures\Models\TestUser;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Str;
+
+final class W4FUndoForm extends AbstractForm
+{
+    public function id(): string
+    {
+        return 'w4f-undo-form';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/__w4f-undo-form', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('title')->label('Title'),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        return $data;
+    }
+}
 
 beforeEach(function (): void {
     if (! Schema::hasTable('form_submission_transitions')) {
@@ -25,6 +56,7 @@ beforeEach(function (): void {
     }
     CarbonImmutable::setTestNow(CarbonImmutable::parse('2026-12-21 12:00:00 UTC'));
     config()->set('form-builder.undo_send.clock_skew_ms', 500);
+    FormBuilder::register(W4FUndoForm::class);
 });
 
 afterEach(function (): void {
@@ -327,4 +359,208 @@ it('recovers stuck pending submissions via PruneSubmissionsCommand --recover-stu
     expect($subOrphan->fresh()->processing_status)->toBe('failed');
     expect($subProcessing->fresh()->processing_status)->toBe('queued');
     expect($subFresh->fresh()->processing_status)->toBe('pending');
+});
+
+it('persists HKDF cancelled_idempotency_hash and rejects mismatched idempotencyKey on already-cancelled rows without oracle', function (): void {
+    $now = CarbonImmutable::now('UTC');
+    $idemKey = 'idem-cancelled-hash-001';
+
+    /** @var FormSubmission $submission */
+    $submission = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4UN-HASH1',
+        'form_key' => 'w4f-undo-form',
+        'form_class' => W4FUndoForm::class,
+        'form_version' => 1,
+        'schema_hash' => str_repeat('d', 64),
+        'status' => 'submitted',
+        'processing_status' => 'pending',
+        'payload' => ['title' => 'Scrub me'],
+        'idempotency_key' => $idemKey,
+        'release_at' => $now->addSeconds(20),
+        'submitted_at' => $now,
+    ]);
+
+    $coordinator = app(UndoSendCoordinator::class);
+    $outcome = $coordinator->cancel($submission, w4fUndoContext('w4f-undo-form', $idemKey));
+    expect($outcome['alreadyCancelled'])->toBeFalse();
+
+    $fresh = $submission->fresh();
+    $persistedHash = is_array($fresh?->meta) ? ($fresh->meta[UndoSendCoordinator::CANCELLED_IDEMPOTENCY_HASH_META_KEY] ?? null) : null;
+    expect($persistedHash)->toBeString()
+        ->and($persistedHash)->toMatch('/\A[0-9a-f]{64}\z/')
+        ->and($persistedHash)->not->toBe(hash('sha256', $idemKey))
+        ->and($persistedHash)->not->toBe(DeferredSubmissionStore::computeIdempotencyHash(null, 'w4f-undo-form', $idemKey));
+
+    // Mismatched idempotencyKey on an already-cancelled row throws 403 invalid_context_token (no status oracle).
+    try {
+        $coordinator->cancel($fresh, w4fUndoContext('w4f-undo-form', 'idem-wrong-token'));
+        $this->fail('Expected 403 invalid_context_token for mismatched idempotencyKey on cancelled row.');
+    } catch (FormBuilderException $exception) {
+        expect($exception->statusCode)->toBe(403)
+            ->and($exception->errorCode)->toBe(FormErrorCode::InvalidContextToken->value);
+    }
+
+    // Matching idempotencyKey returns idempotent alreadyCancelled=true.
+    expect($coordinator->cancel($fresh, w4fUndoContext('w4f-undo-form', $idemKey)))->toBe([
+        'processingStatus' => 'cancelled',
+        'alreadyCancelled' => true,
+        'deferredCancelled' => false,
+    ]);
+});
+
+it('supports valid repeat cancel and rejects mismatched tokens after PruneSubmissionsCommand reconciliation', function (): void {
+    $now = CarbonImmutable::now('UTC');
+    $stuckRelease = $now->subMinutes(25);
+    $idemKey = 'idem-reconciled-001';
+
+    $cancelledDeferred = w4fInsertDeferred('w4f-undo-form', $idemKey, null, ['status' => 'cancelled']);
+    /** @var FormSubmission $submission */
+    $submission = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4PR-RECN',
+        'form_key' => 'w4f-undo-form',
+        'form_class' => W4FUndoForm::class,
+        'form_version' => 1,
+        'schema_hash' => str_repeat('e', 64),
+        'status' => 'submitted',
+        'processing_status' => 'pending',
+        'payload' => ['title' => 'Reconcile me'],
+        'idempotency_key' => $idemKey,
+        'meta' => ['deferred_submission_id' => $cancelledDeferred],
+        'release_at' => $stuckRelease,
+        'submitted_at' => $stuckRelease,
+    ]);
+
+    expect(Artisan::call('form-builder:prune-submissions', ['--recover-stuck-minutes' => 15]))
+        ->toBe(Command::SUCCESS);
+
+    $reconciled = $submission->fresh();
+    $persistedHash = is_array($reconciled?->meta) ? ($reconciled->meta[UndoSendCoordinator::CANCELLED_IDEMPOTENCY_HASH_META_KEY] ?? null) : null;
+    expect($reconciled?->processing_status)->toBe('cancelled')
+        ->and($persistedHash)->toBeString()
+        ->and($persistedHash)->toMatch('/\A[0-9a-f]{64}\z/')
+        ->and($persistedHash)->not->toBe(hash('sha256', $idemKey));
+
+    $coordinator = app(UndoSendCoordinator::class);
+    expect($coordinator->cancel($reconciled, w4fUndoContext('w4f-undo-form', $idemKey)))->toBe([
+        'processingStatus' => 'cancelled',
+        'alreadyCancelled' => true,
+        'deferredCancelled' => false,
+    ]);
+
+    try {
+        $coordinator->cancel($reconciled, w4fUndoContext('w4f-undo-form', 'idem-imposter'));
+        $this->fail('Expected 403 invalid_context_token for mismatched token after reconciliation.');
+    } catch (FormBuilderException $exception) {
+        expect($exception->statusCode)->toBe(403)
+            ->and($exception->errorCode)->toBe(FormErrorCode::InvalidContextToken->value);
+    }
+});
+
+it('prevents attacker-supplied deferredSubmissionId UUID from cancelling another user deferred submission (SEC-002)', function (): void {
+    $now = CarbonImmutable::now('UTC');
+    $victim = TestUser::query()->create(['name' => 'Victim', 'email' => 'victim-undo@test.local']);
+    $attacker = TestUser::query()->create(['name' => 'Attacker', 'email' => 'attacker-undo@test.local']);
+
+    $victimHash = DeferredSubmissionStore::computeIdempotencyHash(null, 'w4f-undo-form', 'idem-victim-001');
+    $victimDeferredId = w4fInsertDeferred('w4f-undo-form', 'idem-victim-001', null, [
+        'owner_key' => 'user:'.$victim->id,
+        'payload' => 'victim-secret-payload',
+        'idempotency_hash' => $victimHash,
+        'status' => 'pending',
+    ]);
+
+    // Direct UndoSendCoordinator::cancel() with explicit attacker-supplied UUID must not touch victim row.
+    /** @var FormSubmission $directSub */
+    $directSub = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4UN-IDOR1',
+        'form_key' => 'w4f-undo-form',
+        'form_class' => W4FUndoForm::class,
+        'form_version' => 1,
+        'schema_hash' => str_repeat('f', 64),
+        'status' => 'submitted',
+        'processing_status' => 'pending',
+        'payload' => ['title' => 'Attacker direct'],
+        'idempotency_key' => 'idem-attacker-direct',
+        'release_at' => $now->addSeconds(20),
+        'submitted_at' => $now,
+    ]);
+
+    $directCtx = new ContextTokenPayload(
+        v: 1,
+        purpose: 'form',
+        formClass: W4FUndoForm::class,
+        formId: 'w4f-undo-form',
+        version: 1,
+        subjectType: null,
+        subjectId: null,
+        tenantId: null,
+        ownerKey: 'user:'.$attacker->id,
+        idempotencyKey: 'idem-attacker-direct',
+        optimisticLockHash: null,
+        allowedProviders: [],
+        allowedUploads: [],
+        issuedAt: $now->getTimestamp(),
+        expiresAt: $now->addMinutes(30)->getTimestamp(),
+    );
+
+    $directOutcome = app(UndoSendCoordinator::class)->cancel($directSub, $directCtx, $victimDeferredId);
+    expect($directOutcome['deferredCancelled'])->toBeFalse();
+
+    $victimAfterDirect = DB::table('form_deferred_submissions')->where('id', $victimDeferredId)->first();
+    expect($victimAfterDirect?->status)->toBe('pending')
+        ->and($victimAfterDirect?->payload)->toBe('victim-secret-payload')
+        ->and($victimAfterDirect?->idempotency_hash)->toBe($victimHash);
+
+    // HTTP SubmissionCancelController ignores attacker-supplied deferredSubmissionId UUID.
+    /** @var FormSubmission $httpSub */
+    $httpSub = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4UN-IDOR2',
+        'form_key' => 'w4f-undo-form',
+        'form_class' => W4FUndoForm::class,
+        'form_version' => 1,
+        'schema_hash' => str_repeat('f', 64),
+        'status' => 'submitted',
+        'processing_status' => 'pending',
+        'payload' => ['title' => 'Attacker http'],
+        'idempotency_key' => 'idem-attacker-http',
+        'release_at' => $now->addSeconds(20),
+        'submitted_at' => $now,
+    ]);
+
+    $httpToken = ContextSigner::issue(new ContextTokenPayload(
+        v: 1,
+        purpose: 'form',
+        formClass: W4FUndoForm::class,
+        formId: 'w4f-undo-form',
+        version: 1,
+        subjectType: null,
+        subjectId: null,
+        tenantId: null,
+        ownerKey: 'user:'.$attacker->id,
+        idempotencyKey: 'idem-attacker-http',
+        optimisticLockHash: null,
+        allowedProviders: [],
+        allowedUploads: [],
+        issuedAt: $now->getTimestamp(),
+        expiresAt: $now->addMinutes(30)->getTimestamp(),
+    ));
+
+    $this->actingAs($attacker)
+        ->withHeader('X-Form-Context-Token', $httpToken)
+        ->postJson("/_form-builder/w4f-undo-form/submissions/{$httpSub->id}/cancel", [
+            'deferredSubmissionId' => $victimDeferredId,
+        ])
+        ->assertOk()
+        ->assertJsonPath('processingStatus', 'cancelled');
+
+    expect($httpSub->fresh()?->processing_status)->toBe('cancelled');
+
+    $victimAfterHttp = DB::table('form_deferred_submissions')->where('id', $victimDeferredId)->first();
+    expect($victimAfterHttp?->status)->toBe('pending')
+        ->and($victimAfterHttp?->payload)->toBe('victim-secret-payload')
+        ->and($victimAfterHttp?->idempotency_hash)->toBe($victimHash);
 });

@@ -373,3 +373,39 @@ it('anonymises transitions and approvals without colliding on the unique approve
 
     expect(array_unique($anonymisedIds))->toHaveCount(2);
 });
+
+it('strips ORDER BY from InboxController status count aggregation query for ONLY_FULL_GROUP_BY safety (PERF-1)', function (): void {
+    config()->set('form-builder.admin.enabled', true);
+    Gate::define('form-builder.inbox.view', static fn (): bool => true);
+    $restore = w4fMountWorkflowAdminRoutes(app('router'));
+
+    try {
+        $submitter = w4fWorkflowUser('Count Submitter', 'user');
+        $viewer = w4fWorkflowUser('Count Viewer', 'reviewer');
+        w4fWorkflowSubmission($submitter, ['status' => 'submitted']);
+        w4fWorkflowSubmission($submitter, ['status' => 'in_review']);
+
+        $queries = [];
+        DB::listen(static function (QueryExecuted $query) use (&$queries): void {
+            $queries[] = strtolower($query->sql);
+        });
+
+        $this->actingAs($viewer)
+            ->getJson('/form-builder/admin/inbox/w4f-inbox-workflow')
+            ->assertOk();
+
+        $groupByQueries = array_values(array_filter(
+            $queries,
+            static fn (string $sql): bool => str_contains($sql, 'form_submissions')
+                && str_contains($sql, 'group by')
+                && str_contains($sql, 'status'),
+        ));
+
+        expect($groupByQueries)->not->toBeEmpty();
+        foreach ($groupByQueries as $sql) {
+            expect($sql)->not->toContain('order by');
+        }
+    } finally {
+        $restore();
+    }
+});

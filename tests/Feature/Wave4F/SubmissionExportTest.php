@@ -279,3 +279,72 @@ it('deletes stored export artifacts when deleting or anonymising via SubmissionE
         ->and($fresh->path)->toBeNull()
         ->and($fresh->byte_size)->toBeNull();
 });
+
+it('fails closed with blank export cells for missing form_class or unregistered forms even when index_data contains values (SEC-007)', function (): void {
+    /** @var FormSubmission $missingClass */
+    $missingClass = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4EX-MISS01',
+        'form_key' => 'unregistered-missing-form',
+        'form_class' => null,
+        'form_version' => 1,
+        'schema_hash' => str_repeat('d', 64),
+        'status' => 'submitted',
+        'processing_status' => 'completed',
+        'payload' => ['secret' => 'must-not-export-null'],
+        'index_data' => ['secret' => 'leaked-from-index-null'],
+        'submitted_at' => CarbonImmutable::parse('2026-12-21 10:00:00 UTC'),
+    ]);
+
+    /** @var FormSubmission $deletedClass */
+    $deletedClass = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4EX-DEL01',
+        'form_key' => 'deleted-legacy-form',
+        'form_class' => 'App\\Forms\\UnregisteredDeletedForm',
+        'form_version' => 1,
+        'schema_hash' => str_repeat('e', 64),
+        'status' => 'submitted',
+        'processing_status' => 'completed',
+        'payload' => ['secret' => 'must-not-export-deleted'],
+        'index_data' => ['secret' => 'leaked-from-index-deleted'],
+        'submitted_at' => CarbonImmutable::parse('2026-12-21 10:00:00 UTC'),
+    ]);
+
+    expect($missingClass->values())->toBe([])
+        ->and($deletedClass->values())->toBe([]);
+
+    $result = app(SubmissionExporter::class)->export(
+        request: [
+            'format' => 'csv',
+            'disk' => 'local',
+            'path' => 'exports/fail-closed.csv',
+            'filename' => 'fail-closed.csv',
+        ],
+        rows: [$missingClass, $deletedClass],
+        columns: [['key' => 'secret', 'label' => 'Secret']],
+    );
+
+    expect($result['rowCount'])->toBe(2);
+
+    $csv = (string) Storage::disk('local')->get('exports/fail-closed.csv');
+    expect($csv)->not->toContain('must-not-export-null')
+        ->not->toContain('leaked-from-index-null')
+        ->not->toContain('must-not-export-deleted')
+        ->not->toContain('leaked-from-index-deleted');
+
+    $stream = fopen('php://memory', 'r+b');
+    expect($stream)->not->toBeFalse();
+    fwrite($stream, $csv);
+    rewind($stream);
+
+    $header = fgetcsv($stream, 0, ',', '"', '');
+    $row1 = fgetcsv($stream, 0, ',', '"', '');
+    $row2 = fgetcsv($stream, 0, ',', '"', '');
+    fclose($stream);
+
+    $secretIdx = is_array($header) ? array_search('Secret', $header, true) : false;
+    expect($secretIdx)->toBeInt()
+        ->and($row1[$secretIdx] ?? null)->toBe('')
+        ->and($row2[$secretIdx] ?? null)->toBe('');
+});
