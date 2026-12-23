@@ -10,6 +10,7 @@ use Eidos\Forms\Observability\RedactingLogProcessor;
 use Eidos\Forms\Observability\SpanAttributeSanitizer;
 use Eidos\Forms\Pulse\Recorders\PulseRecorderSupport;
 use Eidos\Forms\Support\FormBuilderContext;
+use Eidos\Forms\Support\KeyDerivation;
 use Eidos\Forms\Support\Redactor;
 
 final class W4FObservabilityForm extends AbstractForm
@@ -65,8 +66,10 @@ it('strips PII deny-listed keys, normalizes repeater paths, and HMAC-hashes tena
 
     config()->set('form-builder.observability.otel.include_tenant', true);
     $withHashedTenant = SpanAttributeSanitizer::sanitize(['tenant_id' => 'tenant-42'], config());
+    $derivedKey = KeyDerivation::deriveKey('fb-otel-tenant-v1', (string) config('app.key'));
     expect($withHashedTenant['tenant_id'] ?? null)
-        ->toBe(hash_hmac('sha256', 'tenant-42', (string) config('app.key')));
+        ->toBe(hash_hmac('sha256', 'tenant-42', $derivedKey))
+        ->not->toBe(hash_hmac('sha256', 'tenant-42', (string) config('app.key')));
 });
 
 it('redacts default secrets and sensitive form fields in log context, extra, and message', function (): void {

@@ -59,6 +59,7 @@ beforeEach(function (): void {
         $migration->up();
     }
 
+    config()->set('form-builder.documents.enabled', true);
     Storage::fake('local');
 });
 
@@ -289,4 +290,26 @@ it('rejects macro-enabled .docm templates and unsafe DOCX archives in DocxDriver
     } finally {
         @unlink($clean);
     }
+});
+
+it('fails closed with documents_disabled when form-builder.documents.enabled is false', function (): void {
+    config()->set('form-builder.documents.enabled', false);
+
+    $submission = w4fDocumentSubmission(['full_name' => 'Kill Switch']);
+    $template = DocumentTemplate::make('disabled-summary')
+        ->docx('summary.docx')
+        ->output('docx')
+        ->map(['full_name' => 'full_name']);
+
+    $generator = app(DocumentGenerator::class);
+
+    try {
+        $generator->generateSynchronously(W4FDocumentForm::make(), $submission, $template);
+        $this->fail('Expected FormBuilderException when document generation is disabled.');
+    } catch (FormBuilderException $exception) {
+        expect($exception->errorCode)->toBe('documents_disabled')
+            ->and($exception->statusCode)->toBe(403);
+    }
+
+    expect(FormGeneratedDocument::query()->count())->toBe(0);
 });

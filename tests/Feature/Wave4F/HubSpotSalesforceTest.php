@@ -15,6 +15,7 @@ use Eidos\Forms\Destinations\DestinationHttpClientFactory;
 use Eidos\Forms\Destinations\DestinationPayloadSnapshot;
 use Eidos\Forms\Destinations\Drivers\HubSpotDestinationDriver;
 use Eidos\Forms\Destinations\Drivers\SalesforceDestinationDriver;
+use Eidos\Forms\Destinations\EndpointHealthTracker;
 use Eidos\Forms\Destinations\Mapping\DestinationLinter;
 use Eidos\Forms\Destinations\Mapping\Map;
 use Eidos\Forms\Destinations\Models\FormDestinationConnection;
@@ -29,6 +30,7 @@ use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\Redactor;
 use Eidos\Forms\Support\WebhookUrlGuard;
 use Illuminate\Http\Client\Request as HttpClientRequest;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Str;
 
@@ -379,4 +381,150 @@ it('handles Salesforce Sforce-Limit-Info >= 0.9 pause and HTTP 300 ambiguous ext
     expect(SalesforceDestinationDriver::parseLimitInfo('api-usage=42/10000'))->toBe(['used' => 42, 'limit' => 10000])
         ->and(SalesforceDestinationDriver::parseLimitInfo('invalid'))->toBeNull()
         ->and(SalesforceDestinationDriver::parseLimitInfo('api-usage=10/0'))->toBeNull();
+});
+
+it('expires Salesforce Sforce-Limit-Info >= 0.9 pause after USAGE_PAUSE_SECONDS and admits a single half-open probe (PERF-2)', function (): void {
+    $start = CarbonImmutable::parse('2026-12-21 10:00:00 UTC');
+    CarbonImmutable::setTestNow($start);
+    Cache::flush();
+    config()->set('form-builder.integrations.drivers.salesforce.pause_at_usage_ratio', 0.9);
+
+    try {
+        [$connection, $endpoint, $delivery] = w4fCreateCrmDelivery('salesforce', 'sf-probe', [
+            'meta' => [
+                'instance_url' => 'https://acme.my.salesforce.com',
+                'api_usage' => [
+                    'used' => 950,
+                    'limit' => 1000,
+                    'updated_at' => $start->toIso8601ZuluString(),
+                ],
+            ],
+        ]);
+
+        $driver = new SalesforceDestinationDriver(
+            httpFactory: w4fCrmHttpFactory(),
+            classifier: new DeliveryResponseClassifier,
+            connectionManager: app(ConnectionManager::class),
+        );
+        $tracker = new EndpointHealthTracker;
+
+        $endpointConfig = Destination::salesforce('sf-probe')
+            ->connection($connection->key)
+            ->option('object', 'Lead')
+            ->option('external_id_field', 'External_Id__c')
+            ->map([
+                'External_Id__c' => Map::field('email'),
+                'Company' => Map::field('company'),
+            ])
+            ->toEndpointConfig();
+
+        $snapshot = $driver->buildSnapshot(
+            new DestinationPayloadSnapshot(
+                event: DestinationEvent::SubmissionCreated,
+                formKey: 'w4f-crm-lint',
+                formVersion: 1,
+                schemaHash: str_repeat('c', 64),
+                data: ['email' => 'probe@example.test', 'company' => 'Acme'],
+            ),
+            $endpointConfig,
+        );
+
+        $context = new DeliveryContext(
+            delivery: $delivery,
+            endpoint: $endpointConfig,
+            snapshot: $snapshot,
+            attemptNumber: 2,
+            previousOutcomeUncertain: false,
+            connection: new ConnectionCredentials(
+                connectionId: $connection->id,
+                driver: 'salesforce',
+                authType: 'oauth',
+                accessToken: 'sf-token-probe',
+                meta: $connection->meta ?? [],
+            ),
+        );
+
+        Http::fake([
+            'https://acme.my.salesforce.com/*' => Http::sequence()
+                ->push(['id' => '00QPROBE1'], 200, [
+                    'Sforce-Limit-Info' => 'api-usage=100/1000',
+                ])
+                ->push(['id' => '00QPROBE2'], 200, [
+                    'Sforce-Limit-Info' => 'api-usage=101/1000',
+                ]),
+        ]);
+
+        // Before USAGE_PAUSE_SECONDS elapses, both admit() and attempt() stay paused with zero HTTP calls.
+        CarbonImmutable::setTestNow($start->addSeconds(SalesforceDestinationDriver::USAGE_PAUSE_SECONDS - 1));
+        $beforeExpiry = $tracker->admit($endpoint->fresh('connection'));
+        expect($beforeExpiry->isAllowed())->toBeFalse()
+            ->and($beforeExpiry->reason)->toBe('api_usage_limit');
+
+        $stillPaused = $driver->attempt($context);
+        expect($stillPaused->outcome)->toBe(AttemptOutcome::RateLimited)
+            ->and($stillPaused->errorCode)->toBe('salesforce_api_limit_paused');
+        Http::assertNothingSent();
+
+        // After USAGE_PAUSE_SECONDS elapses, exactly one half-open probe is admitted.
+        CarbonImmutable::setTestNow($start->addSeconds(SalesforceDestinationDriver::USAGE_PAUSE_SECONDS));
+        $probeAdmission = $tracker->admit($endpoint->fresh('connection'));
+        expect($probeAdmission->isAllowed())->toBeTrue();
+
+        $concurrentAdmission = $tracker->admit($endpoint->fresh('connection'));
+        expect($concurrentAdmission->isAllowed())->toBeFalse()
+            ->and($concurrentAdmission->reason)->toBe('api_usage_limit');
+
+        // Admitted probe executes against Salesforce, resets usage telemetry, and clears probe keys.
+        $probeResult = $driver->attempt($context);
+        expect($probeResult->outcome)->toBe(AttemptOutcome::Success)
+            ->and($probeResult->externalId)->toBe('00QPROBE1');
+
+        $freshConnection = $connection->fresh();
+        expect($freshConnection?->meta['api_usage']['used'] ?? null)->toBe(100)
+            ->and($freshConnection?->meta['api_usage']['limit'] ?? null)->toBe(1000)
+            ->and(Cache::has(EndpointHealthTracker::salesforceUsageProbeCacheKey($connection->id)))->toBeFalse()
+            ->and(Cache::has(EndpointHealthTracker::salesforceUsageProbePendingKey($connection->id)))->toBeFalse();
+
+        // After fresh usage below threshold is persisted, normal traffic resumes immediately.
+        expect($tracker->admit($endpoint->fresh('connection'))->isAllowed())->toBeTrue();
+        Http::assertSentCount(1);
+
+        // Direct attempt() after pause expiry (without admit()) also gates concurrently via atomic probe lock.
+        $directExpiredMeta = [
+            'instance_url' => 'https://acme.my.salesforce.com',
+            'api_usage' => [
+                'used' => 950,
+                'limit' => 1000,
+                'updated_at' => $start->toIso8601ZuluString(),
+            ],
+        ];
+        $connection->meta = $directExpiredMeta;
+        $connection->save();
+
+        $directCtx = new DeliveryContext(
+            delivery: $delivery,
+            endpoint: $endpointConfig,
+            snapshot: $snapshot,
+            attemptNumber: 3,
+            previousOutcomeUncertain: false,
+            connection: new ConnectionCredentials(
+                connectionId: $connection->id,
+                driver: 'salesforce',
+                authType: 'oauth',
+                accessToken: 'sf-token-probe',
+                meta: $directExpiredMeta,
+            ),
+        );
+        Cache::put(EndpointHealthTracker::salesforceUsageProbeCacheKey($connection->id), '1', SalesforceDestinationDriver::USAGE_PAUSE_SECONDS);
+        $blockedDirect = $driver->attempt($directCtx);
+        expect($blockedDirect->outcome)->toBe(AttemptOutcome::RateLimited)
+            ->and($blockedDirect->errorCode)->toBe('salesforce_api_limit_paused');
+
+        Cache::forget(EndpointHealthTracker::salesforceUsageProbeCacheKey($connection->id));
+        $allowedDirect = $driver->attempt($directCtx);
+        expect($allowedDirect->outcome)->toBe(AttemptOutcome::Success)
+            ->and($allowedDirect->externalId)->toBe('00QPROBE2');
+    } finally {
+        CarbonImmutable::setTestNow();
+    }
 });
