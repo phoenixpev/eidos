@@ -1507,7 +1507,7 @@ namespace {
 
         $result = (new FormValidator)->validate([$field], ['temp' => ['value' => $value, 'unit' => $unit]], 'temp-test');
         expect($result['valid'])->toBeFalse();
-        expect($result['errors']['temp'][0])->toContain('validation.unit.below_absolute_zero');
+        expect($result['errors']['temp'][0])->toBe('Temperature cannot be below absolute zero.');
     })->with([
         'below zero K' => ['-0.01', 'K'],
         'below absolute zero C' => ['-273.16', 'C'],

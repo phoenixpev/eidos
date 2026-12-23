@@ -52,6 +52,7 @@ use Eidos\Forms\Privacy\Dsr\DsrExportWriter;
 use Eidos\Forms\Privacy\Dsr\ErasurePlanItem;
 use Eidos\Forms\Privacy\Dsr\PrivacyRecordRef;
 use Eidos\Forms\Privacy\Dsr\SubjectIdentity;
+use Eidos\Forms\Privacy\Dsr\SubjectIndex;
 use Eidos\Forms\Privacy\ErasureStrategy;
 use Eidos\Forms\Privacy\PrivacyManager;
 use Eidos\Forms\Privacy\Resources\UploadSessionsPrivacyResource;
@@ -1992,7 +1993,7 @@ it('cleans up tus staging files and aborts active S3 MPUs via UploadSessionsPriv
 
     $located = $resource->locate(
         SubjectIdentity::make()->user($owner),
-        app(PrivacyManager::class)->indexer(),
+        app(SubjectIndex::class),
     )->all();
     expect($located)->toHaveCount(1);
 

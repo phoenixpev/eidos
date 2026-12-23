@@ -1551,13 +1551,13 @@ it('registers PaymentsPrivacyResource (financial hold) and PaymentEventsPrivacyR
     config()->set('form-builder.payments.financial_hold', true);
     $heldPlan = $payRes->plan($ref, ErasureStrategy::Anonymise);
     expect($heldPlan->action)->toBe('withheld');
-    expect($payRes->erase($heldPlan)->outcome)->toBe('withheld');
+    expect($payRes->erase($heldPlan)->status)->toBe('withheld');
     expect($payment->fresh()?->return_to)->toBe('/checkout');
 
     config()->set('form-builder.payments.financial_hold', false);
     $erasePlan = $payRes->plan($ref, ErasureStrategy::Anonymise);
     expect($erasePlan->action)->toBe('anonymise');
-    expect($payRes->erase($erasePlan)->outcome)->toBe('anonymised');
+    expect($payRes->erase($erasePlan)->status)->toBe('anonymised');
     $scrubbed = $payment->fresh();
     expect($scrubbed?->return_to)->toBeNull();
     expect($scrubbed?->last_error_code)->toBeNull();
@@ -1609,9 +1609,9 @@ it('registers PaymentsPrivacyResource (financial hold) and PaymentEventsPrivacyR
 });
 
 it('enforces VerifyBotDetection:payments on quote and intent routes', function (): void {
-    $fake = Payments::fake();
     config()->set('form-builder.bot_detection.detectors.fake_verify', ['driver' => 'fake']);
     $this->app->forgetScopedInstances();
+    $fake = Payments::fake();
     FormBuilder::register(E07T2PaymentBotForm::class);
 
     $user = TestUser::query()->create(['name' => 'Pay Bot User', 'email' => 'paybot-e07t2@test.local']);
