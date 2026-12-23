@@ -113,8 +113,17 @@ jobs:
       - name: Typecheck
         run: pnpm exec vue-tsc --noEmit
 
+      - name: Typecheck core (DOM-free)
+        run: pnpm exec tsc -p packages/form-builder-core/tsconfig.json --noEmit
+
+      - name: Typecheck core (browser)
+        run: pnpm exec tsc -p packages/form-builder-core/tsconfig.browser.json --noEmit
+
       - name: Build package
         run: pnpm run build
+
+      - name: Check core boundaries
+        run: node scripts/check-core-boundaries.mjs
 
       - name: Run frontend tests
         run: pnpm exec vitest run
@@ -404,6 +413,186 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: playwright-report-${{ matrix.browser }}
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+          if-no-files-found: warn
+
+  octane-smoke:
+    name: Octane Smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup PHP 8.4
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, intl, gd, exif, fileinfo, pdo_sqlite, sqlite3, zip, sodium
+          coverage: none
+          tools: composer:v2
+
+      - name: Get Composer cache directory
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Composer packages
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-php-8.4-composer-${{ hashFiles('composer.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-php-8.4-composer-
+
+      - name: Install Composer dependencies
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Run Octane smoke check
+        run: php scripts/octane-smoke.php
+
+  inertia-v3-compat:
+    name: Inertia v3 Compat Probe (non-blocking)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: '12'
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: pnpm-lock.yaml
+
+      - name: Install baseline dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Probe @inertiajs/vue3 v3 install
+        run: pnpm add -w -D "@inertiajs/vue3@^3.0.0"
+
+      - name: Typecheck against Inertia v3
+        run: pnpm exec vue-tsc --noEmit
+
+      - name: Build package against Inertia v3
+        run: pnpm run build
+
+  a11y-playground:
+    name: A11y Playground (optional)
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Check for playground a11y spec
+        id: spec-check
+        run: |
+          if [ -f e2e/a11y/playground.spec.ts ]; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Skipping a11y-playground: e2e/a11y/playground.spec.ts not present yet."
+          fi
+
+      - name: Setup PHP 8.4
+        if: steps.spec-check.outputs.exists == 'true'
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, intl, gd, exif, fileinfo, pdo_sqlite, sqlite3, zip, sodium
+          coverage: none
+          tools: composer:v2
+
+      - name: Get Composer cache directory
+        if: steps.spec-check.outputs.exists == 'true'
+        id: composer-cache
+        run: echo "dir=$(composer config cache-files-dir)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache Composer packages
+        if: steps.spec-check.outputs.exists == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.composer-cache.outputs.dir }}
+          key: ${{ runner.os }}-php-8.4-composer-${{ hashFiles('composer.lock', 'demo/composer.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-php-8.4-composer-
+
+      - name: Setup pnpm
+        if: steps.spec-check.outputs.exists == 'true'
+        uses: pnpm/action-setup@v4
+        with:
+          version: '12'
+
+      - name: Setup Node.js
+        if: steps.spec-check.outputs.exists == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            demo/pnpm-lock.yaml
+
+      - name: Install root Composer dependencies
+        if: steps.spec-check.outputs.exists == 'true'
+        run: composer install --prefer-dist --no-progress --no-interaction
+
+      - name: Install demo Composer dependencies
+        if: steps.spec-check.outputs.exists == 'true'
+        run: composer --working-dir=demo install --prefer-dist --no-progress --no-interaction
+
+      - name: Install root dependencies
+        if: steps.spec-check.outputs.exists == 'true'
+        run: pnpm install --frozen-lockfile
+
+      - name: Install demo dependencies
+        if: steps.spec-check.outputs.exists == 'true'
+        run: pnpm --dir demo install --frozen-lockfile
+
+      - name: Build demo
+        if: steps.spec-check.outputs.exists == 'true'
+        run: pnpm --dir demo run build
+
+      - name: Install Playwright Chromium
+        if: steps.spec-check.outputs.exists == 'true'
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Run Playwright playground a11y tests
+        if: steps.spec-check.outputs.exists == 'true'
+        run: pnpm exec playwright test --project=chromium e2e/a11y/playground.spec.ts
+
+      - name: Upload Playwright a11y artifacts
+        if: failure() && steps.spec-check.outputs.exists == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report-a11y-playground
           path: |
             playwright-report/
             test-results/
