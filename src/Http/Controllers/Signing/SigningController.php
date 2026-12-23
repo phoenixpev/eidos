@@ -21,10 +21,10 @@ use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\TenantContext;
+use Eidos\Forms\Workflows\Resolvers\AbilityApproverResolver;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
-use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
@@ -416,9 +416,8 @@ final class SigningController
                 return $this->errorResponse(FormErrorCode::Unauthenticated, 'Authentication is required to sign this document.', Response::HTTP_UNAUTHORIZED);
             }
 
-            $userType = $user instanceof Model ? $user->getMorphClass() : $user::class;
-            $userId = (string) $user->getAuthIdentifier();
-            if (! hash_equals($signer->user_type, $userType) || ! hash_equals($signer->user_id, $userId)) {
+            $identity = AbilityApproverResolver::actorIdentity($user);
+            if (! hash_equals($signer->user_type, $identity['type']) || ! hash_equals($signer->user_id, $identity['id'])) {
                 return $this->errorResponse(FormErrorCode::Forbidden, 'You are not authorized to sign as this recipient.', Response::HTTP_FORBIDDEN);
             }
         }

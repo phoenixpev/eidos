@@ -32,7 +32,6 @@ use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
-use Illuminate\Database\Connection;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -108,9 +107,10 @@ final class SubmissionEditController
             return new JsonResponse($props, 200, self::SECURITY_HEADERS);
         }
 
-        return Inertia::render('FormBuilder/Submission/View', $props)
-            ->toResponse($request)
-            ->withHeaders(self::SECURITY_HEADERS);
+        $response = Inertia::render('FormBuilder/Submission/View', $props)->toResponse($request);
+        $response->headers->add(self::SECURITY_HEADERS);
+
+        return $response;
     }
 
     public function edit(Request $request, string $formKey, string $submission): Response
@@ -194,9 +194,10 @@ final class SubmissionEditController
             return new JsonResponse($props, 200, self::SECURITY_HEADERS);
         }
 
-        return Inertia::render($page, $props)
-            ->toResponse($request)
-            ->withHeaders(self::SECURITY_HEADERS);
+        $response = Inertia::render($page, $props)->toResponse($request);
+        $response->headers->add(self::SECURITY_HEADERS);
+
+        return $response;
     }
 
     public function update(Request $request, string $formKey, string $submission): Response
@@ -283,8 +284,8 @@ final class SubmissionEditController
         $newSchemaHash = $archive->ensure($form);
         $now = CarbonImmutable::now('UTC');
 
-        /** @var array{submission: FormSubmission, changes: array<string, array{old: mixed, new: mixed}>, wasChangesRequested: bool} $result */
         try {
+            /** @var array{submission: FormSubmission, changes: array<string, array{old: mixed, new: mixed}>, wasChangesRequested: bool} $result */
             $result = $connection->transaction(function () use (
                 $record,
                 $form,
@@ -326,9 +327,6 @@ final class SubmissionEditController
                 // Preserve untouched canSee(false)/canEdit(false) fields and locked guestEmailField.
                 $mergedPayload = $oldPayload;
                 foreach ($submittedValues as $key => $value) {
-                    if (! is_string($key)) {
-                        continue;
-                    }
                     $mergedPayload[$key] = $value;
                 }
                 foreach ($protectedPaths as $protectedPath) {
@@ -398,7 +396,7 @@ final class SubmissionEditController
             $dispatch = static function () use ($dispatcher, $updated, $changes, $user): void {
                 $dispatcher->dispatch(new SubmissionEdited($updated, $changes, $user));
             };
-            if ($connection instanceof Connection && $connection->transactionLevel() > 0) {
+            if ($connection->transactionLevel() > 0) {
                 $connection->afterCommit($dispatch);
             } else {
                 $dispatch();
@@ -594,7 +592,14 @@ final class SubmissionEditController
      */
     private function resolveAllowedEditStatuses(AbstractForm $form): array
     {
-        $config = $form->getConfig();
+        return $this->resolveAllowedEditStatusesFromConfig($form->getConfig());
+    }
+
+    /**
+     * @return list<string>
+     */
+    private function resolveAllowedEditStatusesFromConfig(object $config): array
+    {
         if (method_exists($config, 'getEditWindowStatuses')) {
             $raw = $config->getEditWindowStatuses();
             if (is_array($raw) && $raw !== []) {
@@ -615,7 +620,11 @@ final class SubmissionEditController
 
     private function resolveEditPage(AbstractForm $form): string
     {
-        $config = $form->getConfig();
+        return $this->resolveEditPageFromConfig($form->getConfig());
+    }
+
+    private function resolveEditPageFromConfig(object $config): string
+    {
         if (method_exists($config, 'getEditPage')) {
             $page = $config->getEditPage();
             if (is_string($page) && trim($page) !== '') {
@@ -628,7 +637,11 @@ final class SubmissionEditController
 
     private function resolveWorkflow(AbstractForm $form): ?SubmissionWorkflow
     {
-        $config = $form->getConfig();
+        return $this->resolveWorkflowFromConfig($form->getConfig());
+    }
+
+    private function resolveWorkflowFromConfig(object $config): ?SubmissionWorkflow
+    {
         if (method_exists($config, 'getWorkflow')) {
             $workflow = $config->getWorkflow();
 

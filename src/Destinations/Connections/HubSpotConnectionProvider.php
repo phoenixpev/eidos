@@ -223,7 +223,7 @@ final class HubSpotConnectionProvider implements ConnectionProviderContract
         }
 
         $meta = [];
-        if (is_array($data) && isset($data['hub_id']) && (is_int($data['hub_id']) || is_string($data['hub_id']))) {
+        if (isset($data['hub_id']) && (is_int($data['hub_id']) || is_string($data['hub_id']))) {
             $meta['hub_id'] = (string) $data['hub_id'];
         }
 
@@ -343,7 +343,7 @@ final class HubSpotConnectionProvider implements ConnectionProviderContract
         }
 
         $connection->access_token = $accessToken;
-        if (is_array($data) && is_string($data['refresh_token'] ?? null) && $data['refresh_token'] !== '') {
+        if (is_string($data['refresh_token'] ?? null) && $data['refresh_token'] !== '') {
             $connection->refresh_token = $data['refresh_token'];
         }
         $connection->token_expires_at = CarbonImmutable::now('UTC')->addSeconds($expiresIn);

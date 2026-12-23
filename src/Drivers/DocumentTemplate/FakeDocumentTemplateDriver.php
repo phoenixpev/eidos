@@ -19,7 +19,7 @@ final class FakeDocumentTemplateDriver implements DocumentTemplateDriverContract
      */
     public function fakeFields(string $templateKey, array $fields): void
     {
-        $this->inspectedFields[$templateKey] = array_values($fields);
+        $this->inspectedFields[$templateKey] = $fields;
     }
 
     public function reset(): void

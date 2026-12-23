@@ -211,13 +211,11 @@ final readonly class EditGrant
         }
 
         $rawVersion = $providedVersion ?? $request->query('v');
-        if (! is_string($rawVersion) && ! is_int($rawVersion)) {
+        if (! is_string($rawVersion)) {
             return false;
         }
 
-        $version = (string) $rawVersion;
-
-        return hash_equals((string) $submission->edit_token_version, $version);
+        return hash_equals((string) $submission->edit_token_version, $rawVersion);
     }
 
     public static function isAuthenticatedOwner(FormSubmission $submission, ?Authenticatable $user): bool

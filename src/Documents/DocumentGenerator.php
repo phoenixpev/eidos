@@ -445,13 +445,8 @@ final class DocumentGenerator
 
     public function resolveTemplate(AbstractForm $form, string $templateKey): ?DocumentTemplate
     {
-        $config = $form->getConfig();
-        if (! method_exists($config, 'getDocuments')) {
-            return null;
-        }
-
-        $docs = $config->getDocuments();
-        if (! is_array($docs)) {
+        $docs = $this->resolveDocumentsConfig($form->getConfig());
+        if ($docs === null) {
             return null;
         }
 
@@ -462,6 +457,20 @@ final class DocumentGenerator
         }
 
         return null;
+    }
+
+    /**
+     * @return array<array-key, mixed>|null
+     */
+    private function resolveDocumentsConfig(object $config): ?array
+    {
+        if (! method_exists($config, 'getDocuments')) {
+            return null;
+        }
+
+        $docs = $config->getDocuments();
+
+        return is_array($docs) ? $docs : null;
     }
 
     public function resolveOutputPath(DocumentTemplate $template, FormSubmission $submission, int $revision, string $format): string

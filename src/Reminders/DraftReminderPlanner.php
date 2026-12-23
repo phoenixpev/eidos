@@ -443,7 +443,7 @@ final class DraftReminderPlanner
                 $mailable = new DraftReminderMail(
                     formLabel: $formLabel,
                     resumeUrl: $resumeUrl,
-                    expiresAt: $guestResume?->expires_at ?? $this->parseUtc(property_exists($row, 'expires_at') ? $row->expires_at : null),
+                    expiresAt: $guestResume !== null ? $guestResume->expires_at : $this->parseUtc(property_exists($row, 'expires_at') ? $row->expires_at : null),
                     clientTimezone: $effectiveTimezone,
                     formKey: $formKey,
                     subject: $subject,
@@ -499,6 +499,9 @@ final class DraftReminderPlanner
         }
     }
 
+    /**
+     * @return 'skipped'
+     */
     private function recordSkip(
         ?string $tenantId,
         string $formKey,
@@ -684,25 +687,18 @@ final class DraftReminderPlanner
     private function resolveFormsWithReminders(): array
     {
         $forms = [];
-        $registered = method_exists($this->registry, 'all') ? $this->registry->all() : [];
-        if (! is_array($registered)) {
-            return [];
-        }
+        $registered = $this->registry->all();
 
         foreach ($registered as $formKey => $formClass) {
-            if (! is_string($formKey) || ! is_string($formClass) || ! class_exists($formClass)) {
+            if (! class_exists($formClass)) {
                 continue;
             }
 
             try {
                 $form = $this->registry->resolve($formKey);
                 $config = $form->getConfig();
-                if (! method_exists($config, 'getDraftReminders')) {
-                    continue;
-                }
-
-                $reminderConfig = $config->getDraftReminders();
-                if (! $reminderConfig instanceof DraftReminders) {
+                $reminderConfig = $this->resolveDraftRemindersConfig($config);
+                if ($reminderConfig === null) {
                     continue;
                 }
 
@@ -714,6 +710,17 @@ final class DraftReminderPlanner
         }
 
         return $forms;
+    }
+
+    private function resolveDraftRemindersConfig(object $config): ?DraftReminders
+    {
+        if (! method_exists($config, 'getDraftReminders')) {
+            return null;
+        }
+
+        $reminderConfig = $config->getDraftReminders();
+
+        return $reminderConfig instanceof DraftReminders ? $reminderConfig : null;
     }
 
     /**
@@ -807,13 +814,17 @@ final class DraftReminderPlanner
 
     private function isFormClosed(AbstractForm $form): bool
     {
-        $config = $form->getConfig();
+        return $this->isConfigClosed($form->getConfig());
+    }
+
+    private function isConfigClosed(object $config): bool
+    {
         if (! method_exists($config, 'getAvailability')) {
             return false;
         }
 
         $availability = $config->getAvailability();
-        if ($availability === null || ! method_exists($availability, 'isOpen')) {
+        if (! is_object($availability) || ! method_exists($availability, 'isOpen')) {
             return false;
         }
 

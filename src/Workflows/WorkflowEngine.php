@@ -514,9 +514,7 @@ final class WorkflowEngine
             return null;
         }
 
-        $interval = CarbonInterval::createFromDateString($trimmed);
-
-        return $interval instanceof CarbonInterval ? $interval : null;
+        return CarbonInterval::createFromDateString($trimmed);
     }
 
     /**
@@ -769,9 +767,6 @@ final class WorkflowEngine
         if ($rawCandidates !== null) {
             $seen = [];
             foreach ($rawCandidates as $candidate) {
-                if (! $candidate instanceof Authenticatable) {
-                    continue;
-                }
                 $identity = AbilityApproverResolver::actorIdentity($candidate);
                 if ($identity['id'] === '') {
                     continue;

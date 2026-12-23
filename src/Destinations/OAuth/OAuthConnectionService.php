@@ -45,6 +45,7 @@ final class OAuthConnectionService
      * @return array{redirect_url: string, expires_at: string}
      *
      * @throws FormBuilderException
+     * @throws \InvalidArgumentException
      */
     public function startAuthorization(
         string $driver,

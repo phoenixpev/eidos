@@ -43,9 +43,7 @@ final readonly class CallbackApproverResolver implements ApproverResolverContrac
         $resolved = ($this->callback)($submission);
         $list = [];
         foreach ($resolved as $candidate) {
-            if ($candidate instanceof Authenticatable) {
-                $list[] = $candidate;
-            }
+            $list[] = $candidate;
         }
 
         return $list;

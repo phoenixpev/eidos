@@ -67,7 +67,7 @@ final class CheckSlaCommand extends Command
 
         $query->chunkById($chunk, function (Collection $submissions) use ($registry, $events, $now, $table, &$breachedCount): void {
             foreach ($submissions as $submission) {
-                if (! $submission instanceof FormSubmission || $submission->stage_due_at === null) {
+                if ($submission->stage_due_at === null) {
                     continue;
                 }
 
@@ -145,13 +145,8 @@ final class CheckSlaCommand extends Command
         }
 
         try {
-            $config = $registry->resolve($submission->form_key)->getConfig();
-            if (! method_exists($config, 'getWorkflow')) {
-                return;
-            }
-
-            $workflow = $config->getWorkflow();
-            if (! $workflow instanceof SubmissionWorkflow) {
+            $workflow = $this->resolveWorkflow($registry->resolve($submission->form_key)->getConfig());
+            if ($workflow === null) {
                 return;
             }
 
@@ -172,5 +167,16 @@ final class CheckSlaCommand extends Command
                 // Never abort batch processing on logging failure.
             }
         }
+    }
+
+    private function resolveWorkflow(object $config): ?SubmissionWorkflow
+    {
+        if (! method_exists($config, 'getWorkflow')) {
+            return null;
+        }
+
+        $workflow = $config->getWorkflow();
+
+        return $workflow instanceof SubmissionWorkflow ? $workflow : null;
     }
 }

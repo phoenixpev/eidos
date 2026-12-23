@@ -39,6 +39,7 @@ use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\KeyDerivation;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\TenantContext;
+use Eidos\Forms\Workflows\Resolvers\AbilityApproverResolver;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Auth\Authenticatable;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
@@ -626,13 +627,15 @@ final class EnvelopeService
                 meta: ['content_hash' => $lockedEnvelope->content_hash],
             );
 
-            $allSigners = FormSigningSigner::query()
-                ->withoutTenantScope()
-                ->where('envelope_id', $lockedEnvelope->id)
-                ->orderBy('order')
-                ->orderBy('id')
-                ->get()
-                ->all();
+            $allSigners = array_values(
+                FormSigningSigner::query()
+                    ->withoutTenantScope()
+                    ->where('envelope_id', $lockedEnvelope->id)
+                    ->orderBy('order')
+                    ->orderBy('id')
+                    ->get()
+                    ->all(),
+            );
 
             $advance = $this->advanceEnvelopeLocked($lockedEnvelope, $allSigners, $now);
 
@@ -1163,7 +1166,7 @@ final class EnvelopeService
                 continue;
             }
 
-            if ($this->suppressions->isHashSuppressed(SuppressionList::hashEmail($email), FormNotificationLog::CATEGORY_TRANSACTIONAL, $form?->id(), $envelope->tenant_id)) {
+            if ($this->suppressions->isHashSuppressed(SuppressionList::hashEmail($email), FormNotificationLog::CATEGORY_TRANSACTIONAL, $form->id(), $envelope->tenant_id)) {
                 continue;
             }
 
@@ -1317,9 +1320,8 @@ final class EnvelopeService
             if (! $user instanceof Authenticatable) {
                 throw new FormBuilderException('Authentication is required for this signer role.', FormErrorCode::Unauthenticated->value, 401);
             }
-            $userType = $user instanceof Model ? $user->getMorphClass() : $user::class;
-            $userId = (string) $user->getAuthIdentifier();
-            if (! hash_equals($lockedSigner->user_type, $userType) || ! hash_equals($lockedSigner->user_id, $userId)) {
+            $identity = AbilityApproverResolver::actorIdentity($user);
+            if (! hash_equals($lockedSigner->user_type, $identity['type']) || ! hash_equals($lockedSigner->user_id, $identity['id'])) {
                 throw new FormBuilderException('You are not authorized to sign as this recipient.', FormErrorCode::Forbidden->value, 403);
             }
         }
@@ -1570,14 +1572,9 @@ final class EnvelopeService
 
     public function resolveEnvelopeDefinition(AbstractForm $form, string $envelopeKey): ?SigningEnvelope
     {
-        $config = $form->getConfig();
-        if (! method_exists($config, 'getSigningEnvelopes')) {
-            return null;
-        }
-
         $baseKey = FormSigningEnvelope::stripClosedSuffix($envelopeKey);
-        $envelopes = $config->getSigningEnvelopes();
-        if (! is_array($envelopes)) {
+        $envelopes = $this->resolveSigningEnvelopesConfig($form->getConfig());
+        if ($envelopes === null) {
             return null;
         }
 
@@ -1588,6 +1585,20 @@ final class EnvelopeService
         }
 
         return null;
+    }
+
+    /**
+     * @return array<array-key, mixed>|null
+     */
+    private function resolveSigningEnvelopesConfig(object $config): ?array
+    {
+        if (! method_exists($config, 'getSigningEnvelopes')) {
+            return null;
+        }
+
+        $envelopes = $config->getSigningEnvelopes();
+
+        return is_array($envelopes) ? $envelopes : null;
     }
 
     /**
@@ -1619,10 +1630,10 @@ final class EnvelopeService
                 continue;
             }
 
-            if (method_exists($node, 'getSignerRole') && method_exists($node, 'getName')) {
+            if (method_exists($node, 'getSignerRole')) {
                 $role = $node->getSignerRole();
                 $name = $node->getName();
-                if (is_string($role) && $role !== '' && is_string($name) && $name !== '') {
+                if (is_string($role) && $role !== '' && $name !== '') {
                     $paths[] = CapabilityAllowlistCollector::joinPath($prefix, $name);
                 }
             }

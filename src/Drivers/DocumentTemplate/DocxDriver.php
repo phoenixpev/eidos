@@ -124,10 +124,10 @@ final class DocxDriver implements DocumentTemplateDriverContract
                 }
 
                 $imageOptions = ['path' => $imagePath];
-                if (isset($spec['width']) && is_int($spec['width']) && $spec['width'] > 0) {
+                if (isset($spec['width']) && $spec['width'] > 0) {
                     $imageOptions['width'] = $spec['width'];
                 }
-                if (isset($spec['height']) && is_int($spec['height']) && $spec['height'] > 0) {
+                if (isset($spec['height']) && $spec['height'] > 0) {
                     $imageOptions['height'] = $spec['height'];
                 }
                 if (isset($imageOptions['width']) && ! isset($imageOptions['height'])) {
@@ -195,8 +195,8 @@ final class DocxDriver implements DocumentTemplateDriverContract
                     throw new FormBuilderException('Unable to inspect DOCX archive entry metadata.', 'unsupported_document_type', 422);
                 }
 
-                $name = $stat['name'] ?? '';
-                if (! is_string($name) || $name === '' || str_contains($name, "\0") || str_contains($name, '\\') || str_starts_with($name, '/') || str_contains($name, '..')) {
+                $name = $stat['name'];
+                if ($name === '' || str_contains($name, "\0") || str_contains($name, '\\') || str_starts_with($name, '/') || str_contains($name, '..')) {
                     throw new FormBuilderException('DOCX template contains an unsafe archive entry path.', 'unsupported_document_type', 422);
                 }
 
@@ -210,8 +210,8 @@ final class DocxDriver implements DocumentTemplateDriverContract
                     throw new FormBuilderException('DOCX templates containing macros or ActiveX objects are forbidden.', 'unsupported_document_type', 422);
                 }
 
-                $size = $stat['size'] ?? 0;
-                $compSize = $stat['comp_size'] ?? 0;
+                $size = $stat['size'];
+                $compSize = $stat['comp_size'];
                 if ($size > self::MAX_SINGLE_ENTRY_BYTES) {
                     throw new FormBuilderException('DOCX template entry exceeds maximum uncompressed size.', 'document_too_large', 413);
                 }
@@ -304,7 +304,20 @@ final class DocxDriver implements DocumentTemplateDriverContract
         // Critical XSS/XML-injection guard: always escape substituted answer strings inside DOCX XML.
         $escapingToggle(true);
 
-        return (new ReflectionClass(self::TEMPLATE_PROCESSOR_CLASS))->newInstance($docxPath);
+        return $this->instantiateClass(self::TEMPLATE_PROCESSOR_CLASS, $docxPath);
+    }
+
+    private function instantiateClass(string $className, mixed ...$args): object
+    {
+        if (! class_exists($className)) {
+            throw new FormBuilderException(
+                "Required class [{$className}] is not available.",
+                'document_driver_unavailable',
+                501,
+            );
+        }
+
+        return (new ReflectionClass($className))->newInstance(...$args);
     }
 
     /**

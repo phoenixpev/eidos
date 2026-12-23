@@ -7,6 +7,7 @@ namespace Eidos\Forms\Http\Controllers\Inbox;
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Models\FormSubmissionTransition;
 use Eidos\Forms\Policies\FormSubmissionPolicy;
@@ -122,9 +123,10 @@ final class InboxSubmissionController
             return new JsonResponse($payload, 200, self::SECURITY_HEADERS);
         }
 
-        return Inertia::render('FormBuilder/Inbox/Show', $payload)
-            ->toResponse($request)
-            ->withHeaders(self::SECURITY_HEADERS);
+        $response = Inertia::render('FormBuilder/Inbox/Show', $payload)->toResponse($request);
+        $response->headers->add(self::SECURITY_HEADERS);
+
+        return $response;
     }
 
     public function editLink(Request $request, string $formKey, string $submission): JsonResponse
@@ -254,13 +256,17 @@ final class InboxSubmissionController
         return $record instanceof FormSubmission ? $record : null;
     }
 
-    private function resolveWorkflow(?\Eidos\Forms\Forms\AbstractForm $form): ?SubmissionWorkflow
+    private function resolveWorkflow(?AbstractForm $form): ?SubmissionWorkflow
     {
         if ($form === null) {
             return null;
         }
 
-        $config = $form->getConfig();
+        return $this->resolveWorkflowFromConfig($form->getConfig());
+    }
+
+    private function resolveWorkflowFromConfig(object $config): ?SubmissionWorkflow
+    {
         if (method_exists($config, 'getWorkflow')) {
             $workflow = $config->getWorkflow();
 

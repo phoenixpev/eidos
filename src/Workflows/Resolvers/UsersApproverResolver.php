@@ -32,9 +32,7 @@ final readonly class UsersApproverResolver implements ApproverResolverContract
         $this->resolver = null;
         $list = [];
         foreach ($users as $user) {
-            if ($user instanceof Authenticatable) {
-                $list[] = $user;
-            }
+            $list[] = $user;
         }
         $this->users = $list;
     }
@@ -68,9 +66,7 @@ final readonly class UsersApproverResolver implements ApproverResolverContract
         $resolved = ($this->resolver)($submission);
         $list = [];
         foreach ($resolved as $user) {
-            if ($user instanceof Authenticatable) {
-                $list[] = $user;
-            }
+            $list[] = $user;
         }
 
         return $list;

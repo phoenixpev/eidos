@@ -10,6 +10,7 @@ use Eidos\Forms\Events\Submissions\SubmissionExportRequested;
 use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Jobs\ExportSubmissionsJob;
 use Eidos\Forms\Models\FormSubmissionExport;
 use Eidos\Forms\Policies\FormSubmissionPolicy;
@@ -306,7 +307,7 @@ final class InboxExportController
      */
     private function buildQuery(
         string $formKey,
-        ?\Eidos\Forms\Forms\AbstractForm $form,
+        ?AbstractForm $form,
         ?string $tenantId,
         array $filters,
         Authenticatable $user,

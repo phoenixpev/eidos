@@ -93,9 +93,10 @@ final class SubmissionLookupController
             return new JsonResponse($props, 200, self::SECURITY_HEADERS);
         }
 
-        return Inertia::render('FormBuilder/Submission/Lookup', $props)
-            ->toResponse($request)
-            ->withHeaders(self::SECURITY_HEADERS);
+        $response = Inertia::render('FormBuilder/Submission/Lookup', $props)->toResponse($request);
+        $response->headers->add(self::SECURITY_HEADERS);
+
+        return $response;
     }
 
     /**
@@ -153,7 +154,10 @@ final class SubmissionLookupController
         $dummyHash = hash_hmac('sha256', 'type:guest_email:__miss__', $blindKey);
 
         if ($normalizedRef === '' || $normalizedEmail === '') {
-            hash_equals($dummyHash, $providedHash);
+            // Constant-time dummy comparison to avoid email-lookup timing oracle.
+            if (hash_equals($dummyHash, $providedHash)) {
+                return;
+            }
 
             return;
         }
@@ -171,7 +175,10 @@ final class SubmissionLookupController
 
         $submission = $query->first();
         if (! $submission instanceof FormSubmission) {
-            hash_equals($dummyHash, $providedHash);
+            // Constant-time dummy comparison to avoid email-lookup timing oracle.
+            if (hash_equals($dummyHash, $providedHash)) {
+                return;
+            }
 
             return;
         }
@@ -228,7 +235,7 @@ final class SubmissionLookupController
 
         $spec = is_string($rawSpec) ? trim($rawSpec) : '3,60';
         $parts = explode(',', $spec);
-        $maxAttempts = isset($parts[0]) && is_numeric(trim($parts[0])) ? max(1, (int) trim($parts[0])) : 3;
+        $maxAttempts = is_numeric(trim($parts[0])) ? max(1, (int) trim($parts[0])) : 3;
         $decayMinutes = isset($parts[1]) && is_numeric(trim($parts[1])) ? max(1, (int) trim($parts[1])) : 60;
 
         $limiter = $this->container->make(RateLimiter::class);

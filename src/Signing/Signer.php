@@ -179,15 +179,15 @@ final class Signer
     {
         $submitter = $submission->submitter;
         if ($submitter instanceof Authenticatable) {
-            $email = $submitter instanceof Model ? $submitter->getAttribute('email') : null;
-            $name = $submitter instanceof Model ? $submitter->getAttribute('name') : null;
+            $email = $submitter->getAttribute('email');
+            $name = $submitter->getAttribute('name');
             if (is_string($email) && filter_var(trim($email), FILTER_VALIDATE_EMAIL) !== false) {
                 $authId = $submitter->getAuthIdentifier();
 
                 return new SignerIdentity(
                     name: is_string($name) && trim($name) !== '' ? trim($name) : trim($email),
                     email: trim($email),
-                    userType: $submitter instanceof Model ? $submitter->getMorphClass() : $submitter::class,
+                    userType: $submitter->getMorphClass(),
                     userId: $authId !== null ? (string) $authId : null,
                 );
             }
@@ -226,7 +226,7 @@ final class Signer
         return new SignerIdentity(
             name: is_string($name) && trim($name) !== '' ? trim($name) : trim($email),
             email: trim($email),
-            userType: $user instanceof Model ? $user->getMorphClass() : $user::class,
+            userType: $user->getMorphClass(),
             userId: $authId !== null ? (string) $authId : null,
         );
     }

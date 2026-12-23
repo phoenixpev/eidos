@@ -196,17 +196,21 @@ final class FormSubmissionPolicy
                 return null;
             }
 
-            $config = $registry->resolve($formKey)->getConfig();
-            if (method_exists($config, 'getInboxAbility')) {
-                $ability = $config->getInboxAbility();
-
-                return is_string($ability) && trim($ability) !== '' ? trim($ability) : null;
-            }
+            return $this->readFormInboxAbility($registry->resolve($formKey)->getConfig());
         } catch (Throwable) {
             return null;
         }
+    }
 
-        return null;
+    private function readFormInboxAbility(object $config): ?string
+    {
+        if (! method_exists($config, 'getInboxAbility')) {
+            return null;
+        }
+
+        $ability = $config->getInboxAbility();
+
+        return is_string($ability) && trim($ability) !== '' ? trim($ability) : null;
     }
 
     private function readStringConfig(string $key, string $default): string

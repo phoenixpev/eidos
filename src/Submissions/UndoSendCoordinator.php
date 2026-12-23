@@ -18,6 +18,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\Connection;
 use Illuminate\Database\ConnectionResolverInterface;
+use Illuminate\Database\Query\Builder;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -209,7 +210,7 @@ final class UndoSendCoordinator
             );
 
             $transitionsTable = $this->transitionsTableName();
-            if ($connection->getSchemaBuilder()->hasTable($transitionsTable)) {
+            if ($connection instanceof Connection && $connection->getSchemaBuilder()->hasTable($transitionsTable)) {
                 $transition = new FormSubmissionTransition;
                 $transition->fill([
                     'tenant_id' => $submission->tenant_id,
@@ -414,7 +415,7 @@ final class UndoSendCoordinator
         $dispatch();
     }
 
-    private function applyTenantScope(\Illuminate\Database\Query\Builder $query, ?string $tenantId): \Illuminate\Database\Query\Builder
+    private function applyTenantScope(Builder $query, ?string $tenantId): Builder
     {
         $normalized = TenantContext::normalize($tenantId);
 

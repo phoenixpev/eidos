@@ -224,7 +224,7 @@ final class DraftReminders
         }
 
         $parsed = CarbonInterval::fromString($trimmed);
-        if (! $parsed instanceof CarbonInterval || $parsed->totalSeconds <= 0) {
+        if ($parsed->totalSeconds <= 0) {
             throw new InvalidArgumentException("Invalid reminder interval [{$interval}].");
         }
 
