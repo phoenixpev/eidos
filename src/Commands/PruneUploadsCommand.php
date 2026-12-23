@@ -7,15 +7,20 @@ namespace Eidos\Forms\Commands;
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Contracts\TempUploadRepositoryContract;
 use Eidos\Forms\Enums\TempUploadStatus;
+use Eidos\Forms\Models\FormUploadSession;
 use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Persistence\TempUploadLedger;
 use Eidos\Forms\Persistence\TempUploadStore;
+use Eidos\Forms\Uploads\ResumableUploadManager;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Builder as EloquentBuilder;
 use Illuminate\Database\Query\Builder as QueryBuilder;
+use Illuminate\Database\QueryException;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
+use PDOException;
 use Throwable;
 
 final class PruneUploadsCommand extends Command
@@ -43,8 +48,11 @@ final class PruneUploadsCommand extends Command
 
     protected $description = 'Prune expired temporary Eidos form uploads, ledger records, and expired quarantine objects';
 
-    public function handle(TempUploadStore $uploads, ConfigRepository $config): int
-    {
+    public function handle(
+        TempUploadStore $uploads,
+        ConfigRepository $config,
+        ?ResumableUploadManager $resumableUploads = null,
+    ): int {
         $rawHours = $this->option('hours');
         $hours = null;
 
@@ -65,10 +73,10 @@ final class PruneUploadsCommand extends Command
         $deleted = $uploads->pruneExpired($hours);
         $this->info("Pruned {$deleted} expired temporary upload(s).");
 
+        $now = CarbonImmutable::now('UTC');
         $failedQuarantineDeletes = 0;
         $ledger = $uploads->getLedger();
         if ($ledger !== null && $ledger->isAvailable()) {
-            $now = CarbonImmutable::now('UTC');
             $this->deleteExpiredLedgerObjects($ledger, $now);
             $ledgerExpired = $ledger->pruneExpired($now);
 
@@ -91,7 +99,22 @@ final class PruneUploadsCommand extends Command
             }
         }
 
-        return $failedQuarantineDeletes === 0 ? self::SUCCESS : self::FAILURE;
+        $failedSessionExpirations = 0;
+        if ($this->hasUploadSessionsTable()) {
+            $manager = $resumableUploads ?? $this->resolveResumableUploadManager();
+            $sessionResult = $manager->expireSessions($now);
+            $failedSessionExpirations = $sessionResult['failed'];
+
+            if ($sessionResult['expired'] > 0) {
+                $this->info("Expired {$sessionResult['expired']} resumable upload session(s).");
+            }
+
+            if ($failedSessionExpirations > 0) {
+                $this->warn("Failed to expire {$failedSessionExpirations} resumable upload session(s).");
+            }
+        }
+
+        return ($failedQuarantineDeletes === 0 && $failedSessionExpirations === 0) ? self::SUCCESS : self::FAILURE;
     }
 
     private function deleteExpiredLedgerObjects(TempUploadRepositoryContract $ledger, CarbonImmutable $now): void
@@ -279,5 +302,23 @@ final class PruneUploadsCommand extends Command
         }
 
         return $model->newQuery();
+    }
+
+    private function hasUploadSessionsTable(): bool
+    {
+        try {
+            return Schema::hasTable(FormUploadSession::configuredTable());
+        } catch (QueryException|PDOException) {
+            return false;
+        }
+    }
+
+    private function resolveResumableUploadManager(): ResumableUploadManager
+    {
+        if ($this->laravel->bound(ResumableUploadManager::class)) {
+            return $this->laravel->make(ResumableUploadManager::class);
+        }
+
+        return new ResumableUploadManager($this->laravel);
     }
 }
