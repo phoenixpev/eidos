@@ -259,12 +259,14 @@ class MorphToSelect extends AbstractField
                 return;
             }
 
+            $rawTenantId = $context['tenantId'] ?? $context['tenant_id'] ?? null;
+
             $optionContext = new OptionContext(
                 formId: isset($context['formId']) && is_string($context['formId']) ? $context['formId'] : null,
                 fieldPath: isset($context['path']) && is_string($context['path']) ? $context['path'] : $this->getPath(),
                 ownerKey: isset($context['ownerKey']) && is_string($context['ownerKey']) ? $context['ownerKey'] : null,
                 subjectId: isset($context['subjectId']) && (is_int($context['subjectId']) || is_string($context['subjectId'])) ? $context['subjectId'] : null,
-                tenantId: isset($context['tenantId']) && (is_int($context['tenantId']) || is_string($context['tenantId'])) ? $context['tenantId'] : null,
+                tenantId: is_int($rawTenantId) || is_string($rawTenantId) ? $rawTenantId : null,
                 user: isset($context['user']) && $context['user'] instanceof Authenticatable ? $context['user'] : null,
                 locale: isset($context['locale']) && is_string($context['locale']) ? $context['locale'] : null,
             );

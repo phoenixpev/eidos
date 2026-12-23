@@ -12,6 +12,7 @@ use Eidos\Forms\Enums\PhoneNumberType;
 use Eidos\Forms\Enums\PiiCategory;
 use Eidos\Forms\Phone\PhoneNumberNormalizer;
 use Eidos\Forms\Support\NormalizationContext;
+use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\WireNormalizationFailure;
 use Eidos\Forms\Validation\Rules\Phone;
 use Illuminate\Http\Request;
@@ -193,7 +194,7 @@ class PhoneInput extends AbstractField implements ContextualNormalizesWireValue,
     public function resolveDefaultCountry(array $state = [], array $context = []): ?string
     {
         if ($this->defaultCountryFrom !== null) {
-            $raw = $state[$this->defaultCountryFrom] ?? null;
+            $raw = PathResolver::get($state, $this->defaultCountryFrom);
             if (is_string($raw) && PhoneNumberNormalizer::isIsoAlpha2($raw)) {
                 return strtoupper($raw);
             }

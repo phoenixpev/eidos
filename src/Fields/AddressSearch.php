@@ -210,16 +210,20 @@ class AddressSearch extends AbstractField
     {
         $formKey = isset($context['formId']) && is_string($context['formId']) ? $context['formId'] : '';
         $fieldPath = isset($context['path']) && is_string($context['path']) ? $context['path'] : $this->getPath();
-        $prefix = 'form-builder';
-        try {
-            if (function_exists('config')) {
-                $configured = config('form-builder.route_prefix', 'form-builder');
-                if (is_string($configured) && trim($configured, '/') !== '') {
-                    $prefix = trim($configured, '/');
+        $prefix = '_form-builder';
+        if (isset($context['routePrefix']) && is_string($context['routePrefix']) && trim($context['routePrefix'], '/') !== '') {
+            $prefix = trim($context['routePrefix'], '/');
+        } else {
+            try {
+                if (function_exists('config')) {
+                    $configured = config('form-builder.route_prefix', '_form-builder');
+                    if (is_string($configured) && trim($configured, '/') !== '') {
+                        $prefix = trim($configured, '/');
+                    }
                 }
+            } catch (\Throwable) {
+                // Ignore outside Laravel container.
             }
-        } catch (\Throwable) {
-            // Ignore outside Laravel container.
         }
 
         $baseUrl = $formKey !== '' && $fieldPath !== ''
