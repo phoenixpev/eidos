@@ -11,7 +11,6 @@ import {
     MAX_HISTORY_SIZE,
     annotatorPluginComponents,
     useImageAnnotator,
-    type AnnotatedImageWire,
     type AnnotationLayer,
     type ImageAnnotationMeta,
 } from '@/plugins/annotator';
@@ -524,6 +523,61 @@ describe('resumable upload plugin', () => {
 
         unmount();
     });
+
+    it('preserves stored blob on metadata-only put updates and clears when blob is null', async () => {
+        const store = createUploadIndexedDbStore({ indexedDb: null });
+        const file = new File(['hello'], 'clip.mp4', { type: 'video/mp4' });
+        const key = store.buildKey('form-a', 'video', 'fp-1');
+
+        await store.put({
+            key,
+            protocol: 'tus',
+            id: 'u-blob',
+            uploadUrl: '/tus/u-blob',
+            fieldPath: 'video',
+            formKey: 'form-a',
+            fingerprint: 'fp-1',
+            createdAt: '2026-12-23T00:00:00Z',
+            filename: file.name,
+            size: file.size,
+            lastPercent: 0,
+            blob: file,
+        });
+
+        await store.put({
+            key,
+            protocol: 'tus',
+            id: 'u-blob',
+            uploadUrl: '/tus/u-blob',
+            fieldPath: 'video',
+            formKey: 'form-a',
+            fingerprint: 'fp-1',
+            createdAt: '2026-12-23T00:00:00Z',
+            filename: file.name,
+            size: file.size,
+            lastPercent: 50,
+        });
+
+        expect((await store.get(key))?.blob).toBe(file);
+        expect((await store.get(key))?.lastPercent).toBe(50);
+
+        await store.put({
+            key,
+            protocol: 'tus',
+            id: 'u-blob',
+            uploadUrl: '/tus/u-blob',
+            fieldPath: 'video',
+            formKey: 'form-a',
+            fingerprint: 'fp-1',
+            createdAt: '2026-12-23T00:00:00Z',
+            filename: file.name,
+            size: file.size,
+            lastPercent: 75,
+            blob: null,
+        });
+
+        expect((await store.get(key))?.blob).toBeNull();
+    });
 });
 
 describe('media capture plugin', () => {
@@ -1007,10 +1061,11 @@ describe('image annotator plugin', () => {
 
         const savedEvents = wrapper.emitted('save');
         expect(savedEvents).toBeDefined();
-        const savedPayload = savedEvents?.[0]?.[0] as AnnotatedImageWire;
-        expect(savedPayload.original).toBe('tmp_1.sig');
-        expect(savedPayload.layer?.shapes).toHaveLength(2);
-        const savedArrow = savedPayload.layer?.shapes[0];
+        const savedPayload = savedEvents?.[0]?.[0];
+        expect(savedPayload).toBeDefined();
+        expect(savedPayload?.token).toBe('tmp_1.sig');
+        expect(savedPayload?.annotation?.shapes).toHaveLength(2);
+        const savedArrow = savedPayload?.annotation?.shapes[0];
         expect(savedArrow?.type).toBe('arrow');
         if (savedArrow?.type === 'arrow') {
             expect(savedArrow.points).toEqual([110, 120, 410, 320]);

@@ -547,29 +547,114 @@ describe('Wave 4E E07 isolated field plugins', () => {
             });
 
             const host = document.createElement('div');
-            await ctrl.mountElement(host);
-            expect(ctrl.status.value).toBe('ready');
+            document.body.appendChild(host);
+            try {
+                await ctrl.mountElement(host);
+                expect(ctrl.status.value).toBe('ready');
 
-            const interceptor = interceptorRef.value;
-            expect(interceptor).toBeTruthy();
-            const result = await interceptor?.();
-            expect(result).toBeUndefined();
-            expect(callOrder).toEqual(['validate', 'elements.submit', 'intent', 'confirmPayment']);
-            expect(emittedValues[emittedValues.length - 1]).toEqual({
-                paymentId: '01PAYID',
-                intentId: 'pi_123',
+                const interceptor = interceptorRef.value;
+                expect(interceptor).toBeTruthy();
+                const result = await interceptor?.();
+                expect(result).toBeUndefined();
+                expect(callOrder).toEqual(['validate', 'elements.submit', 'intent', 'confirmPayment']);
+                expect(emittedValues[emittedValues.length - 1]).toEqual({
+                    paymentId: '01PAYID',
+                    intentId: 'pi_123',
+                });
+                expect(ctrl.status.value).toBe('succeeded');
+
+                // Failure focuses element and sets failed state
+                confirmShouldFail = true;
+                const failResult = await interceptor?.();
+                expect(failResult).toBe('abort');
+                expect(ctrl.status.value).toBe('failed');
+                expect(focusSpy).toHaveBeenCalledTimes(1);
+                expect(ctrl.announcement.value).toContain('Your card was declined.');
+            } finally {
+                ctrl.dispose();
+                host.remove();
+            }
+        });
+
+        it('prefers intent response returnUrl over config returnUrl in confirmPayment', async () => {
+            let serverReturnUrl: string | null = '/server-return';
+            const confirmPaymentSpy = vi.fn<StripeInstanceLike['confirmPayment']>(async () => ({
+                paymentIntent: { id: 'pi_ret', status: 'succeeded' },
+            }));
+            const fakeStripe: StripeInstanceLike = {
+                elements: () => ({
+                    create: () => ({
+                        mount: vi.fn(),
+                        focus: vi.fn(),
+                        unmount: vi.fn(),
+                        destroy: vi.fn(),
+                    }),
+                    submit: vi.fn(async () => ({})),
+                    update: vi.fn(),
+                }),
+                confirmPayment: confirmPaymentSpy,
+            };
+            const fetchImpl: typeof fetch = vi.fn(async () =>
+                jsonResponse({
+                    paymentId: '01PAYRETURL',
+                    clientSecret: 'pi_ret_secret',
+                    amount: 4400,
+                    currency: 'gbp',
+                    status: 'requires_payment_method',
+                    returnUrl: serverReturnUrl,
+                }),
+            );
+            const interceptorRef = shallowRef<((ctx?: unknown) => Promise<void | 'abort'>) | null>(
+                null,
+            );
+            const ctrl = usePaymentField({
+                fieldPath: 'payment',
+                config: {
+                    gateway: 'stripe',
+                    client: { publishableKey: 'pk_test_123', locale: 'en-GB' },
+                    currency: 'gbp',
+                    amount: { formula: null, dependencies: [], quoted: true, exponent: 2 },
+                    quoteEndpoint: '/quote',
+                    intentEndpoint: '/intent',
+                    returnUrl: '/static-return',
+                    allowRedirects: false,
+                    captureLater: false,
+                    lockAmountInputs: true,
+                },
+                contextToken: 'ctx-pay',
+                loadStripeFn: async () => fakeStripe,
+                fetchImpl,
+                registerSubmitInterceptor: (_key, fn) => {
+                    interceptorRef.value = fn;
+                },
             });
-            expect(ctrl.status.value).toBe('succeeded');
 
-            // Failure focuses element and sets failed state
-            confirmShouldFail = true;
-            const failResult = await interceptor?.();
-            expect(failResult).toBe('abort');
-            expect(ctrl.status.value).toBe('failed');
-            expect(focusSpy).toHaveBeenCalledTimes(1);
-            expect(ctrl.announcement.value).toContain('Your card was declined.');
+            const host = document.createElement('div');
+            document.body.appendChild(host);
+            try {
+                await ctrl.mountElement(host);
+                expect(ctrl.status.value).toBe('ready');
 
-            ctrl.dispose();
+                await interceptorRef.value?.();
+                expect(confirmPaymentSpy).toHaveBeenNthCalledWith(
+                    1,
+                    expect.objectContaining({
+                        confirmParams: { return_url: '/server-return' },
+                    }),
+                );
+
+                serverReturnUrl = null;
+                await interceptorRef.value?.();
+                expect(confirmPaymentSpy).toHaveBeenNthCalledWith(
+                    2,
+                    expect.objectContaining({
+                        confirmParams: { return_url: '/static-return' },
+                    }),
+                );
+            } finally {
+                ctrl.dispose();
+                host.remove();
+            }
         });
 
         it('renders explicit confirmation banner on ?fb_payment= return without silent auto-submit', async () => {
@@ -712,7 +797,8 @@ describe('Wave 4E E07 isolated field plugins', () => {
             expect(wrapper.find('[data-slot="code-editor-escape-hint"]').exists()).toBe(false);
 
             const diagRegion = wrapper.get('[data-slot="code-editor-diagnostics"]');
-            expect(diagRegion.attributes('role')).toBe('alert');
+            expect(diagRegion.attributes('role')).toBe('status');
+            expect(diagRegion.attributes('aria-live')).toBe('polite');
             expect(diagRegion.text().length).toBeGreaterThan(0);
         });
 
