@@ -2183,6 +2183,8 @@ final class FormBuilderServiceProvider extends ServiceProvider
                 __DIR__.'/../database/migrations/create_form_field_metrics_daily_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 52).'_create_form_field_metrics_daily_table.php'),
                 __DIR__.'/../database/migrations/create_form_funnel_metrics_daily_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 53).'_create_form_funnel_metrics_daily_table.php'),
                 __DIR__.'/../database/migrations/create_form_ai_runs_table.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 54).'_create_form_ai_runs_table.php'),
+                // Post-v0.4.0 additive performance indexes (matching 000051)
+                __DIR__.'/../database/migrations/add_wave4f_performance_indexes.php.stub' => $this->app->databasePath('migrations/'.date('Y_m_d_His', $timestamp + 55).'_add_wave4f_performance_indexes.php'),
             ], 'form-builder-migrations');
 
             $this->publishes([

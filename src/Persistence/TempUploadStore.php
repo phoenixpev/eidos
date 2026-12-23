@@ -1061,6 +1061,10 @@ final class TempUploadStore
 
         $targetDisk = $disk !== null && $disk !== '' ? $disk : $this->defaultPermanentDisk();
         $targetDir = $this->normalizeDirectory($directory !== null && $directory !== '' ? $directory : 'uploads');
+        $tenantSegment = TenantContext::pathSegment($tenantId);
+        if ($tenantSegment !== null && ! in_array($tenantSegment, explode('/', $targetDir), true)) {
+            $targetDir = $this->normalizePath($targetDir.'/'.$tenantSegment);
+        }
 
         $rawExtension = strtolower(pathinfo($storedPath, PATHINFO_EXTENSION));
         $safeExtension = $this->isSafeStorageExtension($rawExtension) ? $rawExtension : '';
