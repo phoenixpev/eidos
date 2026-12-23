@@ -89,7 +89,7 @@ final readonly class StepTimerConfig
         }
     }
 
-    private function defaultExtendPromptSeconds(): int
+    public function defaultExtendPromptSeconds(): int
     {
         if (function_exists('config')) {
             $configured = config('form-builder.timers.extend_prompt_seconds', 30);
