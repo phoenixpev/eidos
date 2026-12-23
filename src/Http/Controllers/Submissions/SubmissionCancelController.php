@@ -70,11 +70,8 @@ final class SubmissionCancelController
             ], 404, self::SECURITY_HEADERS);
         }
 
-        $rawDeferredId = $request->input('deferredSubmissionId');
-        $deferredSubmissionId = is_string($rawDeferredId) && trim($rawDeferredId) !== '' ? trim($rawDeferredId) : null;
-
         try {
-            $outcome = $this->undoSend->cancel($record, $context, $deferredSubmissionId);
+            $outcome = $this->undoSend->cancel($record, $context, null);
         } catch (FormBuilderException $exception) {
             return new JsonResponse($exception->toArray(), $exception->statusCode, self::SECURITY_HEADERS);
         }

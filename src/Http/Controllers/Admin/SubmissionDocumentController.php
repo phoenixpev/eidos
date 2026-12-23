@@ -41,6 +41,10 @@ final class SubmissionDocumentController
 
     public function download(Request $request, string $formKey, string $submission, string $document): Response
     {
+        if (! $this->isDocumentsEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Documents are disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $authorized = $this->authorizeAndScope($request, 'view', 'form-builder.inbox.view');
         if ($authorized instanceof JsonResponse) {
             return $authorized;
@@ -104,6 +108,10 @@ final class SubmissionDocumentController
 
     public function regenerate(Request $request, string $formKey, string $submission, string $templateKey): JsonResponse
     {
+        if (! $this->isDocumentsEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Documents are disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $authorized = $this->authorizeAndScope($request, 'manage', 'form-builder.inbox.manage');
         if ($authorized instanceof JsonResponse) {
             return $authorized;
@@ -196,6 +204,12 @@ final class SubmissionDocumentController
         }
 
         return [$user, $tenantId];
+    }
+
+    private function isDocumentsEnabled(): bool
+    {
+        return $this->container->bound('config')
+            && $this->container->make('config')->get('form-builder.documents.enabled', false) === true;
     }
 
     private function resolveAbility(string $key, string $default): string

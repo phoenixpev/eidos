@@ -20,6 +20,7 @@ use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\URL;
 use Symfony\Component\HttpFoundation\RedirectResponse;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -175,10 +176,52 @@ final class InboxTransitionController
             ]);
         }
 
-        $referer = $request->headers->get('Referer');
-        $backUrl = is_string($referer) && $referer !== '' ? $referer : '/';
+        $backUrl = $this->resolveSafeRedirectUrl($request, $formKey, $updated->id);
 
         return new RedirectResponse($backUrl, 303, self::SECURITY_HEADERS);
+    }
+
+    private function resolveSafeRedirectUrl(Request $request, string $formKey, string $submissionId): string
+    {
+        $referer = $request->headers->get('Referer');
+        if (is_string($referer)) {
+            $trimmed = trim($referer);
+            if ($trimmed !== '' && preg_match('/[\x00-\x1F\x7F]/', $trimmed) !== 1) {
+                if (str_starts_with($trimmed, '/') && ! str_starts_with($trimmed, '//') && ! str_starts_with($trimmed, '/\\')) {
+                    return $trimmed;
+                }
+
+                $parts = parse_url($trimmed);
+                if (
+                    is_array($parts)
+                    && isset($parts['scheme'], $parts['host'])
+                    && ! isset($parts['user'])
+                    && ! isset($parts['pass'])
+                ) {
+                    $scheme = strtolower($parts['scheme']);
+                    if ($scheme === 'http' || $scheme === 'https') {
+                        $host = strtolower($parts['host']);
+                        $port = $parts['port'] ?? null;
+                        $defaultPort = $scheme === 'https' ? 443 : 80;
+                        $origin = $scheme.'://'.$host.($port !== null && $port !== $defaultPort ? ':'.$port : '');
+                        $expectedOrigin = strtolower($request->getSchemeAndHttpHost());
+
+                        if (hash_equals($expectedOrigin, $origin)) {
+                            return $trimmed;
+                        }
+                    }
+                }
+            }
+        }
+
+        if ($this->container->bound('router') && $this->container->make('router')->has('form-builder.admin.inbox.submissions.show')) {
+            return URL::route('form-builder.admin.inbox.submissions.show', [
+                'formKey' => $formKey,
+                'submission' => $submissionId,
+            ]);
+        }
+
+        return '/';
     }
 
     private function findScopedSubmission(string $formKey, string $submissionId, ?string $tenantId): ?FormSubmission

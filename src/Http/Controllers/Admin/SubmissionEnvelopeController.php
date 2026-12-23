@@ -48,6 +48,10 @@ final class SubmissionEnvelopeController
 
     public function index(Request $request, string $formKey, string $submission): JsonResponse
     {
+        if (! $this->isSigningEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Signing is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $authorized = $this->authorizeAndScope($request, 'view', 'form-builder.inbox.view');
         if ($authorized instanceof JsonResponse) {
             return $authorized;
@@ -80,6 +84,10 @@ final class SubmissionEnvelopeController
 
     public function void(Request $request, string $formKey, string $submission, string $envelope): JsonResponse
     {
+        if (! $this->isSigningEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Signing is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $authorized = $this->authorizeAndScope($request, 'transition', 'form-builder.inbox.transition');
         if ($authorized instanceof JsonResponse) {
             return $authorized;
@@ -137,6 +145,10 @@ final class SubmissionEnvelopeController
 
     public function resend(Request $request, string $formKey, string $submission, string $envelope, string $signer): JsonResponse
     {
+        if (! $this->isSigningEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Signing is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $authorized = $this->authorizeAndScope($request, 'transition', 'form-builder.inbox.transition');
         if ($authorized instanceof JsonResponse) {
             return $authorized;
@@ -165,6 +177,10 @@ final class SubmissionEnvelopeController
 
     public function reassign(Request $request, string $formKey, string $submission, string $envelope, string $signer): JsonResponse
     {
+        if (! $this->isSigningEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Signing is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $authorized = $this->authorizeAndScope($request, 'transition', 'form-builder.inbox.transition');
         if ($authorized instanceof JsonResponse) {
             return $authorized;
@@ -217,6 +233,10 @@ final class SubmissionEnvelopeController
 
     public function certificate(Request $request, string $formKey, string $submission, string $envelope): Response
     {
+        if (! $this->isSigningEnabled()) {
+            return $this->errorResponse(FormErrorCode::FormNotFound, 'Signing is disabled.', Response::HTTP_NOT_FOUND);
+        }
+
         $authorized = $this->authorizeAndScope($request, 'view', 'form-builder.inbox.view');
         if ($authorized instanceof JsonResponse) {
             return $authorized;
@@ -407,6 +427,12 @@ final class SubmissionEnvelopeController
         }
 
         return [$user, $tenantId];
+    }
+
+    private function isSigningEnabled(): bool
+    {
+        return $this->container->bound('config')
+            && $this->container->make('config')->get('form-builder.signing.enabled', false) === true;
     }
 
     private function resolveAbility(string $key, string $default): string
