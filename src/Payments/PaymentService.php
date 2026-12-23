@@ -20,6 +20,7 @@ use Eidos\Forms\Payments\Models\FormPayment;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Cache\Lock;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -132,11 +133,20 @@ final class PaymentService
         try {
             foreach ($lockKeys as $lockKey) {
                 $lock = Cache::lock($lockKey, max(1, $lockSeconds));
-                if (! $lock->block(max(1, $blockSeconds))) {
+                try {
+                    if ($lock->block(max(1, $blockSeconds)) === false) {
+                        throw new FormBuilderException(
+                            'A payment operation is already in progress.',
+                            FormErrorCode::PaymentInProgress->value,
+                            423,
+                        );
+                    }
+                } catch (LockTimeoutException $exception) {
                     throw new FormBuilderException(
                         'A payment operation is already in progress.',
                         FormErrorCode::PaymentInProgress->value,
                         423,
+                        previous: $exception,
                     );
                 }
                 $acquired[] = $lock;
@@ -298,7 +308,18 @@ final class PaymentService
 
             $meta['orphan_reported'] = true;
             $payment->metadata = $meta;
-            $payment->save();
+            if ($performedAction === 'event') {
+                // Preserve updated_at so reporting an orphan does not reset its age for future refund runs.
+                $previousTimestamps = $payment->timestamps;
+                $payment->timestamps = false;
+                try {
+                    $payment->save();
+                } finally {
+                    $payment->timestamps = $previousTimestamps;
+                }
+            } else {
+                $payment->save();
+            }
 
             $this->dispatch(new PaymentOrphaned(
                 paymentId: $payment->id,

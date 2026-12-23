@@ -15,7 +15,6 @@ use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\RichText;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Layouts\BlockBuilder;
-use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use InvalidArgumentException;
 
@@ -274,7 +273,7 @@ final class CapabilityAllowlistCollector
                     continue;
                 }
 
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $groupPrefix = $node->getPrefix();
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? self::joinPath($trackingPrefix, $groupPrefix)
                     : $trackingPrefix;

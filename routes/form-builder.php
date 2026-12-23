@@ -489,9 +489,10 @@ Route::prefix($resolvedPrefix)
             ])
             ->name('geocode.reverse');
 
+        // Signature verification runs unconditionally inside PaymentController::returnCallback()
+        // so invalid/expired signatures return 403 with Referrer-Policy: no-referrer and Cache-Control: no-store.
         Route::get('/{formKey}/payments/return', [PaymentController::class, 'returnCallback'])
             ->middleware([
-                'signed',
                 FormRateLimiter::class.':payment-return',
             ])
             ->name('payments.return');
