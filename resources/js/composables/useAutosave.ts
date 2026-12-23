@@ -29,6 +29,8 @@ export interface UseAutosaveOptions {
     contextToken: MaybeRefOrGetter<string>;
     getValues: () => Record<string, unknown>;
     getActiveStep?: () => string | null;
+    getMeta?: () => Record<string, unknown> | undefined;
+    getBotClearance?: () => Promise<string | null | undefined>;
     excludePaths?: MaybeRefOrGetter<string[]>;
     driver?: AutosaveDriver | null;
     onRestore?: (entry: PendingAutosaveRestore) => void;
@@ -107,7 +109,7 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
         return registry.resolveAutosaveDriver('indexed_db') ?? indexedDbAutosaveDriver;
     }
 
-    function buildContext(signal?: AbortSignal): AutosaveDriverContext {
+    function buildContext(signal?: AbortSignal, botClearance?: string | null): AutosaveDriverContext {
         const cfg = toValue(options.config);
         return {
             formId: toValue(options.formId),
@@ -118,8 +120,17 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
             clientTabId,
             storageScope: cfg.storageScope ?? null,
             subjectKey: cfg.subjectKey ?? null,
+            botClearance: botClearance ?? null,
             signal,
         };
+    }
+
+    async function resolveBotClearanceForServer(cfg: FormAutosaveConfig): Promise<string | null> {
+        if (!isServerDriver(cfg.driver) || !options.getBotClearance) {
+            return null;
+        }
+        const raw = await options.getBotClearance();
+        return typeof raw === 'string' && raw.length > 0 ? raw : null;
     }
 
     function setStatus(nextStatus: AutosaveStatusState, nextSavedAt: string | null, nextError?: string): void {
@@ -308,7 +319,14 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
             }
 
             setStatus('saving', savedAt.value);
-            const result = await serverDriver.save(queued, buildContext(controller.signal));
+            const botClearance = await resolveBotClearanceForServer(cfg);
+            if (disposed || seq !== saveSeq || controller.signal.aborted) {
+                return;
+            }
+            const result = await serverDriver.save(
+                queued,
+                buildContext(controller.signal, botClearance),
+            );
             if (disposed || seq !== saveSeq || controller.signal.aborted) {
                 return;
             }
@@ -361,12 +379,14 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
         setStatus('saving', savedAt.value);
 
         const excluded = toValue(options.excludePaths) ?? [];
+        const meta = options.getMeta?.();
         const entry: AutosaveStoredEntry = {
             savedAt: new Date().toISOString(),
             version: toValue(options.version),
             lastActiveStep: options.getActiveStep?.() ?? null,
             clientTabId,
             values: stripExcludedPaths(options.getValues(), excluded),
+            ...(meta && Object.keys(meta).length > 0 ? { meta } : {}),
         };
         const offlineEnabled = isOfflineQueueEnabled(cfg);
 
@@ -376,7 +396,12 @@ export function useAutosave(options: UseAutosaveOptions): AutosaveController {
                 return;
             }
 
-            const result = await driver.save(entry, buildContext(controller.signal));
+            const botClearance = await resolveBotClearanceForServer(cfg);
+            if (disposed || seq !== saveSeq || controller.signal.aborted) {
+                return;
+            }
+
+            const result = await driver.save(entry, buildContext(controller.signal, botClearance));
             if (disposed || seq !== saveSeq) {
                 return;
             }

@@ -1,13 +1,18 @@
 import type { ComputedRef, DeepReadonly, Ref } from 'vue';
 import type { UseBotDetection } from '../composables/useBotDetection';
+import type { UseCapacityReturn } from '../composables/useCapacity';
+import type { UseFormTimerReturn } from '../composables/useFormTimer';
 import type { UseGuestResumeReturn } from '../composables/useGuestResume';
+import type { UseQuizReturn } from '../composables/useQuiz';
 import type { ServerConditionDebugEntry } from '../composables/useServerConditions';
 import type { UseSessionRecoveryReturn } from '../composables/useSessionRecovery';
-import type { EvaluationContext, SchemaVariables } from './engine';
+import type { BotEndpoint } from './bot-detection';
+import type { ConditionAstV2, EvaluationContext, SchemaVariables } from './engine';
 import type { FormBuilderEvents } from './events';
 import type {
     ActionableErrorPayload,
     ActionSchema,
+    ConditionAst,
     ContainerSchema,
     DraftRecord,
     DraftSummary,
@@ -93,6 +98,17 @@ export type FormPayloadTransformer = (
     snapshot: Record<string, unknown>,
 ) => Record<string, unknown>;
 
+export type FormSubmitInterceptor = (ctx?: unknown) => Promise<void | 'abort'>;
+
+export interface FormConditionsEvaluator {
+    evaluate: (
+        condition: ConditionAst | ConditionAstV2 | null | undefined,
+        defaultWhenNull?: boolean,
+        rowScope?: RepeaterRowScope | null,
+    ) => boolean;
+    clockVersion?: Readonly<Ref<number>>;
+}
+
 export interface StepRuntimeState {
     name: string;
     label: string;
@@ -117,6 +133,7 @@ export interface AutosaveStoredEntry {
     lastActiveStep: string | null;
     clientTabId?: string;
     values: Record<string, unknown>;
+    meta?: Record<string, unknown>;
 }
 
 export interface AutosaveSaveResult {
@@ -133,6 +150,7 @@ export interface AutosaveDriverContext {
     clientTabId: string;
     storageScope?: string | null;
     subjectKey?: string | null;
+    botClearance?: string | null;
     signal?: AbortSignal;
 }
 
@@ -317,6 +335,13 @@ export interface FormBuilderRuntime {
     requestRevealPath: (path: string) => void;
     setPayloadTransform: (transformer: FormPayloadTransformer | null) => void;
     setSubmitGuard: (guard: (() => boolean) | null) => void;
+    registerSubmitInterceptor?: (key: string, fn: FormSubmitInterceptor) => () => void;
+    getBotClearance?: (endpoint: BotEndpoint) => Promise<string | null>;
+    conditions?: FormConditionsEvaluator;
+    capacity?: Record<string, UseCapacityReturn>;
+    getFieldCapacity?: (path: string) => UseCapacityReturn | null;
+    quiz?: UseQuizReturn | null;
+    timer?: UseFormTimerReturn | null;
     visibleSteps: ComputedRef<StepRuntimeState[]>;
     stepStates: ComputedRef<StepRuntimeState[]>;
     currentStepIndex: ComputedRef<number>;

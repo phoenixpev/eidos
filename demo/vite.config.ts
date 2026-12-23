@@ -47,6 +47,42 @@ export default defineConfig({
                 replacement: path.resolve(__dirname, '../resources/js/plugins/cropper.ts'),
             },
             {
+                find: '@eidos/laravel-forms/plugins/phone',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/phone.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/address',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/address.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/location',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/location.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/payment-stripe',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/payment-stripe.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/code-editor',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/code-editor.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/recurrence',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/recurrence.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/resumable',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/resumable.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/media-capture',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/media-capture.ts'),
+            },
+            {
+                find: '@eidos/laravel-forms/plugins/annotator',
+                replacement: path.resolve(__dirname, '../resources/js/plugins/annotator.ts'),
+            },
+            {
                 find: '@eidos/laravel-forms/plugins',
                 replacement: path.resolve(__dirname, '../resources/js/plugins/index.ts'),
             },

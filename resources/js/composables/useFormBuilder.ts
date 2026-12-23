@@ -83,8 +83,11 @@ import type {
     ActionableErrorPayload,
     ActionSchema,
     ActionVariant,
+    BotEndpoint,
     BotFormErrorCode,
     BotPayload,
+    CapacityFieldSpec,
+    CapacityHold,
     ContainerEffectiveState,
     ContainerSchema,
     ContextValue,
@@ -112,6 +115,7 @@ import type {
     FormSchema,
     FormSpamState,
     FormState,
+    FormSubmitInterceptor,
     FormSubmitMode,
     FormulaAst,
     FormulaAstV2,
@@ -120,6 +124,8 @@ import type {
     PendingAutosaveRestore,
     PostSubmitBehavior,
     PrecognitionFeedbackPayload,
+    QuizFormSpec,
+    QuizResult,
     ReceiptActionItem,
     ReceiptSummaryItem,
     RepeaterRowScope,
@@ -132,7 +138,10 @@ import type {
     StepEarlyEndState,
     StepRuntimeState,
     StepStatus,
+    TimerFormSpec,
+    TimerState,
 } from '../types';
+import { TIMER_EXPIRED_HEADER, TIMER_START_HEADER } from '../types/timer';
 import { getCaptchaFieldName } from '../components/core/FormSpamField.vue';
 import {
     clearSubmitActionReloaded,
@@ -140,19 +149,18 @@ import {
 } from './internal/formModalSync';
 import { stripExcludedPaths } from './internal/stripExcludedPaths';
 import { useAutosave } from './useAutosave';
-import {
-    isBotFormErrorCode,
-    useBotDetection,
-    type BotDetectionSchema,
-} from './useBotDetection';
+import { useBotDetection, type BotDetectionSchema, isBotFormErrorCode } from './useBotDetection';
+import { useCapacity, type UseCapacityReturn } from './useCapacity';
 import { useConditions } from './useConditions';
 import { useCrossTabSync } from './useCrossTabSync';
 import { useDirtyGuard } from './useDirtyGuard';
 import { useFormHistory } from './useFormHistory';
 import { useFormPresence } from './useFormPresence';
 import { useFormTelemetry } from './useFormTelemetry';
+import { useFormTimer, type UseFormTimerReturn } from './useFormTimer';
 import { RESUME_SESSION_SUPERSEDED_CODE, useGuestResume } from './useGuestResume';
 import { usePartialCapture } from './usePartialCapture';
+import { useQuiz, type UseQuizReturn } from './useQuiz';
 import { useServerConditions } from './useServerConditions';
 import { parseServerTimeHeader, useSessionRecovery } from './useSessionRecovery';
 
@@ -482,6 +490,7 @@ const POST_SUBMIT_BEHAVIORS = new Set<PostSubmitBehavior>([
     'reset_and_stay',
     'close_and_refresh_parent',
     'show_receipt',
+    'show_quiz_result',
 ]);
 
 const DEFERRED_SUBMISSION_STATUSES = new Set<DeferredSubmissionStatus>([
@@ -512,7 +521,9 @@ function normalizeReceiptPayload(raw: unknown): FormReceiptPayload | null {
     if (!isPlainObject(raw)) {
         return null;
     }
-    const title = typeof raw.title === 'string' && raw.title.trim().length > 0 ? raw.title : null;
+    const rawQuizResult = isPlainObject(raw.quizResult) ? (raw.quizResult as unknown as QuizResult) : null;
+    const rawTitle = typeof raw.title === 'string' && raw.title.trim().length > 0 ? raw.title : null;
+    const title = rawTitle ?? (rawQuizResult !== null ? 'Your result' : null);
     if (!title) {
         return null;
     }
@@ -595,6 +606,7 @@ function normalizeReceiptPayload(raw: unknown): FormReceiptPayload | null {
             ? { allowNewSubmission: raw.allowNewSubmission }
             : {}),
         ...(typeof raw.printable === 'boolean' ? { printable: raw.printable } : {}),
+        ...(rawQuizResult !== null ? { quizResult: rawQuizResult } : {}),
         ...(isPlainObject(raw.receiptEmail) && typeof raw.receiptEmail.reference === 'string'
             ? {
                   receiptEmail: {
@@ -1740,6 +1752,11 @@ export function useFormBuilder(
     let revealSeq = 0;
     let payloadTransformer: FormPayloadTransformer | null = null;
     let submitGuard: (() => boolean) | null = null;
+    const submitInterceptors = new Map<string, FormSubmitInterceptor>();
+    const capacityHoldHashes = shallowRef<Record<string, string>>({});
+    const capacityHoldHashSeq = new Map<string, number>();
+    let pendingTimerStartScope: string | null = null;
+    let pendingTimerExpiredId: string | null = null;
     const pendingConfirmAction = shallowRef<ActionSchema | null>(null);
     let pendingConfirmCallback: (() => void) | null = null;
     let confirmingPending = false;
@@ -2291,6 +2308,7 @@ export function useFormBuilder(
     const serverConditions = useServerConditions({
         specs: () => schema.value.serverConditions ?? {},
         state: () => values,
+        variables: () => variables.value,
         endpoint: () => deriveServerConditionsEndpoint(schema.value),
         contextToken: () => contextToken.value,
         isHidden: (concretePath) => isConcretePathHidden(concretePath),
@@ -2610,6 +2628,290 @@ export function useFormBuilder(
         },
     });
 
+    async function getBotClearance(endpoint: BotEndpoint): Promise<string | null> {
+        if (!botDetection.enabled.value || botDetection.endpointMode(endpoint) !== 'clearance') {
+            return null;
+        }
+        const token = await botDetection.getClearance();
+        return typeof token === 'string' && token.length > 0 ? token : null;
+    }
+
+    async function sha256Hex(raw: string): Promise<string | null> {
+        if (typeof globalThis.crypto?.subtle?.digest !== 'function') {
+            return null;
+        }
+        try {
+            const bytes = new TextEncoder().encode(raw);
+            const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+            return Array.from(new Uint8Array(digest))
+                .map((b) => b.toString(16).padStart(2, '0'))
+                .join('');
+        } catch {
+            return null;
+        }
+    }
+
+    function updateCapacityHoldHash(path: string, hold: CapacityHold | null): void {
+        const nextSeq = (capacityHoldHashSeq.get(path) ?? 0) + 1;
+        capacityHoldHashSeq.set(path, nextSeq);
+        if (!hold) {
+            if (Object.hasOwn(capacityHoldHashes.value, path)) {
+                const next = { ...capacityHoldHashes.value };
+                delete next[path];
+                capacityHoldHashes.value = next;
+            }
+            return;
+        }
+        // Store SHA-256 digest only — never persist raw holdToken in draft/autosave metadata.
+        void sha256Hex(hold.holdToken).then((hash) => {
+            if (disposed || capacityHoldHashSeq.get(path) !== nextSeq || !hash) {
+                return;
+            }
+            capacityHoldHashes.value = {
+                ...capacityHoldHashes.value,
+                [path]: hash,
+            };
+        });
+    }
+
+    function buildDraftMeta(): Record<string, unknown> | undefined {
+        const meta: Record<string, unknown> = {};
+        if (Object.keys(capacityHoldHashes.value).length > 0) {
+            meta.capacity_holds = { ...capacityHoldHashes.value };
+        }
+        const primaryTimer = timerController?.primaryTimer.value;
+        if (primaryTimer) {
+            meta.timer_run_key = primaryTimer.id;
+        }
+        return Object.keys(meta).length > 0 ? meta : undefined;
+    }
+
+    function normalizeCapacitySpec(
+        raw: NonNullable<FieldSchema['capacity']>,
+    ): CapacityFieldSpec {
+        const opts = isPlainObject(raw.options)
+            ? raw.options
+            : isPlainObject(raw.snapshots)
+              ? raw.snapshots
+              : {};
+        return {
+            poll: raw.poll === true,
+            pollSeconds:
+                typeof raw.pollSeconds === 'number' && Number.isFinite(raw.pollSeconds)
+                    ? raw.pollSeconds
+                    : 30,
+            broadcastChannel:
+                typeof raw.broadcastChannel === 'string' ? raw.broadcastChannel : null,
+            holdOnSelect: raw.holdOnSelect ?? null,
+            whenFull: raw.whenFull ?? 'disable',
+            options: opts,
+            endpoint: typeof raw.endpoint === 'string' ? raw.endpoint : null,
+        };
+    }
+
+    function normalizeQuizSpec(raw: NonNullable<FormSchema['quiz']>): QuizFormSpec {
+        return {
+            attemptId: typeof raw.attemptId === 'string' ? raw.attemptId : '',
+            attemptNumber: typeof raw.attemptNumber === 'number' ? raw.attemptNumber : 0,
+            attemptsAllowed: raw.attemptsAllowed ?? null,
+            feedback: raw.feedback ?? 'none',
+            passMark: raw.passMark ?? null,
+            showPoints: raw.showPoints ?? false,
+            locked: isPlainObject(raw.locked) ? raw.locked : {},
+            startEndpoint:
+                typeof raw.startEndpoint === 'string'
+                    ? raw.startEndpoint
+                    : typeof raw.startAttemptEndpoint === 'string'
+                      ? raw.startAttemptEndpoint
+                      : null,
+            checkEndpoint: typeof raw.checkEndpoint === 'string' ? raw.checkEndpoint : null,
+            resultEndpoint: typeof raw.resultEndpoint === 'string' ? raw.resultEndpoint : null,
+        };
+    }
+
+    function normalizeTimerSpec(raw: NonNullable<FormSchema['timers']>): TimerFormSpec {
+        const baseEndpoint =
+            typeof raw.baseEndpoint === 'string'
+                ? raw.baseEndpoint
+                : typeof raw.endpoint === 'string'
+                  ? raw.endpoint
+                  : null;
+        if (Array.isArray(raw.timers)) {
+            return {
+                startOn: raw.startOn ?? 'render',
+                adjustable: raw.adjustable ?? null,
+                timers: raw.timers,
+                baseEndpoint,
+            };
+        }
+        const initialTimer: TimerState = {
+            id: `${schema.value.id}:form`,
+            scope: 'form',
+            status: 'pending',
+            startedAt: null,
+            deadlineAt: null,
+            durationSeconds: typeof raw.durationSeconds === 'number' ? raw.durationSeconds : 0,
+            multiplier: 1,
+            onExpire: raw.onExpire ?? 'warn_only',
+            warnAt: Array.isArray(raw.warnAt) ? raw.warnAt : [],
+            graceSeconds: typeof raw.graceSeconds === 'number' ? raw.graceSeconds : 0,
+            extension: raw.extendable
+                ? {
+                      seconds: Math.max(0, Math.round(raw.extendable.addMinutes * 60)),
+                      remaining: Math.max(0, raw.extendable.times),
+                      promptSeconds: raw.extendable.promptSeconds,
+                  }
+                : null,
+            pause:
+                raw.pausable && raw.pausable.allowed
+                    ? {
+                          remainingPauses: Math.max(0, raw.pausable.maxPauses),
+                          remainingSeconds: Math.max(0, raw.pausable.maxTotalSeconds),
+                      }
+                    : null,
+            essential: raw.essential === true,
+        };
+        return {
+            startOn: raw.startOn ?? 'render',
+            adjustable: raw.adjustable ?? null,
+            timers: [initialTimer],
+            baseEndpoint,
+        };
+    }
+
+    const wave4eScope = effectScope();
+    const capacityControllers: Record<string, UseCapacityReturn> = {};
+    let quizController: UseQuizReturn | null = null;
+    let timerController: UseFormTimerReturn | null = null;
+
+    function syncCapacityControllers(): void {
+        const capacityFields = collectFieldNodes(schema.value.schema, {
+            includeRepeaters: false,
+        }).filter((node) => node.capacity !== null && node.capacity !== undefined);
+
+        const activePaths = new Set<string>();
+        for (const node of capacityFields) {
+            const path = node.path || node.name;
+            activePaths.add(path);
+            if (!capacityControllers[path]) {
+                const rawCap = node.capacity!;
+                wave4eScope.run(() => {
+                    capacityControllers[path] = useCapacity(path, {
+                        spec: () => {
+                            const found = fieldIndexMap.value.get(path)?.capacity ?? rawCap;
+                            return normalizeCapacitySpec(found);
+                        },
+                        holdsEndpoint: () =>
+                            fieldIndexMap.value.get(path)?.capacity?.holdsEndpoint ??
+                            rawCap.holdsEndpoint ??
+                            null,
+                        contextToken: () => contextToken.value,
+                        locale: () => schema.value.engine?.locale ?? null,
+                        selectedValues: () =>
+                            getByPath(values, path) as
+                                | string
+                                | number
+                                | readonly (string | number)[]
+                                | null,
+                        getBotClearance: () => getBotClearance('capacity_hold'),
+                        onUpdated: (payload) => emitEvent('capacity-updated', payload),
+                        onHoldChanged: (payload) => {
+                            updateCapacityHoldHash(payload.path, payload.hold);
+                            emitEvent('capacity-hold-changed', payload);
+                        },
+                        onServerTime: (rawHeader, rttMs) => applyServerTime(rawHeader, rttMs),
+                    });
+                });
+            }
+        }
+
+        for (const existingPath of Object.keys(capacityControllers)) {
+            if (!activePaths.has(existingPath)) {
+                capacityControllers[existingPath]?.dispose();
+                delete capacityControllers[existingPath];
+                updateCapacityHoldHash(existingPath, null);
+            }
+        }
+    }
+
+    syncCapacityControllers();
+
+    if (schema.value.quiz) {
+        wave4eScope.run(() => {
+            quizController = useQuiz({
+                spec: () => (schema.value.quiz ? normalizeQuizSpec(schema.value.quiz) : null),
+                contextToken: () => contextToken.value,
+                locale: () => schema.value.engine?.locale ?? null,
+                getAnswer: (question) => getByPath(values, question),
+                getBotPayload: async (endpoint) => {
+                    if (
+                        !botDetection.enabled.value ||
+                        botDetection.endpointMode(endpoint) !== 'token'
+                    ) {
+                        return null;
+                    }
+                    return botDetection.getPayload(endpoint);
+                },
+                getBotClearance: () => getBotClearance('quiz_attempt'),
+                onContextTokenUpdate: (nextToken) => {
+                    if (nextToken) {
+                        contextToken.value = nextToken;
+                    }
+                },
+                onAnswerChecked: (result) => emitEvent('quiz-answer-checked', result),
+                onGraded: (payload) => emitEvent('quiz-graded', payload),
+                onServerTime: (rawHeader, rttMs) => applyServerTime(rawHeader, rttMs),
+            });
+        });
+    }
+
+    if (schema.value.timers) {
+        wave4eScope.run(() => {
+            timerController = useFormTimer({
+                spec: () => (schema.value.timers ? normalizeTimerSpec(schema.value.timers) : null),
+                contextToken: () => contextToken.value,
+                locale: () => schema.value.engine?.locale ?? null,
+                engineNow: () => Date.now() + engineClockSkewMs.value,
+                serverClockSkewMs: engineClockSkewMs,
+                onServerTime: (rawHeader, rttMs) => applyServerTime(rawHeader, rttMs),
+                onStarted: (payload) => emitEvent('timer-started', payload),
+                onWarning: (payload) => emitEvent('timer-warning', payload),
+                onExtended: (payload) => emitEvent('timer-extended', payload),
+                onPaused: (payload) => emitEvent('timer-paused', payload),
+                onResumed: (payload) => emitEvent('timer-resumed', payload),
+                onExpired: (payload) => {
+                    emitEvent('timer-expired', payload);
+                    if (payload.onExpire === 'auto_submit' && !hasSubmittedForm && !disposed) {
+                        pendingTimerExpiredId =
+                            timerController?.getTimer(payload.scope)?.id ?? 'expired';
+                        void submit();
+                    }
+                },
+            });
+        });
+    }
+
+    function buildTimerHeaders(): Record<string, string> {
+        const headers: Record<string, string> = {};
+        if (pendingTimerStartScope) {
+            headers[TIMER_START_HEADER] = pendingTimerStartScope;
+        }
+        const expiredId =
+            pendingTimerExpiredId ??
+            (timerController?.primaryTimer.value &&
+            timerController.isExpired(timerController.primaryTimer.value.scope)
+                ? timerController.primaryTimer.value.id
+                : null);
+        if (expiredId) {
+            headers[TIMER_EXPIRED_HEADER] = expiredId;
+        }
+        return headers;
+    }
+
+    function getFieldCapacity(path: string): UseCapacityReturn | null {
+        return capacityControllers[path] ?? null;
+    }
+
     const autosave = useAutosave({
         formId: () => schema.value.id,
         version: () => schema.value.version,
@@ -2617,6 +2919,8 @@ export function useFormBuilder(
         contextToken: () => contextToken.value,
         getValues: () => values,
         getActiveStep: () => activeStep.value,
+        getMeta: buildDraftMeta,
+        getBotClearance: () => getBotClearance('autosave'),
         excludePaths: excludeFromAutosavePaths,
         referenceUpdatedAt: options.referenceUpdatedAt,
         onRestore: (entry: PendingAutosaveRestore) => {
@@ -2746,6 +3050,15 @@ export function useFormBuilder(
 
     function setSubmitGuard(guard: (() => boolean) | null): void {
         submitGuard = guard;
+    }
+
+    function registerSubmitInterceptor(key: string, fn: FormSubmitInterceptor): () => void {
+        submitInterceptors.set(key, fn);
+        return () => {
+            if (submitInterceptors.get(key) === fn) {
+                submitInterceptors.delete(key);
+            }
+        };
     }
 
     const PENDING_UPLOAD_ITEM_SELECTOR =
@@ -4352,6 +4665,13 @@ export function useFormBuilder(
             markTouched(path);
             markTouchedByUser(path);
             clearFeedbackOnUserEdit(path);
+            if (
+                schema.value.timers?.startOn === 'first_interaction' &&
+                timerController?.primaryTimer.value?.status === 'pending' &&
+                !pendingTimerStartScope
+            ) {
+                pendingTimerStartScope = timerController.primaryTimer.value.scope;
+            }
             if (botDetection.enabled.value && schema.value.botDetection?.load === 'interaction') {
                 void botDetection.load();
             }
@@ -4621,6 +4941,27 @@ export function useFormBuilder(
                         if (isPlainObject(response?.data) && isPlainObject(response.data.meta)) {
                             applyMeta(response.data.meta as FormResponseMeta);
                         }
+                        if (
+                            isPlainObject(response?.data) &&
+                            isPlainObject(response.data.normalized)
+                        ) {
+                            let appliedNormalized = false;
+                            for (const [normPath, normValue] of Object.entries(
+                                response.data.normalized,
+                            )) {
+                                const segs = getPathSegments(normPath);
+                                if (segs.length === 0 || !segs.every(isSafeKey)) {
+                                    continue;
+                                }
+                                if (!deepEqual(getByPath(values, normPath), normValue)) {
+                                    setByPathMutable(values, normPath, cloneValue(normValue));
+                                    appliedNormalized = true;
+                                }
+                            }
+                            if (appliedNormalized && hasReactiveDerivations.value) {
+                                runStabilization({ skipClearHidden: true });
+                            }
+                        }
                         recordDebugLog({
                             kind: 'precognition',
                             url: schema.value.validation?.endpoint ?? '',
@@ -4774,6 +5115,8 @@ export function useFormBuilder(
         spamState.honeypotValue = '';
         spamState.captchaToken = '';
         verificationTokens.value = {};
+        pendingTimerStartScope = null;
+        pendingTimerExpiredId = null;
         botDetection.reset();
         formMountedAtMs = getNowMs();
         stepEnteredAtMs = formMountedAtMs;
@@ -4871,14 +5214,23 @@ export function useFormBuilder(
         }
 
         const flashReceipt = flash?.receipt ?? null;
-        if (behavior === 'show_receipt' || flashReceipt !== null) {
+        if (behavior === 'show_receipt' || behavior === 'show_quiz_result' || flashReceipt !== null) {
             const resolvedReceipt = flashReceipt ?? createFallbackReceipt(flash?.message);
             receiptState.value = resolvedReceipt;
             emitEvent('receipt-shown', {
                 formId: schema.value.id,
                 receipt: resolvedReceipt,
             });
+            if (resolvedReceipt.quizResult) {
+                emitEvent('quiz-graded', {
+                    attemptId: resolvedReceipt.quizResult.attemptId,
+                    scorePercent: resolvedReceipt.quizResult.scorePercent,
+                    passed: resolvedReceipt.quizResult.passed,
+                });
+            }
         }
+        pendingTimerStartScope = null;
+        pendingTimerExpiredId = null;
 
         hasSubmittedForm = true;
         partialCapture.stop();
@@ -4942,6 +5294,7 @@ export function useFormBuilder(
                 const fetchOpts = {
                     method: upperMethod,
                     contextToken: activeToken,
+                    headers: buildTimerHeaders(),
                     signal: controller.signal,
                     body,
                     onResponse: (res: Response) => {
@@ -5039,7 +5392,11 @@ export function useFormBuilder(
             }
 
             const payloadReceipt = normalizeReceiptPayload(payload.receipt);
-            if (behavior === 'show_receipt' || payloadReceipt !== null) {
+            if (
+                behavior === 'show_receipt' ||
+                behavior === 'show_quiz_result' ||
+                payloadReceipt !== null
+            ) {
                 const resolvedReceipt =
                     payloadReceipt ??
                     createFallbackReceipt(
@@ -5050,7 +5407,16 @@ export function useFormBuilder(
                     formId: schema.value.id,
                     receipt: resolvedReceipt,
                 });
+                if (resolvedReceipt.quizResult) {
+                    emitEvent('quiz-graded', {
+                        attemptId: resolvedReceipt.quizResult.attemptId,
+                        scorePercent: resolvedReceipt.quizResult.scorePercent,
+                        passed: resolvedReceipt.quizResult.passed,
+                    });
+                }
             }
+            pendingTimerStartScope = null;
+            pendingTimerExpiredId = null;
 
             hasSubmittedForm = true;
             partialCapture.stop();
@@ -5584,6 +5950,7 @@ export function useFormBuilder(
                 headers: {
                     [FORM_BUILDER_HEADER]: '1',
                     [CONTEXT_TOKEN_HEADER]: contextToken.value,
+                    ...buildTimerHeaders(),
                     ...(clearanceToken ? { [BOT_CLEARANCE_HEADER]: clearanceToken } : {}),
                 },
                 onBefore: (visit) => {
@@ -5796,11 +6163,30 @@ export function useFormBuilder(
         const defaultPostSubmit: PostSubmitBehavior = action?.postSubmit ?? 'redirect';
         activeActionName.value = action?.name ?? null;
 
-        if (toValue(options.submitMode) === 'json') {
-            return submitJson(action, targetUrl, method, defaultPostSubmit);
+        const dispatchSubmit = (): Promise<void> => {
+            if (toValue(options.submitMode) === 'json') {
+                return submitJson(action, targetUrl, method, defaultPostSubmit);
+            }
+            return submitInertia(action, targetUrl, method, defaultPostSubmit, false);
+        };
+
+        if (submitInterceptors.size > 0) {
+            return (async () => {
+                for (const fn of Array.from(submitInterceptors.values())) {
+                    const outcome = await fn({
+                        action,
+                        values,
+                        contextToken: contextToken.value,
+                    });
+                    if (disposed || outcome === 'abort') {
+                        return;
+                    }
+                }
+                await dispatchSubmit();
+            })();
         }
 
-        return submitInertia(action, targetUrl, method, defaultPostSubmit, false);
+        return dispatchSubmit();
     }
 
     async function validateCurrentStepFields(currentStepDef: ContainerSchema): Promise<boolean> {
@@ -6098,6 +6484,7 @@ export function useFormBuilder(
                             ...(label !== undefined ? { label } : {}),
                             lastActiveStep: activeStep.value,
                             values: stripExcludedPaths(values, excludeFromDraftPaths.value),
+                            ...(buildDraftMeta() ? { meta: buildDraftMeta() } : {}),
                         },
                     };
                     return botDetection.enabled.value &&
@@ -6666,6 +7053,13 @@ export function useFormBuilder(
             }
             reportStepAbandonment();
             disposed = true;
+            submitInterceptors.clear();
+            for (const ctrl of Object.values(capacityControllers)) {
+                ctrl.dispose();
+            }
+            quizController?.dispose();
+            timerController?.dispose();
+            wave4eScope.stop();
             botDetection.dispose();
             sessionRecovery.dispose();
             partialCapture.stop();
@@ -6729,6 +7123,16 @@ export function useFormBuilder(
         requestRevealPath,
         setPayloadTransform,
         setSubmitGuard,
+        registerSubmitInterceptor,
+        getBotClearance,
+        conditions: {
+            evaluate: conditions.evaluate,
+            clockVersion: conditions.clockVersion,
+        },
+        capacity: capacityControllers,
+        getFieldCapacity,
+        quiz: quizController,
+        timer: timerController,
         visibleSteps,
         stepStates,
         currentStepIndex,

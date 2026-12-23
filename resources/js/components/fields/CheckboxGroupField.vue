@@ -2,9 +2,19 @@
 import { CheckboxIndicator, CheckboxRoot } from 'reka-ui';
 import { computed, onMounted, shallowRef, watch } from 'vue';
 import { useOptionalFormRuntime, useRepeaterRow } from '../../composables/context';
+import { useChoice } from '../../composables/useChoice';
 import { useRemoteOptions } from '../../composables/useRemoteOptions';
 import { cn } from '../../engine/cn';
-import type { FieldComponentProps, OptionItem, OtherOptionValue } from '../../types';
+import { resolveFieldModelPath } from '../../engine/path';
+import type {
+    ChoiceOtherSpec,
+    FieldComponentProps,
+    OptionCapacity,
+    OptionItem,
+    OtherOptionValue,
+} from '../../types';
+import FormCapacityBadge from '../core/FormCapacityBadge.vue';
+import FormQuizFeedback from '../core/FormQuizFeedback.vue';
 import FieldWrapper from './shared/FieldWrapper.vue';
 import OptionTemplateRenderer, {
     appendAllowOtherOption,
@@ -72,8 +82,45 @@ const effectiveFieldState = computed(() =>
     runtime ? runtime.getFieldState(props.field, rowScope.value) : null,
 );
 
-const allowOtherConfig = computed(() => resolveAllowOtherConfig(props.field.props));
-const exclusiveOptions = computed(() => resolveExclusiveOptions(props.field.props));
+const fieldModelPath = computed<string>(() =>
+    resolveFieldModelPath(props.field.path, rowScope.value),
+);
+const capacityController = computed(
+    () => runtime?.getFieldCapacity?.(fieldModelPath.value) ?? runtime?.getFieldCapacity?.(props.field.path) ?? null,
+);
+const capacityWhenFull = computed<'disable' | 'waitlist' | 'hide' | null>(
+    () => props.field.capacity?.whenFull ?? null,
+);
+const quizController = computed(() => runtime?.quiz ?? null);
+const quizResult = computed(() => {
+    const quiz = quizController.value;
+    if (!quiz) {
+        return null;
+    }
+    return quiz.results.value[fieldModelPath.value] ?? quiz.results.value[props.field.path] ?? null;
+});
+const isQuizLocked = computed<boolean>(() => quizResult.value !== null);
+
+const companionOtherSpec = computed<ChoiceOtherSpec | null>(
+    () => props.field.other ?? null,
+);
+const allowOtherConfig = computed(() =>
+    companionOtherSpec.value ? null : resolveAllowOtherConfig(props.field.props),
+);
+const exclusiveOptions = computed<ReadonlySet<string>>(() => {
+    const merged = new Set<string>(resolveExclusiveOptions(props.field.props));
+    if (Array.isArray(props.field.exclusive)) {
+        for (const item of props.field.exclusive) {
+            merged.add(String(item));
+        }
+    }
+    for (const opt of props.field.options) {
+        if (opt.exclusive) {
+            merged.add(String(opt.value));
+        }
+    }
+    return merged;
+});
 
 const selectedValues = computed<MultiValue>(() =>
     Array.isArray(props.modelValue) ? props.modelValue : [],
@@ -81,17 +128,52 @@ const selectedValues = computed<MultiValue>(() =>
 const selectedScalarValues = computed<Array<string | number>>(() =>
     selectedValues.value.map(getMultiEntryValue),
 );
-const isOtherSelected = computed<boolean>(
-    () =>
+const choice = useChoice(props.field.path, {
+    field: () => props.field,
+    value: () => selectedScalarValues.value,
+    multiple: true,
+    onUpdateValue: (next) => {
+        emit('update:modelValue', next as MultiValue);
+    },
+    onExclusiveCleared: (payload) => {
+        runtime?.emitEvent?.('exclusive-cleared', {
+            path: fieldModelPath.value,
+            selected: payload.selected,
+            cleared: payload.cleared,
+        });
+    },
+});
+const isOtherSelected = computed<boolean>(() => {
+    if (companionOtherSpec.value) {
+        return choice.isOtherSelected.value;
+    }
+    return (
         allowOtherConfig.value !== null &&
-        selectedScalarValues.value.includes(allowOtherConfig.value.sentinel),
-);
-const otherText = computed<string>(() =>
-    allowOtherConfig.value
+        selectedScalarValues.value.includes(allowOtherConfig.value.sentinel)
+    );
+});
+const otherText = computed<string>(() => {
+    if (companionOtherSpec.value) {
+        return choice.otherText.value;
+    }
+    return allowOtherConfig.value
         ? readMultiOtherText(selectedValues.value, allowOtherConfig.value.sentinel)
-        : '',
-);
+        : '';
+});
 const otherInputId = computed(() => `${props.id}-other`);
+const activeOtherLabel = computed<string>(() =>
+    companionOtherSpec.value
+        ? companionOtherSpec.value.inputLabel
+        : `Specify ${allowOtherConfig.value?.label ?? 'Other'}`,
+);
+const activeOtherPlaceholder = computed<string | undefined>(() =>
+    companionOtherSpec.value
+        ? (companionOtherSpec.value.placeholder ?? undefined)
+        : allowOtherConfig.value?.placeholder,
+);
+const activeOtherMaxLength = computed<number | undefined>(() =>
+    companionOtherSpec.value?.maxLength,
+);
 
 const remote = useRemoteOptions({
     path: () => props.field.path,
@@ -138,8 +220,50 @@ const sourceOptions = computed<OptionItem[]>(() => {
     const base = isRemote.value
         ? remote.optionsWithPinned.value
         : (effectiveFieldState.value?.options ?? props.field.options);
-    return appendAllowOtherOption(base, allowOtherConfig.value);
+    let withOther = appendAllowOtherOption(base, allowOtherConfig.value);
+    if (
+        companionOtherSpec.value &&
+        !withOther.some((opt) => String(opt.value) === String(companionOtherSpec.value?.value))
+    ) {
+        withOther = [
+            ...withOther,
+            {
+                value: companionOtherSpec.value.value,
+                label: companionOtherSpec.value.label,
+                isOther: true,
+            },
+        ];
+    }
+    return withOther;
 });
+
+function getOptionCapacity(value: string | number): OptionCapacity | null {
+    const ctrl = capacityController.value;
+    if (ctrl) {
+        return ctrl.getOptionCapacity(value);
+    }
+    const key = String(value);
+    const spec = props.field.capacity;
+    if (spec) {
+        const fromOpts = spec.options?.[key];
+        if (fromOpts) {
+            return fromOpts;
+        }
+        const fromSnaps = spec.snapshots?.[key];
+        if (fromSnaps) {
+            return fromSnaps;
+        }
+    }
+    return sourceOptions.value.find((opt) => String(opt.value) === key)?.capacity ?? null;
+}
+
+function isOptionCapacityDisabled(opt: OptionItem): boolean {
+    if (opt.disabled) {
+        return true;
+    }
+    const cap = getOptionCapacity(opt.value);
+    return capacityWhenFull.value === 'disable' && cap?.state === 'full';
+}
 
 const optionMap = computed(() => {
     const map = new Map<string, OptionItem>();
@@ -184,11 +308,11 @@ const visibleOptions = computed<OptionItem[]>(() => {
 });
 
 const isControlDisabled = computed(
-    () => props.disabled || props.readonly || remote.isWaiting.value,
+    () => props.disabled || props.readonly || remote.isWaiting.value || isQuizLocked.value,
 );
 
 const selectableVisibleOptions = computed<OptionItem[]>(() =>
-    visibleOptions.value.filter((opt) => !opt.disabled),
+    visibleOptions.value.filter((opt) => !isOptionCapacityDisabled(opt)),
 );
 
 const selectAllCandidates = computed<OptionItem[]>(() =>
@@ -291,7 +415,22 @@ function optionDomId(value: string | number, index: number): string {
 }
 
 function toggleOption(opt: OptionItem, checkedState: unknown): void {
-    if (isControlDisabled.value || opt.disabled) {
+    if (isControlDisabled.value || isOptionCapacityDisabled(opt)) {
+        return;
+    }
+    if (companionOtherSpec.value) {
+        const shouldCheck = checkedState === true;
+        const exists = isSelected(opt.value);
+        if (shouldCheck !== exists) {
+            choice.toggle(opt.value);
+            if (isRemote.value) {
+                pinRemoteSelection(
+                    shouldCheck
+                        ? [...selectedValues.value, opt.value]
+                        : selectedValues.value.filter((entry) => getMultiEntryValue(entry) !== opt.value),
+                );
+            }
+        }
         return;
     }
     const shouldCheck = checkedState === true;
@@ -309,6 +448,13 @@ function toggleOption(opt: OptionItem, checkedState: unknown): void {
         );
         next = result.next;
         announceCleared(opt.label, result.clearedValues);
+        if (result.clearedValues.length > 0) {
+            runtime?.emitEvent?.('exclusive-cleared', {
+                path: fieldModelPath.value,
+                selected: opt.value,
+                cleared: result.clearedValues,
+            });
+        }
     } else if (!shouldCheck && exists) {
         next = selectedValues.value.filter(
             (entry) => getMultiEntryValue(entry) !== opt.value,
@@ -323,11 +469,18 @@ function toggleOption(opt: OptionItem, checkedState: unknown): void {
 }
 
 function handleOtherTextInput(event: Event): void {
-    const cfg = allowOtherConfig.value;
-    if (!cfg || isControlDisabled.value) {
+    if (isControlDisabled.value) {
         return;
     }
     const target = event.target as HTMLInputElement;
+    if (companionOtherSpec.value) {
+        choice.setOtherText(target.value);
+        return;
+    }
+    const cfg = allowOtherConfig.value;
+    if (!cfg) {
+        return;
+    }
     const nextEntry: OtherOptionValue = {
         value: cfg.sentinel,
         other: target.value,
@@ -429,7 +582,7 @@ watch(selectedScalarValues, (next) => {
                             :id="optionDomId(opt.value, idx)"
                             :name="`${field.path}[]`"
                             :model-value="isSelected(opt.value)"
-                            :disabled="isControlDisabled || opt.disabled"
+                            :disabled="isControlDisabled || isOptionCapacityDisabled(opt)"
                             data-slot="field-input"
                             :class="
                                 cn(
@@ -457,39 +610,47 @@ watch(selectedScalarValues, (next) => {
                             </CheckboxIndicator>
                         </CheckboxRoot>
 
-                        <span class="min-w-0 flex-1">
-                            <slot
-                                name="option"
-                                :option="opt"
-                                :selected="isSelected(opt.value)"
-                            >
-                                <OptionTemplateRenderer
+                        <span class="flex min-w-0 flex-1 flex-wrap items-center justify-between gap-2">
+                            <span class="min-w-0 flex-1">
+                                <slot
+                                    name="option"
                                     :option="opt"
-                                    :template="optionTemplate"
                                     :selected="isSelected(opt.value)"
-                                />
-                            </slot>
+                                >
+                                    <OptionTemplateRenderer
+                                        :option="opt"
+                                        :template="optionTemplate"
+                                        :selected="isSelected(opt.value)"
+                                    />
+                                </slot>
+                            </span>
+                            <FormCapacityBadge
+                                v-if="getOptionCapacity(opt.value)"
+                                :capacity="getOptionCapacity(opt.value)!"
+                                :compact="true"
+                            />
                         </span>
                     </label>
                 </div>
 
                 <div
-                    v-if="allowOtherConfig && isOtherSelected"
+                    v-if="(companionOtherSpec || allowOtherConfig) && isOtherSelected"
                     class="space-y-1"
                 >
                     <label
                         :for="otherInputId"
                         class="text-fb-foreground block text-start text-xs font-medium"
                     >
-                        Specify {{ allowOtherConfig.label }}
+                        {{ activeOtherLabel }}
                     </label>
                     <input
                         :id="otherInputId"
                         type="text"
                         data-slot="other-input"
                         :value="otherText"
-                        :placeholder="allowOtherConfig.placeholder"
-                        :disabled="disabled || remote.isWaiting.value"
+                        :placeholder="activeOtherPlaceholder"
+                        :maxlength="activeOtherMaxLength"
+                        :disabled="disabled || remote.isWaiting.value || isQuizLocked"
                         :readonly="readonly"
                         :aria-describedby="describedBy"
                         :aria-invalid="invalid"
@@ -507,15 +668,22 @@ watch(selectedScalarValues, (next) => {
                 </div>
 
                 <span
-                    v-if="exclusiveOptions.size > 0"
+                    v-if="exclusiveOptions.size > 0 || companionOtherSpec"
                     data-slot="exclusive-status"
                     class="sr-only"
                     role="status"
                     aria-live="polite"
                     aria-atomic="true"
                 >
-                    {{ exclusiveAnnouncement }}
+                    {{ companionOtherSpec ? choice.liveAnnouncement.value || exclusiveAnnouncement : exclusiveAnnouncement }}
                 </span>
+
+                <FormQuizFeedback
+                    v-if="quizResult"
+                    :result="quizResult"
+                    :max-points="props.field.quiz?.points ?? null"
+                    :show-points="quizController?.spec.value?.showPoints ?? true"
+                />
 
                 <RemoteOptionsFooter
                     v-if="isRemote"

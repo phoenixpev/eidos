@@ -16,12 +16,16 @@ export function createServerAutosaveDriver(): AutosaveDriver {
             const response = await formFetch<ServerAutosaveResponse | undefined>(ctx.endpoint, {
                 method: 'POST',
                 contextToken: ctx.contextToken,
+                botClearance: ctx.botClearance ?? null,
                 signal: ctx.signal,
                 body: {
                     contextToken: ctx.contextToken,
                     lastActiveStep: entry.lastActiveStep,
                     clientTabId: entry.clientTabId ?? ctx.clientTabId,
                     values: entry.values,
+                    ...(entry.meta && Object.keys(entry.meta).length > 0
+                        ? { meta: entry.meta }
+                        : {}),
                 },
             });
 

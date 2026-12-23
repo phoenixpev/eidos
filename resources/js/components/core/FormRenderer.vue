@@ -276,6 +276,22 @@ defineExpose({
         @engine-mismatch="emit('engine-mismatch', $event)"
         @resume-link-sent="emit('resume-link-sent', $event)"
         @resume-superseded="emit('resume-superseded', $event)"
+        @payment-status="emit('payment-status', $event)"
+        @capture-state="emit('capture-state', $event)"
+        @capture-error="emit('capture-error', $event)"
+        @annotation-saved="emit('annotation-saved', $event)"
+        @upload-status="emit('upload-status', $event)"
+        @exclusive-cleared="emit('exclusive-cleared', $event)"
+        @capacity-updated="emit('capacity-updated', $event)"
+        @capacity-hold-changed="emit('capacity-hold-changed', $event)"
+        @quiz-answer-checked="emit('quiz-answer-checked', $event)"
+        @quiz-graded="emit('quiz-graded', $event)"
+        @timer-started="emit('timer-started', $event)"
+        @timer-warning="emit('timer-warning', $event)"
+        @timer-extended="emit('timer-extended', $event)"
+        @timer-paused="emit('timer-paused', $event)"
+        @timer-resumed="emit('timer-resumed', $event)"
+        @timer-expired="emit('timer-expired', $event)"
     >
         <template v-for="(_, slotName) in $slots" #[slotName]="slotProps">
             <slot :name="slotName" v-bind="slotProps ?? {}" />

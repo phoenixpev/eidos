@@ -8,6 +8,13 @@ import type {
 } from './access-and-safety';
 import type { BotDetectionSchema } from './bot-detection';
 import type {
+    CapacityFieldSpec,
+    ChoiceOptionValue,
+    ChoiceOtherSpec,
+    OptionCapacity,
+    ReportingMeta,
+} from './choice';
+import type {
     DisplayFormat,
     EngineSchema,
     LookupTableSpec,
@@ -16,8 +23,25 @@ import type {
     SchemaVariables,
     ServerConditionSpec,
 } from './engine';
+import type {
+    AddressSearchConfig,
+    CodeEditorConfig,
+    LocationConfig,
+    MorphToSelectConfig,
+    PaymentConfig,
+    RecurrenceConfig,
+    TreeSelectConfig,
+    UnitNumberConfig,
+} from './fields-additional';
 import type { MaskedFieldSchema } from './privacy';
+import type {
+    QuizFormSpec,
+    QuizQuestionSpec,
+    QuizResult,
+    QuizResultView,
+} from './quiz';
 import type { GuestResumeConfig, ReceiptEmailMeta } from './resume';
+import type { TimerFormSpec, TimerOnExpire } from './timer';
 import type {
     FileFieldScanSchema,
     TempUploadStatusResponse,
@@ -143,7 +167,8 @@ export type PostSubmitBehavior =
     | 'stay_and_rehydrate'
     | 'reset_and_stay'
     | 'close_and_refresh_parent'
-    | 'show_receipt';
+    | 'show_receipt'
+    | 'show_quiz_result';
 
 export type WizardNavigation = 'linear' | 'free';
 
@@ -268,6 +293,10 @@ export interface OptionItem {
     icon?: string | null;
     color?: string | null;
     disabled?: boolean;
+    exclusive?: boolean;
+    capacity?: OptionCapacity | null;
+    isOther?: boolean;
+    pinned?: boolean;
     meta?: Record<string, unknown>;
 }
 
@@ -486,6 +515,34 @@ export interface FieldSchema {
     emptyDisplay?: string;
     announce?: 'polite' | 'off';
     serverOnly?: boolean;
+    // E09 choice / capacity / reporting / quiz additions
+    other?: ChoiceOtherSpec | null;
+    exclusive?: ChoiceOptionValue[];
+    capacity?:
+        | (CapacityFieldSpec & {
+              holdsEndpoint?: string | null;
+              snapshots?: Record<string, OptionCapacity>;
+          })
+        | (Partial<CapacityFieldSpec> & {
+              holdsEndpoint?: string | null;
+              snapshots?: Record<string, OptionCapacity>;
+          })
+        | null;
+    reporting?: ReportingMeta | null;
+    quiz?: QuizQuestionSpec | null;
+    // E08 media additions
+    resumable?: Record<string, unknown> | null;
+    annotation?: Record<string, unknown> | null;
+    capture?: Record<string, unknown> | null;
+    // E07 Tier 1 & Tier 2 field additions
+    tree?: TreeSelectConfig | null;
+    morph?: MorphToSelectConfig | null;
+    address?: AddressSearchConfig | null;
+    location?: LocationConfig | null;
+    payment?: PaymentConfig | null;
+    code?: CodeEditorConfig | null;
+    recurrence?: RecurrenceConfig | null;
+    unitNumber?: UnitNumberConfig | null;
 }
 
 export interface ContainerSchema {
@@ -899,6 +956,21 @@ export interface FormSchema {
     botDetection?: BotDetectionSchema | null;
     access?: FormAccessSchema | null;
     session?: FormSessionSchema | null;
+    quiz?: (Partial<QuizFormSpec> & {
+        resultView?: QuizResultView;
+        startAttemptEndpoint?: string | null;
+    }) | null;
+    timers?: (Partial<TimerFormSpec> & {
+        durationSeconds?: number;
+        onExpire?: TimerOnExpire;
+        warnAt?: readonly number[];
+        essential?: boolean;
+        graceSeconds?: number;
+        extendable?: { times: number; addMinutes: number; promptSeconds: number } | null;
+        pausable?: { allowed: boolean; maxPauses: number; maxTotalSeconds: number } | null;
+        endpoint?: string | null;
+    }) | null;
+    randomization?: Record<string, unknown> | null;
 }
 
 export type DeferredSubmissionStatus =
@@ -935,6 +1007,7 @@ export interface FormReceiptPayload {
     allowNewSubmission?: boolean;
     printable?: boolean;
     receiptEmail?: ReceiptEmailMeta | null;
+    quizResult?: QuizResult | null;
 }
 
 export interface FormFlashPayload {

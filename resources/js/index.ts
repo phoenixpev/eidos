@@ -118,6 +118,8 @@ export {
 } from './engine/validationCoalescer';
 export * from './engine/shortcuts';
 export * from './engine/csvImport';
+export * from './engine/units';
+export * from './engine/calendarUnits';
 export {
     REDACTED_MASK,
     collectRedactedPaths,
@@ -254,6 +256,54 @@ export {
     type RepeaterCountChangedPayload,
     type UseRepeaterCountOptions,
 } from './composables/useRepeaterCount';
+export {
+    useTreeOptions,
+    type UseTreeOptionsOptions,
+    type ReadonlyTreeOptionItem,
+} from './composables/useTreeOptions';
+export { useCalendarUnits } from './composables/useCalendarUnits';
+export {
+    useUnitNumber,
+    type UseUnitNumberOptions,
+} from './composables/useUnitNumber';
+export {
+    useMorphToSelect,
+    type UseMorphToSelectOptions,
+} from './composables/useMorphToSelect';
+export {
+    useChoice,
+    type UseChoiceOptions,
+    type UseChoiceReturn,
+} from './composables/useChoice';
+export {
+    CAPACITY_BECAME_FULL_MESSAGE,
+    formatHoldCountdown,
+    isCapacityOptionFull,
+    useCapacity,
+    type EchoCapacityChannelLike,
+    type EchoCapacityClientLike,
+    type UseCapacityOptions,
+    type UseCapacityReturn,
+} from './composables/useCapacity';
+export {
+    formatQuizFeedbackAnnouncement,
+    formatQuizOutcomeLabel,
+    isBlankAnswer,
+    useQuiz,
+    type UseQuizOptions,
+    type UseQuizReturn,
+} from './composables/useQuiz';
+export {
+    FINAL_ASSERTIVE_THRESHOLD_SECONDS,
+    MIN_EXTENSION_PROMPT_SECONDS,
+    computeTimerVisualState,
+    formatRemainingAnnouncement,
+    formatTimerDuration,
+    getEffectivePromptSeconds,
+    useFormTimer,
+    type UseFormTimerOptions,
+    type UseFormTimerReturn,
+} from './composables/useFormTimer';
 
 // Plugin
 export { createFormBuilder, createFormBuilderContext } from './plugin';
@@ -309,6 +359,13 @@ export {
 export { default as FormResumeLaterDialog } from './components/core/FormResumeLaterDialog.vue';
 export { default as FormResumeSupersededBanner } from './components/core/FormResumeSupersededBanner.vue';
 export { default as FormReferenceDisplay } from './components/core/FormReferenceDisplay.vue';
+export { default as FormClientOnly } from './components/core/FormClientOnly.vue';
+export { default as FormCapacityBadge } from './components/core/FormCapacityBadge.vue';
+export { default as FormQuizFeedback } from './components/core/FormQuizFeedback.vue';
+export { default as FormQuizResult } from './components/core/FormQuizResult.vue';
+export { default as FormTimer } from './components/core/FormTimer.vue';
+export { default as FormTimerStart } from './components/core/FormTimerStart.vue';
+export { default as FormTimerPause } from './components/core/FormTimerPause.vue';
 
 // Mode components
 export { default as FormFilterBar } from './components/modes/FormFilterBar.vue';
@@ -340,6 +397,7 @@ export { default as StepLayout } from './components/layouts/StepLayout.vue';
 export { default as RepeaterLayout } from './components/layouts/RepeaterLayout.vue';
 export { default as TableRepeaterLayout } from './components/layouts/TableRepeaterLayout.vue';
 export { default as BlockBuilderLayout } from './components/layouts/BlockBuilderLayout.vue';
+export { default as QuestionPoolLayout } from './components/layouts/QuestionPoolLayout.vue';
 
 // Shared field UI
 export { default as FieldWrapper } from './components/fields/shared/FieldWrapper.vue';
@@ -359,6 +417,7 @@ export {
     default as FormMaskedValue,
     type FormMaskedValueProps,
 } from './components/fields/shared/FormMaskedValue.vue';
+export { default as FormScale } from './components/fields/shared/FormScale.vue';
 
 // Display elements
 export { default as AlertElement } from './components/fields/display/AlertElement.vue';
@@ -394,3 +453,10 @@ export {
     type CalculatedDisplayFormat,
     type CalculatedFieldProps,
 } from './components/fields/CalculatedField.vue';
+export { default as TreeSelectField } from './components/fields/TreeSelectField.vue';
+export { default as DurationField } from './components/fields/DurationField.vue';
+export { default as MonthPickerField } from './components/fields/MonthPickerField.vue';
+export { default as YearPickerField } from './components/fields/YearPickerField.vue';
+export { default as WeekPickerField } from './components/fields/WeekPickerField.vue';
+export { default as UnitNumberField } from './components/fields/UnitNumberField.vue';
+export { default as MorphToSelectField } from './components/fields/MorphToSelectField.vue';
