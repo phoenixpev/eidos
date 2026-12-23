@@ -17,7 +17,6 @@ use Eidos\Forms\Forms\Config\FileScanningConfig;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Layouts\BlockBuilder;
-use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Models\FormUploadSession;
 use Eidos\Forms\Models\TempUpload;
@@ -42,7 +41,7 @@ use Symfony\Component\HttpFoundation\Response;
 
 final class TusUploadController
 {
-    private const string CORS_ALLOW_HEADERS = 'X-Form-Context-Token,Tus-Resumable,Upload-Length,Upload-Metadata,Upload-Offset,Upload-Checksum,Content-Type';
+    private const string CORS_ALLOW_HEADERS = 'X-Form-Context-Token,X-Form-Bot-Clearance,Tus-Resumable,Upload-Length,Upload-Metadata,Upload-Offset,Upload-Checksum,Content-Type';
 
     private const string CORS_EXPOSE_HEADERS = 'Tus-Resumable,Upload-Offset,Upload-Length,Upload-Expires,Location';
 
@@ -214,7 +213,9 @@ final class TusUploadController
 
                 return $errorResponse;
             } finally {
-                fclose($stream);
+                if (is_resource($stream)) {
+                    fclose($stream);
+                }
             }
 
             if ($session->upload_offset === $session->upload_length && $session->status === UploadSessionStatus::Active) {
@@ -363,7 +364,9 @@ final class TusUploadController
 
             return $errorResponse;
         } finally {
-            fclose($stream);
+            if (is_resource($stream)) {
+                fclose($stream);
+            }
         }
 
         if ($updated->upload_offset === $updated->upload_length && $updated->status === UploadSessionStatus::Active) {
@@ -901,7 +904,7 @@ final class TusUploadController
             }
 
             if ($node instanceof ContainerContract) {
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $groupPrefix = $node->getPrefix();
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
                     : $prefix;

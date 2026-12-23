@@ -74,10 +74,11 @@ final class PruneUploadsCommand extends Command
         $this->info("Pruned {$deleted} expired temporary upload(s).");
 
         $now = CarbonImmutable::now('UTC');
+        $failedLedgerObjectDeletes = 0;
         $failedQuarantineDeletes = 0;
         $ledger = $uploads->getLedger();
         if ($ledger !== null && $ledger->isAvailable()) {
-            $this->deleteExpiredLedgerObjects($ledger, $now);
+            $failedLedgerObjectDeletes = $this->deleteExpiredLedgerObjects($ledger, $now);
             $ledgerExpired = $ledger->pruneExpired($now);
 
             if ($ledgerExpired > 0) {
@@ -114,10 +115,12 @@ final class PruneUploadsCommand extends Command
             }
         }
 
-        return ($failedQuarantineDeletes === 0 && $failedSessionExpirations === 0) ? self::SUCCESS : self::FAILURE;
+        return ($failedLedgerObjectDeletes === 0 && $failedQuarantineDeletes === 0 && $failedSessionExpirations === 0)
+            ? self::SUCCESS
+            : self::FAILURE;
     }
 
-    private function deleteExpiredLedgerObjects(TempUploadRepositoryContract $ledger, CarbonImmutable $now): void
+    private function deleteExpiredLedgerObjects(TempUploadRepositoryContract $ledger, CarbonImmutable $now): int
     {
         $cutoffString = $now->utc()->toDateTimeString();
         $lastId = '';
@@ -160,6 +163,8 @@ final class PruneUploadsCommand extends Command
         if ($failedDeletes > 0) {
             $this->warn("Failed to delete {$failedDeletes} expired temporary upload artifact(s).");
         }
+
+        return $failedDeletes;
     }
 
     /**

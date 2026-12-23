@@ -14,6 +14,7 @@ use Eidos\Forms\Exceptions\ResumableUploadException;
 use Eidos\Forms\Models\FormUploadSession;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Container\Container as IlluminateContainer;
+use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
@@ -192,19 +193,111 @@ final class TusUploadDriver implements ResumableUploadDriverContract
             ? $maxChunkBytes
             : $this->chunkSizeBytes();
 
-        $lock = Cache::lock("fb:tus:{$session->id}", self::LOCK_SECONDS);
-        if (! $lock->block(self::LOCK_WAIT_SECONDS)) {
-            throw ResumableUploadException::sessionNotActive(
-                $session->id,
-                $session->status->value,
-                'Upload session is currently busy processing another chunk.',
-            );
-        }
-
         $tempChunkPath = null;
+        $chunkBytes = 0;
         $expiredToDispatch = null;
+        $lock = Cache::lock("fb:tus:{$session->id}", self::LOCK_SECONDS);
+        $lockAcquired = false;
 
         try {
+            // Stream and checksum-verify into an isolated temp chunk file BEFORE acquiring the cache lock
+            // so slow client network I/O never holds the lock, and checksum failures (460) leave staging untouched.
+            if ($session->status === UploadSessionStatus::Active && ! $session->expires_at->isPast()) {
+                $preLockLimit = ($expectedOffset === $session->upload_offset && $session->upload_length >= $session->upload_offset)
+                    ? min($effectiveChunkLimit, $session->upload_length - $session->upload_offset)
+                    : $effectiveChunkLimit;
+
+                $tempChunkPath = $this->createTempChunkFile();
+                $chunkWriteHandle = @fopen($tempChunkPath, 'wb');
+                if ($chunkWriteHandle === false) {
+                    throw new \RuntimeException('Unable to open temporary chunk staging file.');
+                }
+
+                $hashContext = $parsedChecksum !== null ? hash_init($parsedChecksum['algorithm']) : null;
+
+                try {
+                    while (! feof($inputStream)) {
+                        $buffer = fread($inputStream, self::STREAM_READ_BYTES);
+                        if ($buffer === false) {
+                            throw ResumableUploadException::invalidRequest('Failed to read upload chunk stream.', 400, sessionId: $session->id);
+                        }
+
+                        if ($buffer === '') {
+                            if (feof($inputStream)) {
+                                break;
+                            }
+
+                            continue;
+                        }
+
+                        $readLength = strlen($buffer);
+                        $chunkBytes += $readLength;
+
+                        if ($chunkBytes > $effectiveChunkLimit) {
+                            throw ResumableUploadException::payloadTooLarge(
+                                "Upload chunk exceeds maximum chunk size of {$effectiveChunkLimit} bytes.",
+                                $session->id,
+                            );
+                        }
+
+                        if ($chunkBytes > $preLockLimit) {
+                            throw ResumableUploadException::payloadTooLarge(
+                                'Upload chunk would exceed declared Upload-Length.',
+                                $session->id,
+                            );
+                        }
+
+                        if ($hashContext !== null) {
+                            hash_update($hashContext, $buffer);
+                        }
+
+                        $written = 0;
+                        while ($written < $readLength) {
+                            $bytesWritten = fwrite($chunkWriteHandle, substr($buffer, $written));
+                            if ($bytesWritten === false || $bytesWritten === 0) {
+                                throw new \RuntimeException('Failed to write upload chunk to temporary file.');
+                            }
+                            $written += $bytesWritten;
+                        }
+                    }
+
+                    fflush($chunkWriteHandle);
+                } finally {
+                    if (is_resource($chunkWriteHandle)) {
+                        fclose($chunkWriteHandle);
+                    }
+                }
+
+                if ($parsedChecksum !== null && $hashContext !== null) {
+                    $actualRawDigest = hash_final($hashContext, true);
+                    if (! hash_equals($parsedChecksum['digest'], $actualRawDigest)) {
+                        throw ResumableUploadException::checksumMismatch(
+                            'Upload chunk checksum mismatch.',
+                            statusCode: 460,
+                            sessionId: $session->id,
+                        );
+                    }
+                }
+            }
+
+            try {
+                $lockAcquired = (bool) $lock->block(self::LOCK_WAIT_SECONDS);
+            } catch (LockTimeoutException) {
+                throw ResumableUploadException::sessionNotActive(
+                    $session->id,
+                    $session->status->value,
+                    'Upload session is currently busy processing another chunk.',
+                );
+            }
+
+            if (! $lockAcquired) {
+                throw ResumableUploadException::sessionNotActive(
+                    $session->id,
+                    $session->status->value,
+                    'Upload session is currently busy processing another chunk.',
+                );
+            }
+
             $fresh = $session->newQuery()->where('id', $session->id)->first();
             if (! $fresh instanceof FormUploadSession) {
                 throw ResumableUploadException::notFound();
@@ -235,83 +328,16 @@ final class TusUploadDriver implements ResumableUploadDriverContract
             }
 
             $remainingBytes = $fresh->upload_length - $fresh->upload_offset;
-            if ($remainingBytes < 0) {
-                throw ResumableUploadException::payloadTooLarge('Upload already exceeds declared Upload-Length.', $fresh->id);
+            if ($remainingBytes < 0 || $chunkBytes > $remainingBytes) {
+                throw ResumableUploadException::payloadTooLarge(
+                    $remainingBytes < 0
+                        ? 'Upload already exceeds declared Upload-Length.'
+                        : 'Upload chunk would exceed declared Upload-Length.',
+                    $fresh->id,
+                );
             }
 
-            // Stream into an isolated temp chunk file first so checksum failures (460) leave the staging file untouched.
-            $tempChunkPath = $this->createTempChunkFile();
-            $chunkWriteHandle = @fopen($tempChunkPath, 'wb');
-            if ($chunkWriteHandle === false) {
-                throw new \RuntimeException('Unable to open temporary chunk staging file.');
-            }
-
-            $hashContext = $parsedChecksum !== null ? hash_init($parsedChecksum['algorithm']) : null;
-            $chunkBytes = 0;
-
-            try {
-                while (! feof($inputStream)) {
-                    $buffer = fread($inputStream, self::STREAM_READ_BYTES);
-                    if ($buffer === false) {
-                        throw ResumableUploadException::invalidRequest('Failed to read upload chunk stream.', 400, sessionId: $fresh->id);
-                    }
-
-                    if ($buffer === '') {
-                        if (feof($inputStream)) {
-                            break;
-                        }
-
-                        continue;
-                    }
-
-                    $readLength = strlen($buffer);
-                    $chunkBytes += $readLength;
-
-                    if ($chunkBytes > $effectiveChunkLimit) {
-                        throw ResumableUploadException::payloadTooLarge(
-                            "Upload chunk exceeds maximum chunk size of {$effectiveChunkLimit} bytes.",
-                            $fresh->id,
-                        );
-                    }
-
-                    if ($chunkBytes > $remainingBytes) {
-                        throw ResumableUploadException::payloadTooLarge(
-                            'Upload chunk would exceed declared Upload-Length.',
-                            $fresh->id,
-                        );
-                    }
-
-                    if ($hashContext !== null) {
-                        hash_update($hashContext, $buffer);
-                    }
-
-                    $written = 0;
-                    while ($written < $readLength) {
-                        $bytesWritten = fwrite($chunkWriteHandle, substr($buffer, $written));
-                        if ($bytesWritten === false || $bytesWritten === 0) {
-                            throw new \RuntimeException('Failed to write upload chunk to temporary file.');
-                        }
-                        $written += $bytesWritten;
-                    }
-                }
-
-                fflush($chunkWriteHandle);
-            } finally {
-                fclose($chunkWriteHandle);
-            }
-
-            if ($hashContext !== null) {
-                $actualRawDigest = hash_final($hashContext, true);
-                if (! hash_equals($parsedChecksum['digest'], $actualRawDigest)) {
-                    throw ResumableUploadException::checksumMismatch(
-                        'Upload chunk checksum mismatch.',
-                        statusCode: 460,
-                        sessionId: $fresh->id,
-                    );
-                }
-            }
-
-            if ($chunkBytes > 0) {
+            if ($chunkBytes > 0 && $tempChunkPath !== null) {
                 $stagingAbsolutePath = $this->resolveAbsolutePath($fresh->disk, $fresh->path);
                 $parentDir = dirname($stagingAbsolutePath);
                 if (! is_dir($parentDir) && ! @mkdir($parentDir, 0755, true) && ! is_dir($parentDir)) {
@@ -354,8 +380,12 @@ final class TusUploadDriver implements ResumableUploadDriverContract
                         flock($stagingHandle, LOCK_UN);
                     }
                 } finally {
-                    fclose($chunkReadHandle);
-                    fclose($stagingHandle);
+                    if (is_resource($chunkReadHandle)) {
+                        fclose($chunkReadHandle);
+                    }
+                    if (is_resource($stagingHandle)) {
+                        fclose($stagingHandle);
+                    }
                 }
             }
 
@@ -369,7 +399,9 @@ final class TusUploadDriver implements ResumableUploadDriverContract
                 @unlink($tempChunkPath);
             }
 
-            $lock->release();
+            if ($lockAcquired) {
+                $lock->release();
+            }
 
             if ($expiredToDispatch !== null) {
                 $this->dispatchEvent($expiredToDispatch);
@@ -421,7 +453,23 @@ final class TusUploadDriver implements ResumableUploadDriverContract
     public function abort(FormUploadSession $session): void
     {
         $lock = Cache::lock("fb:tus:{$session->id}", self::LOCK_SECONDS);
-        $lock->block(self::LOCK_WAIT_SECONDS);
+        try {
+            $acquired = (bool) $lock->block(self::LOCK_WAIT_SECONDS);
+        } catch (LockTimeoutException) {
+            throw ResumableUploadException::sessionNotActive(
+                $session->id,
+                $session->status->value,
+                'Upload session is currently busy.',
+            );
+        }
+
+        if (! $acquired) {
+            throw ResumableUploadException::sessionNotActive(
+                $session->id,
+                $session->status->value,
+                'Upload session is currently busy.',
+            );
+        }
 
         $abortedEvent = null;
 
