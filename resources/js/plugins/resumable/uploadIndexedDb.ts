@@ -50,6 +50,7 @@ export interface UploadIndexedDbStoreOptions {
 export interface UploadIndexedDbStore {
     buildKey: (formKey: string, fieldPath: string, fingerprint: string) => string;
     get: (key: string) => Promise<UploadIndexedDbRecord | null>;
+    /** Upserts a record; omits `blob` to preserve any previously stored blob (pass `blob: null` to clear). */
     put: (record: UploadIndexedDbRecord) => Promise<void>;
     remove: (key: string) => Promise<void>;
     findByField: (formKey: string, fieldPath: string) => Promise<UploadIndexedDbRecord[]>;
@@ -68,6 +69,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isValidProtocol(value: unknown): value is ResumableProtocol {
     return value === 'tus' || value === 's3_multipart';
+}
+
+function mergeExistingBlob(
+    record: UploadIndexedDbRecord,
+    existing: UploadIndexedDbRecord | null | undefined,
+): UploadIndexedDbRecord {
+    if (record.blob !== undefined || !existing || existing.blob === undefined) {
+        return record;
+    }
+    return { ...record, blob: existing.blob };
 }
 
 function isValidStoredRecord(value: unknown): value is UploadIndexedDbRecord {
@@ -254,46 +265,75 @@ export function createUploadIndexedDbStore(
         const copy: UploadIndexedDbRecord = { ...record };
         const db = await openDb();
         if (db === null) {
-            memory.set(copy.key, copy);
+            const next = mergeExistingBlob(copy, memory.get(copy.key));
+            memory.set(next.key, next);
             return;
         }
         await new Promise<void>((resolve) => {
+            const writeToStore = (
+                store: IDBObjectStore,
+                next: UploadIndexedDbRecord,
+            ): void => {
+                try {
+                    const req = store.put(next);
+                    req.onsuccess = () => {
+                        memory.set(next.key, next);
+                        resolve();
+                    };
+                    req.onerror = () => {
+                        // Retry without blob on quota or serialization error.
+                        if (next.blob !== undefined && next.blob !== null) {
+                            const withoutBlob: UploadIndexedDbRecord = { ...next, blob: null };
+                            try {
+                                const retryTx = db.transaction(storeName, 'readwrite');
+                                const retryReq = retryTx.objectStore(storeName).put(withoutBlob);
+                                retryReq.onsuccess = () => {
+                                    memory.set(withoutBlob.key, withoutBlob);
+                                    resolve();
+                                };
+                                retryReq.onerror = () => {
+                                    memory.set(withoutBlob.key, withoutBlob);
+                                    resolve();
+                                };
+                                return;
+                            } catch {
+                                memory.set(withoutBlob.key, withoutBlob);
+                                resolve();
+                                return;
+                            }
+                        }
+                        memory.set(next.key, next);
+                        resolve();
+                    };
+                } catch {
+                    switchToFallback();
+                    memory.set(next.key, next);
+                    resolve();
+                }
+            };
+
             try {
                 const tx = db.transaction(storeName, 'readwrite');
                 const store = tx.objectStore(storeName);
-                const req = store.put(copy);
-                req.onsuccess = () => {
-                    memory.set(copy.key, copy);
-                    resolve();
+                if (copy.blob !== undefined) {
+                    writeToStore(store, copy);
+                    return;
+                }
+                const getReq = store.get(copy.key);
+                getReq.onsuccess = () => {
+                    const existing: unknown = getReq.result;
+                    const next = isValidStoredRecord(existing)
+                        ? mergeExistingBlob(copy, existing)
+                        : copy;
+                    writeToStore(store, next);
                 };
-                req.onerror = () => {
-                    // Retry without blob on quota or serialization error.
-                    if (copy.blob !== undefined && copy.blob !== null) {
-                        const withoutBlob: UploadIndexedDbRecord = { ...copy, blob: null };
-                        try {
-                            const retryTx = db.transaction(storeName, 'readwrite');
-                            const retryReq = retryTx.objectStore(storeName).put(withoutBlob);
-                            retryReq.onsuccess = () => {
-                                memory.set(withoutBlob.key, withoutBlob);
-                                resolve();
-                            };
-                            retryReq.onerror = () => {
-                                memory.set(withoutBlob.key, withoutBlob);
-                                resolve();
-                            };
-                            return;
-                        } catch {
-                            memory.set(withoutBlob.key, withoutBlob);
-                            resolve();
-                            return;
-                        }
-                    }
-                    memory.set(copy.key, copy);
-                    resolve();
+                getReq.onerror = () => {
+                    writeToStore(store, mergeExistingBlob(copy, memory.get(copy.key)));
                 };
             } catch {
                 switchToFallback();
-                memory.set(copy.key, copy);
+                const next = mergeExistingBlob(copy, memory.get(copy.key));
+                memory.set(next.key, next);
                 resolve();
             }
         });

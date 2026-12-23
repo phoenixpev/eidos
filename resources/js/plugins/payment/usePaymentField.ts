@@ -753,10 +753,11 @@ export function usePaymentField(
             amount: intentResp.amount,
             currency: intentResp.currency,
         });
+        const confirmReturnUrl = intentResp.returnUrl ?? cfg.returnUrl;
         const confirmRes = await stripeInstance.confirmPayment({
             elements: elementsInstance,
             clientSecret: intentResp.clientSecret,
-            confirmParams: cfg.returnUrl ? { return_url: cfg.returnUrl } : {},
+            confirmParams: confirmReturnUrl ? { return_url: confirmReturnUrl } : {},
             redirect: cfg.allowRedirects ? 'always' : 'if_required',
         });
         if (disposed) {

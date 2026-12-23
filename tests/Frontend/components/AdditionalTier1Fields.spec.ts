@@ -523,7 +523,9 @@ describe('TreeSelectField & useTreeOptions', () => {
         await flushPromises();
 
         expect(wrapper.get('[data-slot="tree-checkbox"]').attributes('aria-disabled')).toBe('true');
-        await wrapper.get('button[aria-label="Expand Europe"]').trigger('click');
+        const europeNode = wrapper.get('[data-slot="tree-node"]');
+        expect(europeNode.find('button').exists()).toBe(false);
+        await europeNode.get('span[aria-hidden="true"]').trigger('click');
         await flushPromises();
         expect(wrapper.findAll('[data-slot="tree-node"]').length).toBe(3);
     });
@@ -923,7 +925,7 @@ describe('MorphToSelectField & useMorphToSelect', () => {
         expect(morph.optionsWithPinned.value).toEqual([{ value: 9, label: 'Intro Video' }]);
     });
 
-    it('renders fieldset/legend, disables record combobox until type chosen, and moves focus on type switch', async () => {
+    it('renders fieldset/legend, disables record combobox until type chosen, and keeps focus on segmented-control type switch', async () => {
         const { runtime } = makeMockRuntime({ contextToken: 'tok_morph_ui' });
         vi.stubGlobal(
             'fetch',
@@ -984,6 +986,6 @@ describe('MorphToSelectField & useMorphToSelect', () => {
         await flushPromises();
 
         expect(recordInput.attributes('disabled')).toBeUndefined();
-        expect(document.activeElement).toBe(recordInput.element);
+        expect(document.activeElement).not.toBe(recordInput.element);
     });
 });
