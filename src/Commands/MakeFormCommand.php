@@ -170,16 +170,10 @@ final class MakeFormCommand extends Command
         $validator = $this->laravel->bound(FormBlueprintValidator::class)
             ? $this->laravel->make(FormBlueprintValidator::class)
             : new FormBlueprintValidator;
-        if (! $validator instanceof FormBlueprintValidator) {
-            $validator = new FormBlueprintValidator;
-        }
 
         $generator = $this->laravel->bound(FormBlueprintGenerator::class)
             ? $this->laravel->make(FormBlueprintGenerator::class)
             : new FormBlueprintGenerator;
-        if (! $generator instanceof FormBlueprintGenerator) {
-            $generator = new FormBlueprintGenerator;
-        }
 
         $overrideFormName = preg_match(FormBlueprintValidator::FORM_NAME_PATTERN, $className) === 1
             ? $className
@@ -238,9 +232,6 @@ final class MakeFormCommand extends Command
         $aiManager = $this->laravel->bound(AiManager::class)
             ? $this->laravel->make(AiManager::class)
             : new AiManager($this->laravel);
-        if (! $aiManager instanceof AiManager) {
-            $aiManager = new AiManager($this->laravel);
-        }
 
         if (! $aiManager->isConfigured()) {
             $this->error('No AI driver is configured. Configure form-builder.ai.driver before using --prompt.');

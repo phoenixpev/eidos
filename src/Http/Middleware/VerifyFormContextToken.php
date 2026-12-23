@@ -6,11 +6,13 @@ namespace Eidos\Forms\Http\Middleware;
 
 use Carbon\CarbonImmutable;
 use Closure;
+use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Models\FormUploadSession;
+use Eidos\Forms\Offline\OfflineSubmissionService;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\FormErrorCode;
@@ -34,6 +36,12 @@ final class VerifyFormContextToken
         'form-builder.validate',
         'form-builder.options',
         'form-builder.dev.preview-as',
+    ];
+
+    /** @var list<string> */
+    private const array OFFLINE_REPLAY_UPLOAD_ROUTES = [
+        'form-builder.uploads.store',
+        'form-builder.headless.uploads.store',
     ];
 
     public function __construct(
@@ -100,23 +108,37 @@ final class VerifyFormContextToken
                 );
             }
         } catch (InvalidContextTokenException $exception) {
-            if ($exception->errorCode === 'context_user_mismatch') {
+            if (
+                $purpose === 'form'
+                && $token !== ''
+                && $exception->errorCode === InvalidContextTokenException::ERROR_CODE
+                && $this->isOfflineReplayUploadRequest($request)
+            ) {
+                $container = IlluminateContainer::getInstance();
+                if ($container->bound(OfflineSubmissionService::class)) {
+                    try {
+                        $payload = $container->make(OfflineSubmissionService::class)->verifyGraceToken(
+                            request: $request,
+                            formKey: $formKey,
+                            enforcePayloadSize: false,
+                        );
+                    } catch (FormBuilderException $offlineException) {
+                        return new JsonResponse($offlineException->toArray(), $offlineException->statusCode);
+                    }
+                } else {
+                    return $this->invalidContextResponse();
+                }
+            } elseif ($exception->errorCode === 'context_user_mismatch') {
                 return $this->userMismatchResponse();
-            }
-
-            if ($exception->errorCode === FormErrorCode::AccessLocked->value) {
+            } elseif ($exception->errorCode === FormErrorCode::AccessLocked->value) {
                 return $this->accessLockedResponse();
-            }
-
-            if ($exception->errorCode === FormErrorCode::ContextTokenExpired->value) {
+            } elseif ($exception->errorCode === FormErrorCode::ContextTokenExpired->value) {
                 return $this->contextExpiredResponse();
-            }
-
-            if ($exception->errorCode === FormErrorCode::PreviewTokenReadOnly->value) {
+            } elseif ($exception->errorCode === FormErrorCode::PreviewTokenReadOnly->value) {
                 return $this->previewReadOnlyResponse();
+            } else {
+                return $this->invalidContextResponse();
             }
-
-            return $this->invalidContextResponse();
         }
 
         if ($payload->purpose === 'preview') {
@@ -140,6 +162,25 @@ final class VerifyFormContextToken
         }
 
         return $response;
+    }
+
+    private function isOfflineReplayUploadRequest(Request $request): bool
+    {
+        $route = $request->route();
+        $routeName = $route instanceof Route ? $route->getName() : null;
+        if (! is_string($routeName) || ! in_array($routeName, self::OFFLINE_REPLAY_UPLOAD_ROUTES, true)) {
+            return false;
+        }
+
+        if ($request->header(OfflineSubmissionService::REPLAY_HEADER) !== '1') {
+            return false;
+        }
+
+        $container = IlluminateContainer::getInstance();
+        $config = $container->bound('config') ? $container->make('config') : null;
+
+        return $config instanceof ConfigRepository
+            && $config->get('form-builder.integrations.offline.enabled', false) === true;
     }
 
     private function extractToken(Request $request): string

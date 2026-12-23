@@ -2467,17 +2467,20 @@ final class SchemaSerializer
                     ttlMinutes: $ttlMinutes,
                 );
 
-                $aiMeta = $this->serializeFieldAi(
-                    node: $node,
-                    form: $form,
-                    fieldCanEdit: $fieldCanEdit,
-                    trackingPath: $trackingPath,
-                    formId: $formId,
-                    routePrefix: $routePrefix,
-                    tenantId: $tenantId,
-                );
-                if ($aiMeta !== null) {
-                    $serializedField['ai'] = $aiMeta;
+                $aiForm = $authContext['form'] ?? null;
+                if ($aiForm instanceof AbstractForm) {
+                    $aiMeta = $this->serializeFieldAi(
+                        node: $node,
+                        form: $aiForm,
+                        fieldCanEdit: $fieldCanEdit,
+                        trackingPath: $trackingPath,
+                        formId: $formId,
+                        routePrefix: $routePrefix,
+                        tenantId: $tenantId,
+                    );
+                    if ($aiMeta !== null) {
+                        $serializedField['ai'] = $aiMeta;
+                    }
                 }
 
                 if (! $fieldCanEdit) {
@@ -5575,7 +5578,7 @@ final class SchemaSerializer
             $ai['extract'] = $extract;
         }
 
-        return $ai !== [] ? $ai : null;
+        return $ai;
     }
 
     private function readConfigFloat(string $key, float $default): float

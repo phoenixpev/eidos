@@ -297,6 +297,7 @@ use Eidos\Forms\Submissions\SubmissionStore;
 use Eidos\Forms\Submissions\UndoSendCoordinator;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\FeatureFlagGate;
+use Eidos\Forms\Support\FormBuilderContext;
 use Eidos\Forms\Support\FormErrorCode;
 use Eidos\Forms\Support\FormLinter;
 use Eidos\Forms\Support\HtmlSanitizer;
@@ -443,6 +444,19 @@ final class FormBuilderServiceProvider extends ServiceProvider
         $this->app->singleton(
             TenantContext::class,
             static fn (Application $app): TenantContext => new TenantContext($app),
+        );
+
+        $this->app->scoped(
+            FormBuilderContext::class,
+            static function (Application $app): FormBuilderContext {
+                $config = $app->bound('config') ? $app->make('config') : null;
+                $rawLocale = $config instanceof ConfigRepository ? $config->get('app.locale', 'en') : 'en';
+                $rawTimezone = $config instanceof ConfigRepository ? $config->get('app.timezone', 'UTC') : 'UTC';
+                $locale = is_string($rawLocale) && trim($rawLocale) !== '' ? trim($rawLocale) : 'en';
+                $timezone = is_string($rawTimezone) && trim($rawTimezone) !== '' ? trim($rawTimezone) : 'UTC';
+
+                return new FormBuilderContext($locale, $timezone);
+            },
         );
 
         $this->app->singleton(
