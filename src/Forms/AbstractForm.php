@@ -20,11 +20,16 @@ use Eidos\Forms\Capacity\CapacityClaim;
 use Eidos\Forms\Capacity\CapacityResult;
 use Eidos\Forms\Capacity\CapacityService;
 use Eidos\Forms\Capacity\ClaimantRef;
+use Eidos\Forms\Capacity\DatabaseCapacityStore;
+use Eidos\Forms\Capacity\FullBehavior;
 use Eidos\Forms\Capacity\Models\FormCapacityClaim;
+use Eidos\Forms\Capacity\Models\FormCapacityPool;
+use Eidos\Forms\Capacity\PoolKey;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
 use Eidos\Forms\Collaboration\ReviewCommentStore;
 use Eidos\Forms\Collaboration\ReviewLockEnforcer;
 use Eidos\Forms\Compliance\ConsentSnapshotRecorder;
+use Eidos\Forms\Conditions\Condition;
 use Eidos\Forms\Conditions\StepBranchEvaluator;
 use Eidos\Forms\Contracts\ContainerContract;
 use Eidos\Forms\Contracts\DestinationDriverContract;
@@ -64,6 +69,10 @@ use Eidos\Forms\Enums\SoftValidationMode;
 use Eidos\Forms\Enums\TelemetryEventType;
 use Eidos\Forms\Enums\TempUploadStatus;
 use Eidos\Forms\Events\FormSubmitted;
+use Eidos\Forms\Events\PaymentSubmissionFailed;
+use Eidos\Forms\Events\TimedSubmissionAutoSubmitted;
+use Eidos\Forms\Exceptions\AnnotationRenderFailedException;
+use Eidos\Forms\Exceptions\CapacityExhaustedException;
 use Eidos\Forms\Exceptions\FormBuilderException;
 use Eidos\Forms\Exceptions\FormClosedException;
 use Eidos\Forms\Exceptions\FormValidationException;
@@ -86,21 +95,28 @@ use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\ImageUpload;
 use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Fields\MultiSelect;
+use Eidos\Forms\Fields\RadioGroup;
+use Eidos\Forms\Fields\RankingField;
 use Eidos\Forms\Fields\TagInput;
+use Eidos\Forms\Fields\TreeSelect;
 use Eidos\Forms\Fields\VideoRecorder;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\Config\FileScanningConfig;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
+use Eidos\Forms\Http\Middleware\EnforceFormTimers;
 use Eidos\Forms\Http\Middleware\VerifyBotDetection;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Jobs\ProcessDeferredSubmissionJob;
 use Eidos\Forms\Jobs\TranscodeMediaJob;
+use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\QuestionPool;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Layouts\Section;
+use Eidos\Forms\Layouts\Step;
 use Eidos\Forms\Logic\ContextVariable;
 use Eidos\Forms\Logic\ContextVariableResolver;
 use Eidos\Forms\Logic\FunctionRegistry;
@@ -166,8 +182,11 @@ use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Testing\FakeDataGenerator;
 use Eidos\Forms\Testing\TestableForm;
 use Eidos\Forms\Timers\Models\FormTimedSession;
+use Eidos\Forms\Timers\StepTimerConfig;
+use Eidos\Forms\Timers\TimerConfig;
 use Eidos\Forms\Timers\TimerExpiry;
 use Eidos\Forms\Timers\TimerService;
+use Eidos\Forms\Timers\TimerStart;
 use Eidos\Forms\Timers\TimerStatus;
 use Eidos\Forms\Validation\ActionableError;
 use Eidos\Forms\Validation\FormValidator;
@@ -973,6 +992,8 @@ abstract class AbstractForm
     {
         if ($nodes === null) {
             $nodes = $this->resolveSerializer($this->resolveContainer())->resolveEffectiveSchema($this)['nodes'];
+        } else {
+            $nodes = $this->expandCompanionNodesForServer($nodes);
         }
 
         $persistable = [];
@@ -1191,6 +1212,7 @@ abstract class AbstractForm
         $ownerKey = $this->tryResolveOwnerKey($request);
         $tenantId = $this->resolveTenantContext($container)->resolve($request);
         $authContext['tenantId'] = $tenantId;
+        $authContext['tenant_id'] = $tenantId;
         $rawKey = $this->record?->getKey();
         $subjectId = is_int($rawKey) || is_string($rawKey) ? $rawKey : null;
 
@@ -1783,6 +1805,7 @@ abstract class AbstractForm
         );
 
         $authContext['context_idempotency_key'] = $payload->idempotencyKey;
+        $authContext['tenantId'] = $payload->tenantId;
         $authContext['tenant_id'] = $payload->tenantId;
         $authContext['owned_draft_id'] = $this->draftId;
         $authContext['payment_context'] = new PaymentContext(
@@ -1795,7 +1818,7 @@ abstract class AbstractForm
             draftId: $this->draftId,
         );
 
-        $activeTimerSession = $this->enforceTimerForSubmit($container, $config, $payload, $request, $authContext);
+        $activeTimerSession = $this->enforceTimerForSubmit($container, $config, $payload, $request, $authContext, $nodes, $input);
 
         $randConfig = $config->getRandomizationConfig();
         if ($randConfig !== null && $container->bound(RandomizerService::class)) {
@@ -2017,6 +2040,7 @@ abstract class AbstractForm
                     moderationRedactedPaths: $moderationRedactedPaths ?? [],
                     silentDuplicateTargets: $silentDuplicateTargets,
                     ignoreKey: $subjectId,
+                    verifiedPayments: $verifiedPayments,
                 );
             } catch (\Throwable $exception) {
                 if ($singleUseGuestLink !== null) {
@@ -2035,6 +2059,10 @@ abstract class AbstractForm
         $actorId = is_scalar($actorRawId) ? (string) $actorRawId : null;
         $submitDurationMs = (int) max(0, round((hrtime(true) - $startedAtHr) / 1_000_000));
         $sessionHash = $this->resolveTelemetrySessionHash($container, $request);
+
+        $waitlistAcknowledged = filter_var($request->input('_waitlist_acknowledged', false), FILTER_VALIDATE_BOOLEAN)
+            || filter_var($request->header('X-Form-Waitlist-Acknowledged', 'false'), FILTER_VALIDATE_BOOLEAN);
+        $clientHoldTokens = $this->extractCapacityHoldTokens($request);
 
         $result = $this->executeCoreSubmission(
             container: $container,
@@ -2070,6 +2098,8 @@ abstract class AbstractForm
             redeemInvitationId: $grantedInvitation?->id,
             verifiedPayments: $verifiedPayments,
             activeTimerSession: $activeTimerSession,
+            waitlistAcknowledged: $waitlistAcknowledged,
+            clientHoldTokens: $clientHoldTokens,
         );
 
         $storedSubmissionId = $this->lastStoredSubmission?->id;
@@ -2324,6 +2354,7 @@ abstract class AbstractForm
      * @param  array<string, ModerationOutcome>|null  $moderationOutcomes
      * @param  list<string>  $moderationRedactedPaths
      * @param  list<array{0: DuplicateCheck, 1: string, 2: string|null}>  $silentDuplicateTargets
+     * @param  array<string, FormPayment>  $verifiedPayments
      * @return array{response: mixed, replay: array<string, mixed>}
      */
     private function enqueueDeferredSubmission(
@@ -2353,6 +2384,7 @@ abstract class AbstractForm
         array $moderationRedactedPaths = [],
         array $silentDuplicateTargets = [],
         int|string|null $ignoreKey = null,
+        array $verifiedPayments = [],
     ): array {
         $scheduledFor = null;
         $status = 'queued';
@@ -2425,6 +2457,7 @@ abstract class AbstractForm
             $sessionId,
             $claimConstraints,
             $redeemInvitationId,
+            $verifiedPayments,
         ): array {
             $record = $store->createOrFind(
                 tenantId: $payload->tenantId,
@@ -2485,6 +2518,26 @@ abstract class AbstractForm
                         tenantId: $payload->tenantId,
                         submissionId: $createdSubmissionId !== '' ? $createdSubmissionId : null,
                     );
+                }
+
+                if ($verifiedPayments !== [] && $container->bound(PaymentService::class)) {
+                    $paymentService = $container->make(PaymentService::class);
+                    foreach ($verifiedPayments as $paymentRow) {
+                        $consumed = $paymentService->consumeAtomically(
+                            payment: $paymentRow,
+                            submissionId: $createdSubmissionId !== null && $createdSubmissionId !== ''
+                                ? $createdSubmissionId
+                                : $payload->idempotencyKey,
+                            submissionReference: null,
+                        );
+                        if (! $consumed) {
+                            throw new FormBuilderException(
+                                message: 'This payment has already been used for another submission.',
+                                errorCode: FormErrorCode::PaymentAlreadyConsumed->value,
+                                statusCode: 409,
+                            );
+                        }
+                    }
                 }
             }
 
@@ -2640,6 +2693,7 @@ abstract class AbstractForm
      * @param  array<string, string>  $verificationTokens
      * @param  list<OnePerEmailConstraint>  $claimConstraints
      * @param  array<string, FormPayment>  $verifiedPayments
+     * @param  array<string, array<string, string>>  $clientHoldTokens
      */
     private function executeCoreSubmission(
         Container $container,
@@ -2679,6 +2733,8 @@ abstract class AbstractForm
         ?string $redeemInvitationId = null,
         array $verifiedPayments = [],
         ?FormTimedSession $activeTimerSession = null,
+        bool $waitlistAcknowledged = false,
+        array $clientHoldTokens = [],
     ): mixed {
         $this->currentChanges = StateDiffer::diff($originalState, $persistable, $this->getRedactedPaths());
 
@@ -2766,6 +2822,8 @@ abstract class AbstractForm
                 $scanConfig,
                 $verifiedPayments,
                 $activeTimerSession,
+                $waitlistAcknowledged,
+                $clientHoldTokens,
                 &$submissionStore,
                 &$storedSubmission,
             ): mixed {
@@ -2822,8 +2880,8 @@ abstract class AbstractForm
                 /** @var list<array{absolutePath: string, trackingPath: string, field: FileUpload, value: mixed}> $deferredUploads */
                 $deferredUploads = [];
 
-                // Render Wave 4E annotations (and delete original if redactOriginal()) prior to promotion.
-                $this->renderAnnotationsBeforePromotion($container, $nodes, $persistable, $payload);
+                // Render Wave 4E annotations (track derived files & defer original deletion to afterCommit).
+                $this->renderAnnotationsBeforePromotion($container, $nodes, $persistable, $payload, $transactions);
 
                 // Snapshot clean transcodable uploads before promotion removes temp ledger tokens.
                 $transcodeQueue = $this->collectTranscodableUploads($container, $nodes, $persistable, $payload);
@@ -2831,10 +2889,7 @@ abstract class AbstractForm
                 $this->promoteUploads($container, $persistable, $payload, $transactions, $nodes, $shouldDeferModelBound, $deferredUploads, $scanConfig);
 
                 // Atomic Wave 4E capacity claims inside the submission transaction (rolls back on any throw).
-                $this->claimCapacityForSubmission($container, $nodes, $validated, $payload);
-
-                // Grade Wave 4E quiz attempt if configured and an attempt exists.
-                $this->gradeQuizForSubmission($container, $config, $nodes, $validated, $payload, $authContext);
+                $this->claimCapacityForSubmission($container, $nodes, $validated, $payload, $waitlistAcknowledged, $clientHoldTokens);
 
                 $submissionConfig = $config->getSubmissionConfig();
                 $shouldStoreSubmission = $submissionConfig !== null
@@ -2895,13 +2950,24 @@ abstract class AbstractForm
                                 ->update(['submission_id' => $storedSubmission->id]);
                         }
                     }
+                }
 
-                    if ($this->lastQuizResult !== null) {
-                        FormQuizAttempt::query()
-                            ->whereKey($this->lastQuizResult->attemptId)
-                            ->where('form_key', $this->id())
-                            ->update(['submission_id' => $storedSubmission->id]);
-                    }
+                // Grade Wave 4E quiz attempt after submission persistence so QuizAttemptSubmitted carries submissionId.
+                $this->gradeQuizForSubmission(
+                    $container,
+                    $config,
+                    $nodes,
+                    $validated,
+                    $payload,
+                    $authContext,
+                    $storedSubmission?->id,
+                );
+
+                if ($storedSubmission instanceof FormSubmission && $this->lastQuizResult !== null) {
+                    $updatedMeta = is_array($storedSubmission->meta) ? $storedSubmission->meta : [];
+                    $updatedMeta['quiz'] = $this->lastQuizResult->toSubmissionMeta();
+                    $storedSubmission->meta = $updatedMeta;
+                    $storedSubmission->save();
                 }
 
                 // Atomic single-use payment consumption inside the submission transaction.
@@ -3149,6 +3215,28 @@ abstract class AbstractForm
                 $this->lastStoredSubmission = null;
             }
 
+            if ($verifiedPayments !== [] && $container->bound('events')) {
+                $reasonCode = $exception instanceof FormBuilderException
+                    ? $exception->errorCode
+                    : 'submission_failed';
+                $dispatcher = $container->make('events');
+                foreach ($verifiedPayments as $paymentRow) {
+                    try {
+                        $dispatcher->dispatch(new PaymentSubmissionFailed(
+                            paymentId: $paymentRow->id,
+                            formKey: $this->id(),
+                            tenantId: $payload->tenantId,
+                            amount: $paymentRow->amount,
+                            currency: $paymentRow->currency,
+                            status: $paymentRow->status->value,
+                            reasonCode: $reasonCode,
+                        ));
+                    } catch (\Throwable) {
+                        // Listener failure must never mask the original submission exception.
+                    }
+                }
+            }
+
             throw $exception;
         }
 
@@ -3392,6 +3480,42 @@ abstract class AbstractForm
                 deferredSubmissionId: $deferredSubmissionId,
                 deferredIdempotencyHash: $deferredIdempotencyHash,
             );
+        }
+
+        if (
+            ($this->lastTimerMeta['auto_submitted'] ?? false) === true
+            && isset($this->lastTimerMeta['session_id'])
+            && is_string($this->lastTimerMeta['session_id'])
+            && $container->bound('events')
+        ) {
+            try {
+                /** @var list<string> $droppedPaths */
+                $droppedPaths = [];
+                if (isset($this->lastTimerMeta['dropped']) && is_array($this->lastTimerMeta['dropped'])) {
+                    foreach ($this->lastTimerMeta['dropped'] as $droppedPath) {
+                        if (is_string($droppedPath)) {
+                            $droppedPaths[] = $droppedPath;
+                        }
+                    }
+                }
+
+                $container->make('events')->dispatch(new TimedSubmissionAutoSubmitted(
+                    timerId: $this->lastTimerMeta['session_id'],
+                    formKey: $this->id(),
+                    droppedPaths: $droppedPaths,
+                    finalizedFromAutosave: ($this->lastTimerMeta['finalized_from_autosave'] ?? false) === true,
+                    tenantId: TenantContext::normalize($payload->tenantId),
+                ));
+            } catch (\Throwable $exception) {
+                $this->logPostCommitWarning(
+                    $container,
+                    'Failed to dispatch TimedSubmissionAutoSubmitted event after transaction commit.',
+                    $payload,
+                    $exception,
+                    deferredSubmissionId: $deferredSubmissionId,
+                    deferredIdempotencyHash: $deferredIdempotencyHash,
+                );
+            }
         }
 
         $this->recordSubmittedTelemetry(
@@ -6055,14 +6179,16 @@ abstract class AbstractForm
             $config = $effective['config'];
         }
 
+        $expandedNodes = $this->expandCompanionNodesForServer($rawNodes);
+
         if (! $container->bound(PrivacyDefaultsResolver::class)) {
-            return $serializer->collectSecurityPathsFromNodes($rawNodes, $fieldPredicate);
+            return $serializer->collectSecurityPathsFromNodes($expandedNodes, $fieldPredicate);
         }
 
         $resolver = $container->make(PrivacyDefaultsResolver::class);
         $paths = [];
 
-        foreach (PrivacySchemaWalker::walk($rawNodes, $resolver, $config->getPrivacyDefaults()) as $entry) {
+        foreach (PrivacySchemaWalker::walk($expandedNodes, $resolver, $config->getPrivacyDefaults()) as $entry) {
             if ($resolvedPredicate($entry['resolved'])) {
                 $paths[] = $entry['path'];
             }
@@ -7785,6 +7911,8 @@ abstract class AbstractForm
 
     /**
      * @param  array<string, mixed>  $authContext
+     * @param  list<NodeContract>  $nodes
+     * @param  array<string, mixed>  $input
      */
     private function enforceTimerForSubmit(
         Container $container,
@@ -7792,15 +7920,75 @@ abstract class AbstractForm
         ContextTokenPayload $payload,
         Request $request,
         array &$authContext,
+        array $nodes,
+        array &$input,
     ): ?FormTimedSession {
-        $timerConfig = $config->getTimerConfig();
-        if ($timerConfig === null || ! $container->bound(TimerService::class)) {
+        if (! $container->bound(TimerService::class)) {
             return null;
         }
 
+        $timerService = $container->make(TimerService::class);
         $tenantId = TenantContext::normalize($payload->tenantId);
         $sessionRef = TimerService::sessionRefFromOwnerKey($payload->ownerKey);
         $runKey = $payload->attemptId ?? $payload->idempotencyKey;
+        $startScopeRaw = $request->attributes->get(EnforceFormTimers::TIMER_START_ATTRIBUTE);
+        $startScope = is_string($startScopeRaw) && trim($startScopeRaw) !== '' ? trim($startScopeRaw) : null;
+
+        /** @var array<string, array{fields: list<string>, config: StepTimerConfig}> $timedSteps */
+        $timedSteps = [];
+        $this->collectTimedStepFields($nodes, null, $timedSteps);
+
+        $timerConfig = $config->getTimerConfig();
+        if ($timedSteps !== []) {
+            if ($startScope !== null && str_starts_with($startScope, 'step:')) {
+                $requestedStep = substr($startScope, 5);
+                if (isset($timedSteps[$requestedStep]) && $timerConfig?->startOn === TimerStart::FirstInteraction) {
+                    $timerService->start(
+                        formKey: $this->id(),
+                        formVersion: $payload->version,
+                        sessionRef: $sessionRef,
+                        runKey: $runKey,
+                        scope: $startScope,
+                        durationSeconds: $timedSteps[$requestedStep]['config']->durationSeconds,
+                        timerConfig: $timedSteps[$requestedStep]['config'],
+                        tenantId: $tenantId,
+                        quizAttemptId: $payload->attemptId,
+                    );
+                }
+            }
+
+            $stepScopes = array_map(static fn (string $stepName): string => "step:{$stepName}", array_keys($timedSteps));
+            $stepQuery = FormTimedSession::query()
+                ->where('form_key', $this->id())
+                ->where('session_ref', $sessionRef)
+                ->where('run_key', $runKey)
+                ->whereIn('scope', $stepScopes)
+                ->whereIn('status', [TimerStatus::Committed->value, TimerStatus::Expired->value]);
+
+            if ($tenantId !== null) {
+                $stepQuery->where('tenant_id', $tenantId);
+            } else {
+                $stepQuery->whereNull('tenant_id');
+            }
+
+            /** @var FormTimedSession $stepSession */
+            foreach ($stepQuery->get() as $stepSession) {
+                $stepName = str_starts_with($stepSession->scope, 'step:')
+                    ? substr($stepSession->scope, 5)
+                    : $stepSession->scope;
+                if (isset($timedSteps[$stepName])) {
+                    $input = $timerService->applyLockedStepValues(
+                        session: $stepSession,
+                        values: $input,
+                        stepFields: $timedSteps[$stepName]['fields'],
+                    );
+                }
+            }
+        }
+
+        if ($timerConfig === null) {
+            return null;
+        }
 
         $query = FormTimedSession::query()
             ->where('form_key', $this->id())
@@ -7816,60 +8004,57 @@ abstract class AbstractForm
 
         /** @var FormTimedSession|null $session */
         $session = $query->first();
-        if (! $session instanceof FormTimedSession) {
-            return null;
-        }
 
-        $now = CarbonImmutable::now('UTC');
-        $graceDeadline = $session->deadline_at?->addSeconds($timerConfig->graceSeconds());
-        $isPastDeadline = $session->deadline_at !== null && $now->greaterThan($session->deadline_at);
-        $isPastGrace = $graceDeadline !== null && $now->greaterThan($graceDeadline);
-        $expiredHeader = $request->hasHeader('X-Form-Timer-Expired');
-
-        $earlyToleranceSeconds = 5;
-        if ($container->bound('config')) {
-            $rawEarlyTolerance = $container->make('config')->get('form-builder.timers.auto_submit_early_tolerance_seconds', 5);
-            if (is_int($rawEarlyTolerance) && $rawEarlyTolerance >= 0) {
-                $earlyToleranceSeconds = $rawEarlyTolerance;
-            }
-        }
-        $earlyDeadline = $session->deadline_at?->subSeconds($earlyToleranceSeconds);
-        $isBeforeAutoSubmitWindow = $earlyDeadline !== null && $now->lessThan($earlyDeadline);
-
-        if ($expiredHeader && $isBeforeAutoSubmitWindow) {
-            throw new FormBuilderException(
-                message: 'The form timer has not expired yet.',
-                errorCode: FormErrorCode::ValidationFailed->value,
-                statusCode: 422,
+        if (! $session instanceof FormTimedSession && $timerConfig->startOn === TimerStart::FirstInteraction && $startScope === 'form') {
+            $session = $timerService->start(
+                formKey: $this->id(),
+                formVersion: $payload->version,
+                sessionRef: $sessionRef,
+                runKey: $runKey,
+                scope: 'form',
+                durationSeconds: $timerConfig->durationSeconds,
+                timerConfig: $timerConfig,
+                tenantId: $tenantId,
+                quizAttemptId: $payload->attemptId,
             );
         }
 
-        if ($timerConfig->onExpire === TimerExpiry::Lock) {
-            $lockWindowSeconds = $timerConfig->lockSubmitWindowSeconds;
-            if ($lockWindowSeconds === null && $container->bound('config')) {
-                $rawLockWindow = $container->make('config')->get('form-builder.timers.lock_submit_window_seconds');
-                if (is_int($rawLockWindow) && $rawLockWindow >= 0) {
-                    $lockWindowSeconds = $rawLockWindow;
-                }
+        if (! $session instanceof FormTimedSession) {
+            if ($timerConfig->onExpire === TimerExpiry::WarnOnly) {
+                return null;
             }
-            $lockDeadline = ($lockWindowSeconds !== null && $session->deadline_at !== null)
-                ? $session->deadline_at->addSeconds(max(0, $lockWindowSeconds))
-                : null;
-            $inLockSubmitWindow = $isPastDeadline
-                && $lockDeadline !== null
-                && $now->lessThanOrEqualTo($lockDeadline);
-            $isPastLockWindow = $isPastGrace && ! $inLockSubmitWindow;
 
-            if ($isPastLockWindow || ($session->status === TimerStatus::Expired->value && ! $inLockSubmitWindow)) {
+            throw new FormBuilderException(
+                message: $timerConfig->onExpire === TimerExpiry::Lock
+                    ? 'This timed form is locked because no active timer session exists.'
+                    : 'An active timer session is required to submit this timed form.',
+                errorCode: $timerConfig->onExpire === TimerExpiry::Lock
+                    ? FormErrorCode::TimerLocked->value
+                    : FormErrorCode::TimerExpired->value,
+                statusCode: $timerConfig->onExpire === TimerExpiry::Lock ? 423 : 409,
+            );
+        }
+
+        if ($session->status === TimerStatus::Submitted->value) {
+            throw new FormBuilderException(
+                message: 'This timed form has already been submitted.',
+                errorCode: FormErrorCode::TimerExpired->value,
+                statusCode: 409,
+            );
+        }
+
+        $hasExplicitLockWindow = $timerConfig->lockSubmitWindowSeconds !== null
+            || ($container->bound('config') && is_int($container->make('config')->get('form-builder.timers.lock_submit_window_seconds')));
+
+        if ($session->status === TimerStatus::Expired->value && $timerConfig->onExpire !== TimerExpiry::WarnOnly) {
+            if ($timerConfig->onExpire === TimerExpiry::Lock) {
                 throw new FormBuilderException(
                     message: 'This timed form is locked because the time limit has expired.',
                     errorCode: FormErrorCode::TimerLocked->value,
                     statusCode: 423,
                 );
             }
-        }
 
-        if ($timerConfig->onExpire === TimerExpiry::AutoSubmit && $isPastGrace && ! $expiredHeader) {
             throw new FormBuilderException(
                 message: 'The time limit for this form has expired.',
                 errorCode: FormErrorCode::TimerExpired->value,
@@ -7877,7 +8062,45 @@ abstract class AbstractForm
             );
         }
 
-        $autoSubmitted = $expiredHeader && $timerConfig->onExpire === TimerExpiry::AutoSubmit;
+        $rawAutoSubmitId = $request->attributes->get(EnforceFormTimers::TIMER_EXPIRED_ATTRIBUTE)
+            ?? $request->header(EnforceFormTimers::TIMER_EXPIRED_HEADER);
+        $autoSubmitTimerId = is_string($rawAutoSubmitId) && trim($rawAutoSubmitId) !== ''
+            ? trim($rawAutoSubmitId)
+            : null;
+
+        $effectiveTimerConfig = ($timerConfig->onExpire === TimerExpiry::Lock && ! $hasExplicitLockWindow)
+            ? new TimerConfig(
+                minutes: $timerConfig->minutes,
+                startOn: $timerConfig->startOn,
+                onExpire: TimerExpiry::AutoSubmit,
+                grace: $timerConfig->graceSeconds(),
+                warnAt: $timerConfig->warnAt,
+                essential: true,
+                lockSubmitWindowSeconds: 0,
+            )
+            : $timerConfig;
+
+        try {
+            $decision = $timerService->assertSubmitAllowed(
+                session: $session,
+                timerConfig: $effectiveTimerConfig,
+                autoSubmitTimerId: $autoSubmitTimerId,
+            );
+        } catch (FormBuilderException $exception) {
+            if ($timerConfig->onExpire === TimerExpiry::Lock && $exception->errorCode === FormErrorCode::TimerExpired->value) {
+                throw new FormBuilderException(
+                    message: 'This timed form is locked because the time limit has expired.',
+                    errorCode: FormErrorCode::TimerLocked->value,
+                    statusCode: 423,
+                    previous: $exception,
+                );
+            }
+
+            throw $exception;
+        }
+
+        $autoSubmitted = $decision['mode'] === 'late_autosave'
+            || ($decision['mode'] === 'auto_submit' && $timerConfig->onExpire === TimerExpiry::AutoSubmit);
         if ($autoSubmitted) {
             $authContext['timer_auto_submit'] = true;
         }
@@ -7885,7 +8108,8 @@ abstract class AbstractForm
         $this->lastTimerMeta = [
             'session_id' => $session->id,
             'auto_submitted' => $autoSubmitted,
-            'late' => $isPastDeadline,
+            'late' => $decision['expired'],
+            'finalized_from_autosave' => $decision['mode'] === 'late_autosave',
         ];
 
         return $session;
@@ -7893,13 +8117,86 @@ abstract class AbstractForm
 
     /**
      * @param  list<NodeContract>  $nodes
+     * @param  array<string, array{fields: list<string>, config: StepTimerConfig}>  $timedSteps
+     */
+    private function collectTimedStepFields(array $nodes, ?string $prefix, array &$timedSteps): void
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof Step) {
+                $stepTimerConfig = $node->getTimeLimit();
+                if ($stepTimerConfig === null) {
+                    continue;
+                }
+
+                /** @var list<string> $fields */
+                $fields = [];
+                $stepPrefix = $node->getPrefix();
+                $nextPrefix = $stepPrefix !== null && $stepPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $stepPrefix)
+                    : $prefix;
+                $this->collectFieldPathsForStep($node->getChildren(), $nextPrefix, $fields);
+                $timedSteps[$node->getName()] = [
+                    'fields' => array_values(array_unique($fields)),
+                    'config' => $stepTimerConfig,
+                ];
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $containerPrefix = $node->getPrefix();
+                $nextPrefix = $containerPrefix !== null && $containerPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $containerPrefix)
+                    : $prefix;
+                $this->collectTimedStepFields($node->getChildren(), $nextPrefix, $timedSteps);
+            }
+        }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @param  list<string>  $paths
+     */
+    private function collectFieldPathsForStep(array $nodes, ?string $prefix, array &$paths): void
+    {
+        foreach ($nodes as $node) {
+            if ($node instanceof Repeater || $node instanceof BlockBuilder) {
+                $paths[] = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+
+                continue;
+            }
+
+            if ($node instanceof ContainerContract) {
+                $containerPrefix = $node->getPrefix();
+                $nextPrefix = $containerPrefix !== null && $containerPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $containerPrefix)
+                    : $prefix;
+                $this->collectFieldPathsForStep($node->getChildren(), $nextPrefix, $paths);
+
+                continue;
+            }
+
+            if ($node instanceof FieldContract) {
+                $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                if ($path !== '') {
+                    $paths[] = $path;
+                }
+            }
+        }
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $validated
+     * @param  array<string, array<string, string>>  $clientHoldTokens
      */
     private function claimCapacityForSubmission(
         Container $container,
         array $nodes,
         array $validated,
         ContextTokenPayload $payload,
+        bool $waitlistAcknowledged = false,
+        array $clientHoldTokens = [],
     ): void {
         if (! $container->bound(CapacityService::class)) {
             return;
@@ -7908,12 +8205,179 @@ abstract class AbstractForm
         $capacityService = $container->make(CapacityService::class);
         $tenantId = TenantContext::normalize($payload->tenantId);
 
+        /** @var list<array{field: AbstractOptionField, fieldPath: string, pool: PoolKey, value: string|int, valueStr: string, quantity: int, holdToken: string|null, claimant: ClaimantRef, poolId: int|null}> $entries */
+        $entries = [];
+        /** @var list<array{field: AbstractOptionField, fieldPath: string, selectedValues: list<string|int>, quantity: int, holdTokensByValue: array<string, string>, claimant: ClaimantRef}> $fieldSpecs */
+        $fieldSpecs = [];
+
+        $this->collectCapacityFieldSpecs(
+            $nodes,
+            null,
+            $validated,
+            $capacityService,
+            $payload,
+            $tenantId,
+            $clientHoldTokens,
+            $fieldSpecs,
+        );
+
+        if ($fieldSpecs === []) {
+            return;
+        }
+
         /** @var array<string, list<CapacityClaim>> $confirmedByField */
         $confirmedByField = [];
         /** @var array<string, list<CapacityClaim>> $waitlistedByField */
         $waitlistedByField = [];
+        $store = $capacityService->store();
 
-        $this->claimNodeCapacity($nodes, null, $validated, $capacityService, $payload, $tenantId, $confirmedByField, $waitlistedByField);
+        if ($store instanceof DatabaseCapacityStore) {
+            $hasWaitlistField = false;
+            /** @var array<string, string> $scopeHashes */
+            $scopeHashes = [];
+
+            foreach ($fieldSpecs as $spec) {
+                $pool = $capacityService->poolKeyForField($spec['field'], $this->id(), $spec['fieldPath'], $tenantId);
+                $capacities = $capacityService->resolveCapacities($spec['field'], $this->id(), $spec['fieldPath'], $tenantId, $validated);
+                if ($capacities !== []) {
+                    $store->syncCapacities($pool, $capacities);
+                }
+
+                if ($spec['field']->getWhenFullBehavior() === FullBehavior::Waitlist) {
+                    $hasWaitlistField = true;
+                }
+
+                /** @var array<string, true> $seen */
+                $seen = [];
+                foreach ($spec['selectedValues'] as $val) {
+                    $valStr = (string) $val;
+                    if (isset($seen[$valStr]) || ! array_key_exists($valStr, $capacities) || $capacities[$valStr] === null) {
+                        continue;
+                    }
+                    $seen[$valStr] = true;
+                    $hash = $pool->scopeHash($valStr);
+                    $scopeHashes[$hash] = $hash;
+                    $entries[] = [
+                        'field' => $spec['field'],
+                        'fieldPath' => $spec['fieldPath'],
+                        'pool' => $pool,
+                        'value' => $val,
+                        'valueStr' => $valStr,
+                        'quantity' => $spec['quantity'],
+                        'holdToken' => $spec['holdTokensByValue'][$valStr] ?? null,
+                        'claimant' => $spec['claimant'],
+                        'poolId' => null,
+                    ];
+                }
+            }
+
+            if ($entries === []) {
+                return;
+            }
+
+            /** @var array<string, int> $poolIdByHash */
+            $poolIdByHash = [];
+            foreach (FormCapacityPool::query()->whereIn('scope_hash', array_values($scopeHashes))->get(['id', 'scope_hash']) as $poolRow) {
+                $poolIdByHash[(string) $poolRow->scope_hash] = (int) $poolRow->id;
+            }
+
+            foreach ($entries as $idx => $entry) {
+                $entries[$idx]['poolId'] = $poolIdByHash[$entry['pool']->scopeHash($entry['valueStr'])] ?? null;
+            }
+
+            usort(
+                $entries,
+                static function (array $a, array $b): int {
+                    $idCmp = ($a['poolId'] ?? PHP_INT_MAX) <=> ($b['poolId'] ?? PHP_INT_MAX);
+                    if ($idCmp !== 0) {
+                        return $idCmp;
+                    }
+
+                    $poolCmp = strcmp($a['pool']->key, $b['pool']->key);
+
+                    return $poolCmp !== 0 ? $poolCmp : strcmp($a['valueStr'], $b['valueStr']);
+                },
+            );
+
+            $uniqueFieldPaths = array_values(array_unique(array_column($entries, 'fieldPath')));
+            $batchClaimant = count($uniqueFieldPaths) === 1
+                ? $entries[0]['claimant']
+                : ClaimantRef::forSession($payload->ownerKey, $payload->idempotencyKey, 'form');
+
+            /** @var list<array{pool: PoolKey, value: string|int, quantity: int, holdToken: ?string}> $batch */
+            $batch = [];
+            /** @var array<string, list<string>> $fieldPathsByPoolValue */
+            $fieldPathsByPoolValue = [];
+
+            foreach ($entries as $entry) {
+                $batch[] = [
+                    'pool' => $entry['pool'],
+                    'value' => $entry['value'],
+                    'quantity' => $entry['quantity'],
+                    'holdToken' => $entry['holdToken'],
+                ];
+                $fieldPathsByPoolValue[$entry['pool']->key."\0".$entry['valueStr']][] = $entry['fieldPath'];
+            }
+
+            try {
+                $claims = $store->confirmMany($batch, $batchClaimant);
+                foreach ($claims as $claim) {
+                    $mapKey = $claim->poolKey."\0".$claim->optionValue;
+                    $targetField = isset($fieldPathsByPoolValue[$mapKey]) && $fieldPathsByPoolValue[$mapKey] !== []
+                        ? array_shift($fieldPathsByPoolValue[$mapKey])
+                        : 'form';
+                    $confirmedByField[$targetField][] = $claim;
+                }
+            } catch (CapacityExhaustedException $exception) {
+                if (! $hasWaitlistField) {
+                    throw $exception;
+                }
+
+                // Laravel's nested transaction savepoint rolled back partial confirmMany() writes;
+                // retry entry-by-entry in ascending pool_id order with waitlist fallback.
+                foreach ($entries as $entry) {
+                    $res = $capacityService->claimForField(
+                        field: $entry['field'],
+                        formKey: $this->id(),
+                        fieldPath: $entry['fieldPath'],
+                        selectedValues: [$entry['value']],
+                        quantity: $entry['quantity'],
+                        claimant: $entry['claimant'],
+                        waitlistAcknowledged: $waitlistAcknowledged,
+                        holdTokensByValue: $entry['holdToken'] !== null ? [$entry['valueStr'] => $entry['holdToken']] : [],
+                        tenantId: $tenantId,
+                    );
+
+                    foreach ($res['confirmed'] as $claim) {
+                        $confirmedByField[$entry['fieldPath']][] = $claim;
+                    }
+                    foreach ($res['waitlisted'] as $claim) {
+                        $waitlistedByField[$entry['fieldPath']][] = $claim;
+                    }
+                }
+            }
+        } else {
+            foreach ($fieldSpecs as $spec) {
+                $result = $capacityService->claimForField(
+                    field: $spec['field'],
+                    formKey: $this->id(),
+                    fieldPath: $spec['fieldPath'],
+                    selectedValues: $spec['selectedValues'],
+                    quantity: $spec['quantity'],
+                    claimant: $spec['claimant'],
+                    waitlistAcknowledged: $waitlistAcknowledged,
+                    holdTokensByValue: $spec['holdTokensByValue'],
+                    tenantId: $tenantId,
+                );
+
+                if ($result['confirmed'] !== []) {
+                    $confirmedByField[$spec['fieldPath']] = $result['confirmed'];
+                }
+                if ($result['waitlisted'] !== []) {
+                    $waitlistedByField[$spec['fieldPath']] = $result['waitlisted'];
+                }
+            }
+        }
 
         if ($confirmedByField !== [] || $waitlistedByField !== []) {
             $this->lastCapacityResult = new CapacityResult($confirmedByField, $waitlistedByField);
@@ -7923,25 +8387,26 @@ abstract class AbstractForm
     /**
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $validated
-     * @param  array<string, list<CapacityClaim>>  $confirmedByField
-     * @param  array<string, list<CapacityClaim>>  $waitlistedByField
+     * @param  array<string, array<string, string>>  $clientHoldTokens
+     * @param  list<array{field: AbstractOptionField, fieldPath: string, selectedValues: list<string|int>, quantity: int, holdTokensByValue: array<string, string>, claimant: ClaimantRef}>  $fieldSpecs
      */
-    private function claimNodeCapacity(
+    private function collectCapacityFieldSpecs(
         array $nodes,
         ?string $prefix,
         array $validated,
         CapacityService $service,
         ContextTokenPayload $payload,
         ?string $tenantId,
-        array &$confirmedByField,
-        array &$waitlistedByField,
+        array $clientHoldTokens,
+        array &$fieldSpecs,
     ): void {
         foreach ($nodes as $node) {
             if ($node instanceof ContainerContract) {
-                $nextPrefix = $node instanceof Group && $node->getPrefix() !== null && $node->getPrefix() !== ''
-                    ? CapabilityAllowlistCollector::joinPath($prefix, $node->getPrefix())
+                $containerPrefix = $node->getPrefix();
+                $nextPrefix = $containerPrefix !== null && $containerPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $containerPrefix)
                     : $prefix;
-                $this->claimNodeCapacity($node->getChildren(), $nextPrefix, $validated, $service, $payload, $tenantId, $confirmedByField, $waitlistedByField);
+                $this->collectCapacityFieldSpecs($node->getChildren(), $nextPrefix, $validated, $service, $payload, $tenantId, $clientHoldTokens, $fieldSpecs);
 
                 continue;
             }
@@ -7967,26 +8432,120 @@ abstract class AbstractForm
                 continue;
             }
 
+            $quantity = 1;
+            $quantityConfig = $node->getQuantityFrom();
+            if ($quantityConfig !== null) {
+                $rawQty = PathResolver::get($validated, $quantityConfig['field']);
+                if (is_int($rawQty) || is_float($rawQty) || (is_string($rawQty) && is_numeric($rawQty))) {
+                    $quantity = max(1, min($quantityConfig['max'], (int) $rawQty));
+                }
+            }
+
             $claimant = ClaimantRef::forSession($payload->ownerKey, $payload->idempotencyKey, $fieldPath);
-            $result = $service->claimForField(
-                field: $node,
-                formKey: $this->id(),
+            $holdTokensByValue = $this->resolveHoldTokensForField(
+                service: $service,
                 fieldPath: $fieldPath,
-                selectedValues: $selectedValues,
-                quantity: 1,
                 claimant: $claimant,
-                waitlistAcknowledged: ($validated['_waitlist_acknowledged'] ?? false) === true,
-                holdTokensByValue: [],
                 tenantId: $tenantId,
+                clientHoldTokens: $clientHoldTokens,
             );
 
-            if ($result['confirmed'] !== []) {
-                $confirmedByField[$fieldPath] = $result['confirmed'];
-            }
-            if ($result['waitlisted'] !== []) {
-                $waitlistedByField[$fieldPath] = $result['waitlisted'];
+            $fieldSpecs[] = [
+                'field' => $node,
+                'fieldPath' => $fieldPath,
+                'selectedValues' => $selectedValues,
+                'quantity' => $quantity,
+                'holdTokensByValue' => $holdTokensByValue,
+                'claimant' => $claimant,
+            ];
+        }
+    }
+
+    /**
+     * @param  array<string, array<string, string>>  $clientHoldTokens
+     * @return array<string, string>
+     */
+    private function resolveHoldTokensForField(
+        CapacityService $service,
+        string $fieldPath,
+        ClaimantRef $claimant,
+        ?string $tenantId,
+        array $clientHoldTokens,
+    ): array {
+        if (! $service->store() instanceof DatabaseCapacityStore) {
+            return [];
+        }
+
+        /** @var array<string, string> $resolved */
+        $resolved = [];
+        $activeQuery = FormCapacityClaim::query()
+            ->where('claimant_ref', $claimant->ref)
+            ->where('status', 'held')
+            ->whereNotNull('active')
+            ->whereNotNull('hold_token')
+            ->where('expires_at', '>', CarbonImmutable::now('UTC'));
+
+        if ($tenantId !== null) {
+            $activeQuery->where('tenant_id', $tenantId);
+        } else {
+            $activeQuery->whereNull('tenant_id');
+        }
+
+        /** @var array<string, string> $ownedByValue */
+        $ownedByValue = [];
+        foreach ($activeQuery->get(['option_value', 'hold_token']) as $holdRow) {
+            if (is_string($holdRow->hold_token) && $holdRow->hold_token !== '') {
+                $ownedByValue[(string) $holdRow->option_value] = $holdRow->hold_token;
             }
         }
+
+        foreach ($clientHoldTokens[$fieldPath] ?? [] as $optionValue => $candidateToken) {
+            $optKey = (string) $optionValue;
+            if (isset($ownedByValue[$optKey]) && hash_equals($ownedByValue[$optKey], $candidateToken)) {
+                $resolved[$optKey] = $candidateToken;
+            }
+        }
+
+        foreach ($ownedByValue as $optionValue => $ownedToken) {
+            if (! isset($resolved[$optionValue])) {
+                $resolved[$optionValue] = $ownedToken;
+            }
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * @return array<string, array<string, string>>
+     */
+    private function extractCapacityHoldTokens(Request $request): array
+    {
+        $raw = $request->input('_capacity_holds');
+        if (! is_array($raw)) {
+            $header = $request->header('X-Form-Capacity-Holds');
+            if (is_string($header) && trim($header) !== '') {
+                $decoded = json_decode($header, true);
+                $raw = is_array($decoded) ? $decoded : [];
+            } else {
+                $raw = [];
+            }
+        }
+
+        /** @var array<string, array<string, string>> $normalized */
+        $normalized = [];
+        foreach ($raw as $fieldPath => $entries) {
+            if (! is_string($fieldPath) || $fieldPath === '' || ! is_array($entries)) {
+                continue;
+            }
+
+            foreach ($entries as $optionValue => $token) {
+                if ((is_string($optionValue) || is_int($optionValue)) && is_string($token) && trim($token) !== '') {
+                    $normalized[$fieldPath][(string) $optionValue] = trim($token);
+                }
+            }
+        }
+
+        return $normalized;
     }
 
     /**
@@ -8001,6 +8560,7 @@ abstract class AbstractForm
         array $validated,
         ContextTokenPayload $payload,
         array $authContext,
+        ?string $submissionId = null,
     ): void {
         $quizConfig = $config->getQuizConfig();
         if ($quizConfig === null || ! $container->bound(QuizService::class) || $payload->attemptId === null) {
@@ -8038,7 +8598,7 @@ abstract class AbstractForm
             values: $lockedValues,
             keysByPath: $keysByPath,
             metaByPath: $metaByPath,
-            submissionId: $this->lastStoredSubmission?->id,
+            submissionId: $submissionId ?? $this->lastStoredSubmission?->id,
         );
     }
 
@@ -8047,33 +8607,81 @@ abstract class AbstractForm
      * @param  array<string, QuestionKey>  $keysByPath
      * @param  array<string, array{label: string, section: string|null, sectionLabel: string|null, kind: string, yourAnswerLabels: list<string>, correctAnswerLabels: list<string>}>  $metaByPath
      */
-    private function collectQuizKeys(array $nodes, ?string $prefix, array &$keysByPath, array &$metaByPath): void
-    {
+    private function collectQuizKeys(
+        array $nodes,
+        ?string $prefix,
+        array &$keysByPath,
+        array &$metaByPath,
+        ?string $section = null,
+        ?string $sectionLabel = null,
+    ): void {
         foreach ($nodes as $node) {
             if ($node instanceof ContainerContract) {
-                $nextPrefix = $node instanceof Group && $node->getPrefix() !== null && $node->getPrefix() !== ''
-                    ? CapabilityAllowlistCollector::joinPath($prefix, $node->getPrefix())
+                $containerPrefix = $node->getPrefix();
+                $nextPrefix = $containerPrefix !== null && $containerPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $containerPrefix)
                     : $prefix;
-                $this->collectQuizKeys($node->getChildren(), $nextPrefix, $keysByPath, $metaByPath);
+                $nextSection = $section;
+                $nextSectionLabel = $sectionLabel;
+                if ($node instanceof Section || $node instanceof Step || $node instanceof QuestionPool) {
+                    $nextSection = $node->getName() !== '' ? $node->getName() : $section;
+                    $nextSectionLabel = $node->getLabel() ?? $nextSection;
+                }
+                $this->collectQuizKeys($node->getChildren(), $nextPrefix, $keysByPath, $metaByPath, $nextSection, $nextSectionLabel);
 
                 continue;
             }
 
-            if ($node instanceof AbstractField && method_exists($node, 'toQuestionKey')) {
-                $key = $node->toQuestionKey();
-                if ($key instanceof QuestionKey) {
-                    $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
-                    $label = $node->getLabel();
-                    $keysByPath[$path] = $key;
-                    $metaByPath[$path] = [
-                        'label' => $label !== '' ? $label : $path,
-                        'section' => $prefix,
-                        'sectionLabel' => null,
-                        'kind' => $node->getComponent(),
-                        'yourAnswerLabels' => [],
-                        'correctAnswerLabels' => [],
-                    ];
+            if (! $node instanceof AbstractField) {
+                continue;
+            }
+
+            $key = null;
+            $kind = 'single';
+
+            if ($node instanceof AbstractOptionField) {
+                $isMulti = $node instanceof CheckboxGroup
+                    || $node instanceof MultiSelect
+                    || ($node instanceof TreeSelect && $node->isMultiple());
+                $kind = match (true) {
+                    $isMulti => 'multi',
+                    $node instanceof RankingField => 'ranking',
+                    default => 'single',
+                };
+
+                if (! $node->hasCorrectAnswer()) {
+                    $correctOptions = $node->getCorrectOptionValues();
+                    if ($correctOptions !== []) {
+                        $override = $isMulti ? $correctOptions : $correctOptions[0];
+                        $key = $node->toQuestionKey($override, useOverride: true);
+                    } else {
+                        $key = $node->toQuestionKey();
+                    }
+                } else {
+                    $key = $node->toQuestionKey();
                 }
+            } elseif ($node instanceof MatrixField) {
+                $kind = 'matrix';
+                $key = $node->toQuestionKey();
+            } elseif (method_exists($node, 'toQuestionKey')) {
+                $resolvedKey = $node->toQuestionKey();
+                if ($resolvedKey instanceof QuestionKey) {
+                    $key = $resolvedKey;
+                }
+            }
+
+            if ($key instanceof QuestionKey) {
+                $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
+                $label = $node->getLabel();
+                $keysByPath[$path] = $key;
+                $metaByPath[$path] = [
+                    'label' => $label !== '' ? $label : $path,
+                    'section' => $section ?? $prefix,
+                    'sectionLabel' => $sectionLabel,
+                    'kind' => $kind,
+                    'yourAnswerLabels' => [],
+                    'correctAnswerLabels' => [],
+                ];
             }
         }
     }
@@ -8099,8 +8707,9 @@ abstract class AbstractForm
             }
 
             if ($node instanceof ContainerContract) {
-                $nextPrefix = $node instanceof Group && $node->getPrefix() !== null && $node->getPrefix() !== ''
-                    ? CapabilityAllowlistCollector::joinPath($prefix, $node->getPrefix())
+                $containerPrefix = $node->getPrefix();
+                $nextPrefix = $containerPrefix !== null && $containerPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $containerPrefix)
                     : $prefix;
                 foreach ($this->computePresentedOrder($node->getChildren(), $seed, $randomizer, $drawer, $nextPrefix) as $k => $v) {
                     $order[$k] = $v;
@@ -8129,8 +8738,9 @@ abstract class AbstractForm
     {
         foreach ($nodes as $node) {
             if ($node instanceof ContainerContract) {
-                $nextPrefix = $node instanceof Group && $node->getPrefix() !== null && $node->getPrefix() !== ''
-                    ? CapabilityAllowlistCollector::joinPath($prefix, $node->getPrefix())
+                $containerPrefix = $node->getPrefix();
+                $nextPrefix = $containerPrefix !== null && $containerPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $containerPrefix)
                     : $prefix;
                 $this->collectReportingMetadata($node->getChildren(), $nextPrefix, $metadata);
 
@@ -8202,23 +8812,116 @@ abstract class AbstractForm
         array $nodes,
         array &$persistable,
         ContextTokenPayload $payload,
-        ?string $prefix = null,
+        ?FormTransactionManager $transactions = null,
+        ?string $dataPrefix = null,
+        ?string $trackingPrefix = null,
     ): void {
-        if (! $container->bound(TempUploadStore::class)) {
-            return;
-        }
-
-        $tempUploads = $container->make(TempUploadStore::class);
+        $tempUploads = $container->bound(TempUploadStore::class)
+            ? $container->make(TempUploadStore::class)
+            : null;
         $renderer = $container->bound(AnnotationRenderer::class)
             ? $container->make(AnnotationRenderer::class)
             : new AnnotationRenderer($container);
 
         foreach ($nodes as $node) {
+            if ($node instanceof BlockBuilder) {
+                $containerPath = $this->joinPath($dataPrefix, $node->getName());
+                $containerTracking = $this->joinPath($trackingPrefix, $node->getName());
+                $items = PathResolver::get($persistable, $containerPath);
+                if (! is_array($items)) {
+                    continue;
+                }
+
+                $typeKey = $node->getTypeKey();
+                $dataKey = $node->getDataKey();
+                foreach ($items as $index => $item) {
+                    if (! is_array($item)) {
+                        continue;
+                    }
+
+                    $blockType = $item[$typeKey] ?? null;
+                    if (! is_string($blockType)) {
+                        continue;
+                    }
+
+                    $block = $node->getBlock($blockType);
+                    if ($block === null) {
+                        continue;
+                    }
+
+                    $itemData = $item[$dataKey] ?? null;
+                    if (! is_array($itemData)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $itemData */
+                    $this->renderAnnotationsBeforePromotion(
+                        container: $container,
+                        nodes: $block->getSchema(),
+                        persistable: $itemData,
+                        payload: $payload,
+                        transactions: $transactions,
+                        dataPrefix: null,
+                        trackingPrefix: "{$containerTracking}.{$blockType}.{$dataKey}",
+                    );
+                    $item[$dataKey] = $itemData;
+                    $items[$index] = $item;
+                }
+
+                PathResolver::set($persistable, $containerPath, $items);
+
+                continue;
+            }
+
+            if ($node instanceof Repeater) {
+                $containerPath = $this->joinPath($dataPrefix, $node->getName());
+                $containerTracking = $this->joinPath($trackingPrefix, $node->getName());
+                $rows = PathResolver::get($persistable, $containerPath);
+                if (! is_array($rows)) {
+                    continue;
+                }
+
+                $repeaterNodes = [...$node->getChildren(), ...$node->getPivotSchema()];
+                foreach ($rows as $index => $row) {
+                    if (! is_array($row)) {
+                        continue;
+                    }
+
+                    /** @var array<string, mixed> $row */
+                    $this->renderAnnotationsBeforePromotion(
+                        container: $container,
+                        nodes: $repeaterNodes,
+                        persistable: $row,
+                        payload: $payload,
+                        transactions: $transactions,
+                        dataPrefix: null,
+                        trackingPrefix: $containerTracking,
+                    );
+                    $rows[$index] = $row;
+                }
+
+                PathResolver::set($persistable, $containerPath, $rows);
+
+                continue;
+            }
+
             if ($node instanceof ContainerContract) {
-                $nextPrefix = $node instanceof Group && $node->getPrefix() !== null && $node->getPrefix() !== ''
-                    ? CapabilityAllowlistCollector::joinPath($prefix, $node->getPrefix())
-                    : $prefix;
-                $this->renderAnnotationsBeforePromotion($container, $node->getChildren(), $persistable, $payload, $nextPrefix);
+                $containerPrefix = $node->getPrefix();
+                $nextDataPrefix = $containerPrefix !== null && $containerPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($dataPrefix, $containerPrefix)
+                    : $dataPrefix;
+                $nextTrackingPrefix = $containerPrefix !== null && $containerPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($trackingPrefix, $containerPrefix)
+                    : $trackingPrefix;
+                $this->renderAnnotationsBeforePromotion(
+                    $container,
+                    $node->getChildren(),
+                    $persistable,
+                    $payload,
+                    $transactions,
+                    $nextDataPrefix,
+                    $nextTrackingPrefix,
+                );
 
                 continue;
             }
@@ -8232,25 +8935,168 @@ abstract class AbstractForm
                 continue;
             }
 
-            $path = CapabilityAllowlistCollector::joinPath($prefix, $node->getName());
-            $value = PathResolver::get($persistable, $path);
-            if (! is_array($value) || ! isset($value['token'], $value['annotation']) || ! is_string($value['token']) || ! is_array($value['annotation'])) {
+            $dataPath = CapabilityAllowlistCollector::joinPath($dataPrefix, $node->getName());
+            $trackingPath = CapabilityAllowlistCollector::joinPath($trackingPrefix, $node->getName());
+            $value = PathResolver::get($persistable, $dataPath);
+
+            if ($node->isMultiple() && is_array($value) && array_is_list($value)) {
+                $updatedList = $value;
+                foreach ($value as $idx => $entry) {
+                    $updatedList[$idx] = $this->renderSingleAnnotationValue(
+                        entry: $entry,
+                        tempUploads: $tempUploads,
+                        renderer: $renderer,
+                        payload: $payload,
+                        trackingPath: $trackingPath,
+                        redactOriginal: $annotationConfig['redactOriginal'],
+                        transactions: $transactions,
+                    );
+                }
+                PathResolver::set($persistable, $dataPath, $updatedList);
+
                 continue;
             }
 
-            $record = $tempUploads->findRecord($value['token'], $payload->ownerKey, $this->id(), $path, $payload->tenantId);
-            if (! $record instanceof TempUpload || $record->status !== TempUploadStatus::Clean) {
-                continue;
-            }
-
-            $result = $renderer->annotate(
-                original: $record,
-                layer: $value['annotation'],
+            $rendered = $this->renderSingleAnnotationValue(
+                entry: $value,
+                tempUploads: $tempUploads,
+                renderer: $renderer,
+                payload: $payload,
+                trackingPath: $trackingPath,
                 redactOriginal: $annotationConfig['redactOriginal'],
+                transactions: $transactions,
             );
-            $derivedToken = 'tmp_'.pathinfo($result['derived']->path, PATHINFO_FILENAME);
-            PathResolver::set($persistable, $path, $derivedToken);
+            if ($rendered !== $value) {
+                PathResolver::set($persistable, $dataPath, $rendered);
+            }
         }
+    }
+
+    private function renderSingleAnnotationValue(
+        mixed $entry,
+        ?TempUploadStore $tempUploads,
+        AnnotationRenderer $renderer,
+        ContextTokenPayload $payload,
+        string $trackingPath,
+        bool $redactOriginal,
+        ?FormTransactionManager $transactions,
+    ): mixed {
+        if (! is_array($entry) || ! array_key_exists('annotation', $entry) || $entry['annotation'] === null) {
+            return $entry;
+        }
+
+        if (! isset($entry['token']) || ! is_string($entry['token']) || $entry['token'] === '' || ! is_array($entry['annotation'])) {
+            throw AnnotationRenderFailedException::invalidImage('Invalid annotation payload supplied.');
+        }
+
+        if (! $tempUploads instanceof TempUploadStore) {
+            throw AnnotationRenderFailedException::renderError(
+                'temp_upload_store_unavailable',
+                'Upload ledger is unavailable for annotation rendering.',
+            );
+        }
+
+        $record = $tempUploads->findRecord($entry['token'], $payload->ownerKey, $this->id(), $trackingPath, $payload->tenantId);
+        $isAnnotatableStatus = $record instanceof TempUpload && (
+            $record->status === TempUploadStatus::Clean
+            || ($record->status === TempUploadStatus::Uploaded && $record->scan_status === 'skipped')
+        );
+
+        if (! $isAnnotatableStatus) {
+            throw AnnotationRenderFailedException::invalidImage('The uploaded image is not ready for annotation rendering.');
+        }
+
+        /** @var array<string, mixed> $layer */
+        $layer = $entry['annotation'];
+        $result = $renderer->annotate(
+            original: $record,
+            layer: $layer,
+            redactOriginal: $redactOriginal,
+            transactions: $transactions,
+        );
+
+        return $result['token'];
+    }
+
+    /**
+     * @param  list<NodeContract>  $nodes
+     * @return list<NodeContract>
+     */
+    private function expandCompanionNodesForServer(array $nodes, ?string $prefix = null): array
+    {
+        /** @var array<string, true> $existingNames */
+        $existingNames = [];
+        foreach ($nodes as $node) {
+            $name = $node->getName();
+            if ($name !== '') {
+                $existingNames[$name] = true;
+            }
+        }
+
+        $expanded = [];
+        foreach ($nodes as $node) {
+            if ($node instanceof Repeater) {
+                $expandedChildren = $this->expandCompanionNodesForServer($node->getChildren(), null);
+                if ($expandedChildren !== $node->getChildren()) {
+                    $cloned = clone $node;
+                    $cloned->schema($expandedChildren);
+                    $expanded[] = $cloned;
+
+                    continue;
+                }
+            } elseif ($node instanceof BlockBuilder) {
+                $expanded[] = $node;
+
+                continue;
+            } elseif ($node instanceof AbstractContainer) {
+                $containerPrefix = $node->getPrefix();
+                $nextPrefix = $containerPrefix !== null && $containerPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $containerPrefix)
+                    : $prefix;
+                $expandedChildren = $this->expandCompanionNodesForServer($node->getChildren(), $nextPrefix);
+                if ($expandedChildren !== $node->getChildren()) {
+                    $cloned = clone $node;
+                    $cloned->schema($expandedChildren);
+                    $expanded[] = $cloned;
+
+                    continue;
+                }
+            }
+
+            $expanded[] = $node;
+
+            if ($node instanceof AbstractOptionField && $node->isCompanionOtherEnabled()) {
+                $companion = $node->buildOtherCompanionField();
+                if ($companion !== null && ! isset($existingNames[$companion->getName()])) {
+                    $spec = $node->getOtherSpec();
+                    if ($spec !== null && $companion->getVisibleCondition() === null) {
+                        $sourcePath = $prefix !== null && $prefix !== ''
+                            ? CapabilityAllowlistCollector::joinPath($prefix, $node->getName())
+                            : $node->getPath();
+                        $isMulti = $node instanceof CheckboxGroup
+                            || $node instanceof MultiSelect
+                            || ($node instanceof TreeSelect && $node->isMultiple());
+                        $companion->visibleWhen(
+                            $isMulti
+                                ? Condition::contains($sourcePath, $spec['value'])
+                                : Condition::equals($sourcePath, $spec['value']),
+                        );
+                    }
+                    $expanded[] = $companion;
+                    $existingNames[$companion->getName()] = true;
+                }
+            }
+
+            if ($node instanceof RadioGroup) {
+                $followUp = $node->getNpsFollowUpField();
+                if ($followUp !== null && ! isset($existingNames[$followUp->getName()])) {
+                    $expanded[] = $followUp;
+                    $existingNames[$followUp->getName()] = true;
+                }
+            }
+        }
+
+        return $expanded;
     }
 
     /**
@@ -8274,8 +9120,9 @@ abstract class AbstractForm
 
         foreach ($nodes as $node) {
             if ($node instanceof ContainerContract) {
-                $nextPrefix = $node instanceof Group && $node->getPrefix() !== null && $node->getPrefix() !== ''
-                    ? CapabilityAllowlistCollector::joinPath($prefix, $node->getPrefix())
+                $containerPrefix = $node->getPrefix();
+                $nextPrefix = $containerPrefix !== null && $containerPrefix !== ''
+                    ? CapabilityAllowlistCollector::joinPath($prefix, $containerPrefix)
                     : $prefix;
                 $jobs = [...$jobs, ...$this->collectTranscodableUploads($container, $node->getChildren(), $persistable, $payload, $nextPrefix)];
 
