@@ -42,6 +42,9 @@ final class ConnectionManager
         return $this;
     }
 
+    /**
+     * @throws InvalidArgumentException
+     */
     public function provider(string $driver): ConnectionProviderContract
     {
         if (isset($this->instances[$driver])) {

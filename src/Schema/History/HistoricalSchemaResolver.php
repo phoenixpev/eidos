@@ -10,6 +10,7 @@ use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\SchemaArchiveContract;
 use Eidos\Forms\Events\Submissions\HistoricalSchemaMissing;
 use Eidos\Forms\Events\Submissions\SubmissionDecryptionFailed;
+use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
@@ -175,7 +176,7 @@ final class HistoricalSchemaResolver
             : [];
 
         $resolvedNodes = $this->resolveNodes(
-            nodes: $archivedNodes,
+            nodes: array_values($archivedNodes),
             currentNodesByPath: $currentNodesByPath,
             authContext: $authContext,
             viewer: $viewer,
@@ -242,7 +243,7 @@ final class HistoricalSchemaResolver
             if ($nodeType === 'container') {
                 $children = isset($node['children']) && is_array($node['children']) ? $node['children'] : [];
                 $node['children'] = $this->resolveNodes(
-                    nodes: $children,
+                    nodes: array_values($children),
                     currentNodesByPath: $currentNodesByPath,
                     authContext: $authContext,
                     viewer: $viewer,
@@ -426,7 +427,7 @@ final class HistoricalSchemaResolver
     private function isRegisteredComponent(string $component): bool
     {
         $container = $this->resolveContainer();
-        $key = \Eidos\Forms\FormBuilderRegistry::class;
+        $key = FormBuilderRegistry::class;
         if (! $container->bound($key)) {
             return true;
         }

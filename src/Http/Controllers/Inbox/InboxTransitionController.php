@@ -7,6 +7,7 @@ namespace Eidos\Forms\Http\Controllers\Inbox;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Exceptions\OptimisticLockException;
 use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Policies\FormSubmissionPolicy;
 use Eidos\Forms\Support\FormErrorCode;
@@ -198,9 +199,13 @@ final class InboxTransitionController
         return $record instanceof FormSubmission ? $record : null;
     }
 
-    private function resolveWorkflow(\Eidos\Forms\Forms\AbstractForm $form): ?SubmissionWorkflow
+    private function resolveWorkflow(AbstractForm $form): ?SubmissionWorkflow
     {
-        $config = $form->getConfig();
+        return $this->resolveWorkflowFromConfig($form->getConfig());
+    }
+
+    private function resolveWorkflowFromConfig(object $config): ?SubmissionWorkflow
+    {
         if (method_exists($config, 'getWorkflow')) {
             $workflow = $config->getWorkflow();
 

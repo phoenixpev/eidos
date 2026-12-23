@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Workflows;
 
+use Carbon\CarbonImmutable;
 use Carbon\CarbonInterval;
 use Closure;
 use Eidos\Forms\Contracts\ApproverResolverContract;
@@ -206,7 +207,7 @@ final class SubmissionWorkflow
 
         $resolvedFrom = $from === null
             ? ($existing !== null ? $existing->from : [])
-            : (is_string($from) ? [$from] : array_values($from));
+            : (is_string($from) ? [$from] : $from);
 
         if ($resolvedFrom === []) {
             throw new WorkflowConfigurationException("Workflow transition [{$name}] must declare at least one source state.");
@@ -299,7 +300,7 @@ final class SubmissionWorkflow
     }
 
     /**
-     * @param  Closure(\Carbon\CarbonImmutable, WorkflowStage): \Carbon\CarbonImmutable  $calculator
+     * @param  Closure(CarbonImmutable, WorkflowStage): CarbonImmutable  $calculator
      */
     public function slaUsing(Closure $calculator): self
     {

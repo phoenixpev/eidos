@@ -8,7 +8,6 @@ use Carbon\CarbonImmutable;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
-use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Crypt;
 use Throwable;
@@ -73,7 +72,7 @@ final class OAuthStateStore
             }
 
             $payload = OAuthStatePayload::fromArray($decoded);
-        } catch (DecryptException|Throwable) {
+        } catch (Throwable) {
             return null;
         }
 

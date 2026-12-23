@@ -183,7 +183,10 @@ final readonly class DocumentValue
             return '';
         }
 
-        $localized = $date->locale($locale);
+        $localized = $locale !== '' ? $date->locale($locale) : $date;
+        if (! $localized instanceof CarbonImmutable) {
+            $localized = $date;
+        }
         $pattern = $this->format ?? 'Y-m-d';
 
         // Support Moment/Carbon isoFormat tokens (e.g. 'D MMMM YYYY') as well as PHP date() patterns.

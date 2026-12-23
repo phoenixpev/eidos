@@ -11,6 +11,7 @@ use Eidos\Forms\Exceptions\UnauthorizedFieldActionException;
 use Eidos\Forms\Exceptions\UnknownInboxFieldException;
 use Eidos\Forms\Exceptions\UnsupportedInboxOperatorException;
 use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Models\FormSubmission;
 use Eidos\Forms\Policies\FormSubmissionPolicy;
 use Eidos\Forms\Submissions\SubmissionQuery;
@@ -66,13 +67,7 @@ final class InboxController
 
             $label = $formKey;
             try {
-                $config = $this->registry->resolve($formKey)->getConfig();
-                if (method_exists($config, 'getInboxLabel')) {
-                    $configuredLabel = $config->getInboxLabel();
-                    if (is_string($configuredLabel) && trim($configuredLabel) !== '') {
-                        $label = trim($configuredLabel);
-                    }
-                }
+                $label = $this->resolveInboxLabel($this->registry->resolve($formKey)->getConfig(), $formKey);
             } catch (Throwable) {
                 // Keep fallback formKey label when form cannot be resolved.
             }
@@ -93,9 +88,10 @@ final class InboxController
             return new JsonResponse($props, 200, self::SECURITY_HEADERS);
         }
 
-        return Inertia::render('FormBuilder/Inbox/Forms', $props)
-            ->toResponse($request)
-            ->withHeaders(self::SECURITY_HEADERS);
+        $response = Inertia::render('FormBuilder/Inbox/Forms', $props)->toResponse($request);
+        $response->headers->add(self::SECURITY_HEADERS);
+
+        return $response;
     }
 
     public function index(Request $request, string $formKey): Response
@@ -228,19 +224,10 @@ final class InboxController
         $now = CarbonImmutable::now('UTC');
         $rows = [];
         foreach ($paginator->items() as $item) {
-            if (! $item instanceof FormSubmission) {
-                continue;
-            }
             $rows[] = self::summarizeSubmission($item, $workflow, $now);
         }
 
-        $inboxLabel = $formKey;
-        if ($form !== null && method_exists($form->getConfig(), 'getInboxLabel')) {
-            $configuredLabel = $form->getConfig()->getInboxLabel();
-            if (is_string($configuredLabel) && trim($configuredLabel) !== '') {
-                $inboxLabel = trim($configuredLabel);
-            }
-        }
+        $inboxLabel = $form !== null ? $this->resolveInboxLabel($form->getConfig(), $formKey) : $formKey;
 
         $payload = [
             'inbox' => [
@@ -272,9 +259,10 @@ final class InboxController
             return new JsonResponse($payload, 200, self::SECURITY_HEADERS);
         }
 
-        return Inertia::render('FormBuilder/Inbox/Index', $payload)
-            ->toResponse($request)
-            ->withHeaders(self::SECURITY_HEADERS);
+        $response = Inertia::render('FormBuilder/Inbox/Index', $payload)->toResponse($request);
+        $response->headers->add(self::SECURITY_HEADERS);
+
+        return $response;
     }
 
     /**
@@ -292,7 +280,7 @@ final class InboxController
             $dueAt = $submission->stage_due_at;
             $stage = [
                 'name' => $submission->workflow_stage,
-                'label' => $stageDef?->label ?? ucwords(str_replace('_', ' ', $submission->workflow_stage)),
+                'label' => $stageDef !== null ? $stageDef->label : ucwords(str_replace('_', ' ', $submission->workflow_stage)),
                 'dueAt' => $dueAt?->toIso8601String(),
                 'overdue' => $dueAt !== null && $submission->closed_at === null && $dueAt->lt($referenceNow),
             ];
@@ -368,13 +356,17 @@ final class InboxController
         return $result;
     }
 
-    private function resolveWorkflow(?\Eidos\Forms\Forms\AbstractForm $form): ?SubmissionWorkflow
+    private function resolveWorkflow(?AbstractForm $form): ?SubmissionWorkflow
     {
         if ($form === null) {
             return null;
         }
 
-        $config = $form->getConfig();
+        return $this->resolveWorkflowFromConfig($form->getConfig());
+    }
+
+    private function resolveWorkflowFromConfig(object $config): ?SubmissionWorkflow
+    {
         if (method_exists($config, 'getWorkflow')) {
             $workflow = $config->getWorkflow();
 
@@ -382,6 +374,18 @@ final class InboxController
         }
 
         return null;
+    }
+
+    private function resolveInboxLabel(object $config, string $fallback): string
+    {
+        if (method_exists($config, 'getInboxLabel')) {
+            $configuredLabel = $config->getInboxLabel();
+            if (is_string($configuredLabel) && trim($configuredLabel) !== '') {
+                return trim($configuredLabel);
+            }
+        }
+
+        return $fallback;
     }
 
     private function wantsJsonOnly(Request $request): bool

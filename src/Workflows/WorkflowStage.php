@@ -82,8 +82,6 @@ final readonly class WorkflowStage
             return null;
         }
 
-        $parsed = CarbonInterval::createFromDateString($trimmed);
-
-        return $parsed instanceof CarbonInterval ? $parsed : null;
+        return CarbonInterval::createFromDateString($trimmed);
     }
 }

@@ -86,8 +86,7 @@ final class DraftReminderMail extends Mailable implements ShouldBeEncrypted, Sho
     public function content(): Content
     {
         if ($this->viewName !== null && $this->viewName !== '') {
-            return new Content(
-                view: $this->viewName,
+            return (new Content(
                 with: [
                     'formLabel' => $this->sanitizedFormLabel,
                     'formKey' => $this->formKey,
@@ -96,7 +95,7 @@ final class DraftReminderMail extends Mailable implements ShouldBeEncrypted, Sho
                     'clientTimezone' => $this->clientTimezone,
                     'unsubscribeUrl' => $this->unsubscribeUrl,
                 ],
-            );
+            ))->view($this->viewName);
         }
 
         return new Content(

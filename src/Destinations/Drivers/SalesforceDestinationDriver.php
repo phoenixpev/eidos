@@ -284,7 +284,7 @@ final class SalesforceDestinationDriver implements OutboundDestinationContract
         $baseUrl = rtrim($safeInstance['url'], '/');
         $url = $createOnly
             ? "{$baseUrl}/services/data/v{$apiVersion}/sobjects/".rawurlencode($object)
-            : "{$baseUrl}/services/data/v{$apiVersion}/sobjects/".rawurlencode($object).'/'.rawurlencode($externalIdField).'/'.rawurlencode($externalIdValue ?? '');
+            : "{$baseUrl}/services/data/v{$apiVersion}/sobjects/".rawurlencode($object).'/'.rawurlencode($externalIdField).'/'.rawurlencode($externalIdValue);
         $method = $createOnly ? 'POST' : 'PATCH';
         $payloadBody = json_encode($fields === [] ? new stdClass : $fields, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         $startNs = hrtime(true);

@@ -90,14 +90,9 @@ final class ReindexSubmissionsCommand extends Command
         $reindexed = 0;
         $skipped = 0;
         $nodes = $form->resolvedSchema();
-        unset($metadata);
 
         $query->chunkById($chunk, function (Collection $submissions) use ($indexer, $nodes, $events, $table, &$reindexed, &$skipped): void {
             foreach ($submissions as $submission) {
-                if (! $submission instanceof FormSubmission) {
-                    continue;
-                }
-
                 try {
                     $rawPayload = $submission->getAttribute('payload');
                     $values = is_array($rawPayload) ? $rawPayload : [];

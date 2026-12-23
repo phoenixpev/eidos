@@ -39,7 +39,6 @@ use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Container\Container;
-use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
@@ -336,7 +335,7 @@ final class OfflineSubmissionService
 
         $fingerprint = self::computeFingerprint($values, $fileHashes);
 
-        if ($isClientKey && $payload->tokenId !== null) {
+        if ($isClientKey) {
             $tokenId = $payload->tokenId;
             $limit = max(1, $maxQueued);
             $lockKey = "fb:offline-token:{$tokenId}";
@@ -611,7 +610,25 @@ final class OfflineSubmissionService
         $maxQueued = max(1, is_numeric($globalArr['max_queued'] ?? null) ? (int) $globalArr['max_queued'] : OfflineSchemaConfig::DEFAULT_MAX_QUEUED);
         $availability = self::AVAILABILITY_RECEIVED_WITHIN_WINDOW;
 
-        $formConfig = $form->getConfig();
+        return $this->resolveFormOfflineSettings(
+            formConfig: $form->getConfig(),
+            globalEnabled: $globalEnabled,
+            requireAuth: $requireAuth,
+            maxQueued: $maxQueued,
+            availability: $availability,
+        );
+    }
+
+    /**
+     * @return array{enabled: bool, require_auth: bool, max_queued: int, availability: string}
+     */
+    private function resolveFormOfflineSettings(
+        object $formConfig,
+        bool $globalEnabled,
+        bool $requireAuth,
+        int $maxQueued,
+        string $availability,
+    ): array {
         $formEnabled = true;
 
         if (method_exists($formConfig, 'getOfflineConfig')) {
@@ -808,7 +825,7 @@ final class OfflineSubmissionService
             }
 
             return ContextTokenPayload::fromArray($decoded);
-        } catch (DecryptException|InvalidContextTokenException|Throwable) {
+        } catch (Throwable) {
             throw new FormBuilderException(
                 message: 'The form context token is invalid or has expired.',
                 errorCode: FormErrorCode::InvalidContextToken->value,

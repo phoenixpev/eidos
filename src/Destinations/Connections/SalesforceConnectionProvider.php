@@ -415,12 +415,12 @@ final class SalesforceConnectionProvider implements ConnectionProviderContract
         }
 
         $meta = is_array($connection->meta) ? $connection->meta : [];
-        if (is_array($data) && is_string($data['instance_url'] ?? null) && trim($data['instance_url']) !== '') {
+        if (is_string($data['instance_url'] ?? null) && trim($data['instance_url']) !== '') {
             $meta['instance_url'] = $this->validateAndNormalizeInstanceUrl($data['instance_url']);
         }
 
         $connection->access_token = $accessToken;
-        if (is_array($data) && is_string($data['refresh_token'] ?? null) && $data['refresh_token'] !== '') {
+        if (is_string($data['refresh_token'] ?? null) && $data['refresh_token'] !== '') {
             $connection->refresh_token = $data['refresh_token'];
         }
         $connection->token_expires_at = CarbonImmutable::now('UTC')->addSeconds($this->resolveExpiresIn($data));

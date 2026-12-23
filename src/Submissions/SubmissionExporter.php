@@ -19,6 +19,7 @@ use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use InvalidArgumentException;
+use ReflectionClass;
 use RuntimeException;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 use Throwable;
@@ -94,10 +95,10 @@ final class SubmissionExporter implements SubmissionExporterContract
     public function export(array $request, iterable $rows, array $columns): array
     {
         $format = $this->normalizeFormat($request['format']);
-        $disk = isset($request['disk']) && is_string($request['disk']) && trim($request['disk']) !== ''
+        $disk = isset($request['disk']) && trim($request['disk']) !== ''
             ? trim($request['disk'])
             : null;
-        $rawPath = isset($request['path']) && is_string($request['path']) && trim($request['path']) !== ''
+        $rawPath = isset($request['path']) && trim($request['path']) !== ''
             ? self::sanitizeStoragePath($request['path'])
             : null;
         $filename = $this->resolveFilename($request['filename'] ?? null, $format);
@@ -368,16 +369,32 @@ final class SubmissionExporter implements SubmissionExporterContract
 
         $writerClass = 'OpenSpout\\Writer\\XLSX\\Writer';
         $rowClass = 'OpenSpout\\Common\\Entity\\Row';
-        /** @var object $writer */
-        $writer = new $writerClass;
-        $writer->openToFile($tempPath);
+        if (! class_exists($writerClass) || ! class_exists($rowClass)) {
+            throw new FormBuilderException(
+                message: 'XLSX export requires openspout/openspout to be installed.',
+                errorCode: FormErrorCode::ExportFormatUnavailable->value,
+                statusCode: 422,
+            );
+        }
+
+        $writer = $this->instantiateOptionalClass($writerClass);
+        $rowFactory = [$rowClass, 'fromValues'];
+        if (! is_callable($rowFactory)) {
+            throw new FormBuilderException(
+                message: 'Installed openspout/openspout package does not support Row::fromValues().',
+                errorCode: FormErrorCode::ExportFormatUnavailable->value,
+                statusCode: 422,
+            );
+        }
+
+        $this->invokeWriterMethod($writer, 'openToFile', [$tempPath]);
 
         try {
             $header = $this->buildHeaders($effectiveColumns, $optionPaths, $repeaterStrategy, $repeaterPaths);
             if ($guard) {
                 $header = array_map(self::neutralizeCsvCell(...), $header);
             }
-            $writer->addRow($rowClass::fromValues($header));
+            $this->invokeWriterMethod($writer, 'addRow', [$rowFactory($header)]);
 
             $rowCount = 0;
             foreach ($rows as $submission) {
@@ -396,15 +413,45 @@ final class SubmissionExporter implements SubmissionExporterContract
                     if ($guard) {
                         $values = array_map(self::neutralizeCsvCell(...), $values);
                     }
-                    $writer->addRow($rowClass::fromValues($values));
+                    $this->invokeWriterMethod($writer, 'addRow', [$rowFactory($values)]);
                     $rowCount++;
                 }
             }
 
             return $rowCount;
         } finally {
-            $writer->close();
+            $this->invokeWriterMethod($writer, 'close');
         }
+    }
+
+    private function instantiateOptionalClass(string $className): object
+    {
+        if (! class_exists($className)) {
+            throw new FormBuilderException(
+                message: 'XLSX export requires openspout/openspout to be installed.',
+                errorCode: FormErrorCode::ExportFormatUnavailable->value,
+                statusCode: 422,
+            );
+        }
+
+        return (new ReflectionClass($className))->newInstance();
+    }
+
+    /**
+     * @param  list<mixed>  $arguments
+     */
+    private function invokeWriterMethod(object $writer, string $method, array $arguments = []): void
+    {
+        $callback = [$writer, $method];
+        if (! is_callable($callback)) {
+            throw new FormBuilderException(
+                message: "Installed openspout/openspout package does not support Writer::{$method}().",
+                errorCode: FormErrorCode::ExportFormatUnavailable->value,
+                statusCode: 422,
+            );
+        }
+
+        $callback(...$arguments);
     }
 
     /**
@@ -738,9 +785,6 @@ final class SubmissionExporter implements SubmissionExporterContract
         return '';
     }
 
-    /**
-     * @param  array<array-key, mixed>  $value
-     */
     private function isFileRef(mixed $value): bool
     {
         return is_array($value)

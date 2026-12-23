@@ -11,6 +11,7 @@ use Eidos\Forms\Enums\Operator;
 use Eidos\Forms\Events\Submissions\SubmissionExportCompleted;
 use Eidos\Forms\Events\Submissions\SubmissionExportFailed;
 use Eidos\Forms\FormBuilderRegistry;
+use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Models\FormSubmissionExport;
 use Eidos\Forms\Notifications\SubmissionExportReady;
 use Eidos\Forms\Policies\FormSubmissionPolicy;
@@ -104,8 +105,7 @@ final class ExportSubmissionsJob implements ShouldQueue
                 ? $container->make(SubmissionExporterContract::class)
                 : new SubmissionExporter($container);
 
-            /** @var list<array{key: string, label: string, path?: string|null, redacted?: bool, encrypted?: bool}> $columns */
-            $columns = is_array($export->columns) ? array_values($export->columns) : [];
+            $columns = is_array($export->columns) ? $export->columns : [];
 
             $result = $exporter->export(
                 request: [
@@ -258,7 +258,7 @@ final class ExportSubmissionsJob implements ShouldQueue
 
     private function buildQuery(
         FormSubmissionExport $export,
-        ?\Eidos\Forms\Forms\AbstractForm $form,
+        ?AbstractForm $form,
         ?Authenticatable $requester,
     ): SubmissionQuery {
         $query = new SubmissionQuery(

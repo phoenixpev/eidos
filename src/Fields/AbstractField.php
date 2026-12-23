@@ -18,6 +18,7 @@ use Eidos\Forms\Fields\Traits\HasPrivacy;
 use Eidos\Forms\Fields\Traits\HasSecurity;
 use Eidos\Forms\Fields\Traits\HasState;
 use Eidos\Forms\Fields\Traits\HasValidation;
+use Eidos\Forms\Signing\HasSigner;
 use Illuminate\Support\Traits\Macroable;
 use Illuminate\Validation\Rules\RequiredIf;
 
@@ -35,6 +36,7 @@ abstract class AbstractField implements FieldContract
     use HasPresentation;
     use HasPrivacy;
     use HasSecurity;
+    use HasSigner;
     use HasState;
     use HasValidation;
     use Macroable;

@@ -85,10 +85,6 @@ final class PruneExportsCommand extends Command
 
         $expiringQuery->orderBy('id')->chunkById(self::BATCH_SIZE, function (Collection $exports) use ($fallbackDisk, &$expiredCount, &$fileErrors): void {
             foreach ($exports as $export) {
-                if (! $export instanceof FormSubmissionExport) {
-                    continue;
-                }
-
                 if ($export->path !== null && trim($export->path) !== '' && ! str_contains($export->path, "\0") && ! str_contains($export->path, '..')) {
                     $diskName = $export->disk !== null && trim($export->disk) !== '' ? trim($export->disk) : $fallbackDisk;
                     try {

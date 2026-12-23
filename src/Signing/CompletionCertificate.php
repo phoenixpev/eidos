@@ -90,7 +90,9 @@ final class CompletionCertificate
         }
 
         $envelopeLabel = $label !== null && trim($label) !== '' ? trim($label) : $envelope->baseEnvelopeKey();
-        $finalSha256 = $envelope->finalDocument?->sha256 ?? $envelope->frozenDocument?->sha256;
+        $finalSha256 = $envelope->finalDocument !== null
+            ? $envelope->finalDocument->sha256
+            : ($envelope->frozenDocument !== null ? $envelope->frozenDocument->sha256 : null);
         $completedAt = ($envelope->completed_at ?? CarbonImmutable::now('UTC'))->setTimezone('UTC');
 
         $viewData = [

@@ -45,11 +45,13 @@ final readonly class HasRoleMethodResolver
 
         /** @var class-string<Model> $modelClass */
         $query = $modelClass::query();
-        if (! $query instanceof Builder) {
+
+        $roleScope = [$query, 'role'];
+        if (! is_callable($roleScope)) {
             return null;
         }
 
-        $scoped = $query->role($role);
+        $scoped = $roleScope($role);
         if (! $scoped instanceof Builder) {
             return null;
         }

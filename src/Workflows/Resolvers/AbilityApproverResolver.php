@@ -25,7 +25,7 @@ final readonly class AbilityApproverResolver implements ApproverResolverContract
     /**
      * Check-only resolver: candidates cannot be enumerated.
      *
-     * @return null
+     * @return iterable<Authenticatable>|null
      */
     public function candidates(FormSubmission $submission): ?iterable
     {
