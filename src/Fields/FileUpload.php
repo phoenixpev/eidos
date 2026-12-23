@@ -7,6 +7,7 @@ namespace Eidos\Forms\Fields;
 use Eidos\Forms\Enums\OversizePolicy;
 use Eidos\Forms\Enums\ResumableTransport;
 use Eidos\Forms\Enums\ScanMode;
+use Eidos\Forms\Uploads\ResumableUploadManager;
 use Eidos\Forms\Uploads\S3MultipartUploadDriver;
 use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
@@ -441,7 +442,14 @@ class FileUpload extends AbstractField
 
         $resumableConfig = $this->getResumableConfig();
         if ($resumableConfig !== null) {
-            $props['resumable'] = $resumableConfig;
+            $resolvedTransport = $this->resolveResumableTransport();
+            $props['resumable'] = [
+                ...$resumableConfig,
+                'transport' => $resolvedTransport,
+                'endpoints' => $this->resolveResumableEndpoints($context),
+                'checksum' => $this->resolveResumableChecksum($resolvedTransport),
+                'persistBlobs' => $this->resolveResumablePersistBlobs(),
+            ];
         }
 
         return $props;
@@ -470,6 +478,120 @@ class FileUpload extends AbstractField
         };
 
         return (int) round($value * $multiplier);
+    }
+
+    private function resolveResumableTransport(): string
+    {
+        $configured = $this->resumableTransport ?? ResumableTransport::Auto;
+        if ($configured !== ResumableTransport::Auto) {
+            return $configured->value;
+        }
+
+        $container = IlluminateContainer::getInstance();
+        if ($container->bound(ResumableUploadManager::class)) {
+            return $container->make(ResumableUploadManager::class)->resolveTransport($configured)->value;
+        }
+
+        if (! $container->bound('config')) {
+            return ResumableTransport::Tus->value;
+        }
+
+        $config = $container->make('config');
+        $rawTempDisk = $config->get('form-builder.uploads.temp_disk', 'local');
+        $tempDisk = is_string($rawTempDisk) && trim($rawTempDisk) !== '' ? trim($rawTempDisk) : 'local';
+        $diskDriver = $config->get("filesystems.disks.{$tempDisk}.driver", 'local');
+        $s3Enabled = (bool) $config->get('form-builder.resumable_uploads.s3_multipart.enabled', true);
+
+        if ($s3Enabled && is_string($diskDriver) && strtolower(trim($diskDriver)) === 's3') {
+            return ResumableTransport::S3Multipart->value;
+        }
+
+        return ResumableTransport::Tus->value;
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     * @return array{tus?: string, multipart?: string}|object
+     */
+    private function resolveResumableEndpoints(array $context): array|object
+    {
+        /** @var array{tus?: string, multipart?: string} $endpoints */
+        $endpoints = [];
+
+        if (isset($context['tusEndpoint']) && is_string($context['tusEndpoint']) && $context['tusEndpoint'] !== '') {
+            $endpoints['tus'] = $context['tusEndpoint'];
+        }
+
+        if (isset($context['multipartEndpoint']) && is_string($context['multipartEndpoint']) && $context['multipartEndpoint'] !== '') {
+            $endpoints['multipart'] = $context['multipartEndpoint'];
+        }
+
+        if (isset($context['uploadEndpoint']) && is_string($context['uploadEndpoint']) && str_ends_with($context['uploadEndpoint'], '/uploads/temp')) {
+            $baseUploads = substr($context['uploadEndpoint'], 0, -strlen('/temp'));
+            $endpoints['tus'] ??= $baseUploads.'/tus';
+            $endpoints['multipart'] ??= $baseUploads.'/multipart';
+        }
+
+        return $endpoints !== [] ? $endpoints : (object) [];
+    }
+
+    private function resolveResumableChecksum(string $resolvedTransport): ?string
+    {
+        $allowed = ['sha256', 'sha1', 'md5'];
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return 'sha256';
+        }
+
+        $config = $container->make('config');
+        if ($resolvedTransport === ResumableTransport::S3Multipart->value) {
+            $rawAlgorithm = $config->get('form-builder.resumable_uploads.s3_multipart.checksum_algorithm', 'SHA256');
+            if ($rawAlgorithm === null) {
+                return null;
+            }
+
+            if (is_string($rawAlgorithm)) {
+                $normalized = strtolower(trim($rawAlgorithm));
+
+                return in_array($normalized, $allowed, true) ? $normalized : null;
+            }
+
+            return 'sha256';
+        }
+
+        $rawAlgorithms = $config->get('form-builder.resumable_uploads.tus.checksum_algorithms', ['sha1', 'sha256', 'md5']);
+        if (! is_array($rawAlgorithms) || $rawAlgorithms === []) {
+            return null;
+        }
+
+        /** @var list<string> $valid */
+        $valid = [];
+        foreach ($rawAlgorithms as $entry) {
+            if (! is_string($entry)) {
+                continue;
+            }
+
+            $normalized = strtolower(trim($entry));
+            if (in_array($normalized, $allowed, true) && ! in_array($normalized, $valid, true)) {
+                $valid[] = $normalized;
+            }
+        }
+
+        if (in_array('sha256', $valid, true)) {
+            return 'sha256';
+        }
+
+        return $valid[0] ?? null;
+    }
+
+    private function resolveResumablePersistBlobs(): bool
+    {
+        $container = IlluminateContainer::getInstance();
+        if (! $container->bound('config')) {
+            return false;
+        }
+
+        return (bool) $container->make('config')->get('form-builder.resumable_uploads.persist_blobs', false);
     }
 
     private function defaultResumableThresholdBytes(): int

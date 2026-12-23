@@ -13,6 +13,7 @@ use Eidos\Forms\Events\AnnotationRenderFailed;
 use Eidos\Forms\Events\ImageAnnotated;
 use Eidos\Forms\Exceptions\AnnotationRenderFailedException;
 use Eidos\Forms\Models\TempUpload;
+use Eidos\Forms\Persistence\FormTransactionManager;
 use Eidos\Forms\Persistence\TempUploadLedger;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Validation\Rules\ValidAnnotationLayer;
@@ -40,6 +41,7 @@ final class AnnotationRenderer
      * @param  array<string, mixed>  $layer
      * @return array{
      *     derived: TempUpload,
+     *     token: string,
      *     originalDeleted: bool,
      *     reused: bool,
      *     shapeCounts: array<string, int>,
@@ -54,12 +56,17 @@ final class AnnotationRenderer
         ?float $quality = null,
         ?string $fontPath = null,
         ?TempUploadRepositoryContract $ledger = null,
+        ?FormTransactionManager $transactions = null,
     ): array {
-        if ($original->status !== TempUploadStatus::Clean) {
+        $isPermittedUploaded = $original->status === TempUploadStatus::Uploaded
+            && $original->scan_status === ScanStatus::Skipped->value;
+
+        if ($original->status !== TempUploadStatus::Clean && ! $isPermittedUploaded) {
             throw AnnotationRenderFailedException::invalidImage('Annotations can only be rendered on clean uploads.');
         }
 
         $effectiveLedger = $ledger ?? $this->resolveLedger();
+        $txActive = $transactions !== null && $transactions->isActive();
         $layerSha256 = ValidAnnotationLayer::layerSha256($layer);
         $hasDestructive = ValidAnnotationLayer::hasDestructiveShapes($layer);
 
@@ -68,11 +75,18 @@ final class AnnotationRenderer
         if ($existing instanceof TempUpload) {
             $originalDeleted = false;
             if ($redactOriginal && $hasDestructive) {
-                $originalDeleted = $this->deleteOriginal($original, $effectiveLedger);
+                if ($txActive && $transactions !== null) {
+                    $transactions->afterCommit(function () use ($original, $effectiveLedger): void {
+                        $this->deleteOriginal($original, $effectiveLedger);
+                    });
+                } else {
+                    $originalDeleted = $this->deleteOriginal($original, $effectiveLedger);
+                }
             }
 
             return [
                 'derived' => $existing,
+                'token' => 'tmp_'.pathinfo($existing->path, PATHINFO_FILENAME),
                 'originalDeleted' => $originalDeleted,
                 'reused' => true,
                 'shapeCounts' => $this->extractShapeCounts($existing, $layer),
@@ -149,11 +163,17 @@ final class AnnotationRenderer
             try {
                 $stored = Storage::disk($original->disk)->writeStream($targetPath, $readHandle);
             } finally {
-                fclose($readHandle);
+                if (is_resource($readHandle)) {
+                    fclose($readHandle);
+                }
             }
 
             if (! $stored) {
                 throw AnnotationRenderFailedException::renderError('storage_write_failed', 'Failed to persist annotated image.');
+            }
+
+            if ($txActive && $transactions !== null) {
+                $transactions->trackFile($original->disk, $targetPath, $original->form_key);
             }
 
             $sidecar = [
@@ -173,7 +193,19 @@ final class AnnotationRenderer
                 'createdAt' => CarbonImmutable::now('UTC')->format(DATE_ATOM),
             ];
 
-            Storage::disk($original->disk)->put($sidecarPath, json_encode($sidecar, JSON_THROW_ON_ERROR));
+            try {
+                Storage::disk($original->disk)->put($sidecarPath, json_encode($sidecar, JSON_THROW_ON_ERROR));
+            } catch (Throwable $exception) {
+                if (! $txActive) {
+                    $this->safeDelete($original->disk, $targetPath);
+                }
+
+                throw $exception;
+            }
+
+            if ($txActive && $transactions !== null) {
+                $transactions->trackFile($original->disk, $sidecarPath, $original->form_key);
+            }
 
             $derived = new TempUpload;
             if ($effectiveLedger instanceof TempUploadLedger) {
@@ -185,7 +217,7 @@ final class AnnotationRenderer
             $derived->form_key = $original->form_key;
             $derived->field_path = $original->field_path;
             $derived->owner_key_hash = $original->owner_key_hash;
-            $derived->status = TempUploadStatus::Clean;
+            $derived->status = $isPermittedUploaded ? TempUploadStatus::Uploaded : TempUploadStatus::Clean;
             $derived->transport = $original->transport;
             $derived->disk = $original->disk;
             $derived->path = $targetPath;
@@ -198,9 +230,9 @@ final class AnnotationRenderer
             $derived->variant = 'annotated';
             $derived->derived_from_id = $original->id;
             $derived->scan_driver = $original->scan_driver;
-            $derived->scan_status = ScanStatus::Clean->value;
+            $derived->scan_status = $isPermittedUploaded ? ScanStatus::Skipped->value : ScanStatus::Clean->value;
             $derived->scan_attempts = 0;
-            $derived->scanned_at = CarbonImmutable::now('UTC');
+            $derived->scanned_at = $isPermittedUploaded ? null : CarbonImmutable::now('UTC');
             $derived->meta = [
                 'width' => $rendered['width'],
                 'height' => $rendered['height'],
@@ -209,11 +241,27 @@ final class AnnotationRenderer
                 'redacted' => $rendered['redacted'],
             ];
             $derived->expires_at = $original->expires_at;
-            $derived->save();
+
+            try {
+                $derived->save();
+            } catch (Throwable $exception) {
+                if (! $txActive) {
+                    $this->safeDelete($original->disk, $targetPath);
+                    $this->safeDelete($original->disk, $sidecarPath);
+                }
+
+                throw $exception;
+            }
 
             $originalDeleted = false;
             if ($redactOriginal && $rendered['redacted']) {
-                $originalDeleted = $this->deleteOriginal($original, $effectiveLedger);
+                if ($txActive && $transactions !== null) {
+                    $transactions->afterCommit(function () use ($original, $effectiveLedger): void {
+                        $this->deleteOriginal($original, $effectiveLedger);
+                    });
+                } else {
+                    $originalDeleted = $this->deleteOriginal($original, $effectiveLedger);
+                }
             }
 
             $this->dispatchEvent(new ImageAnnotated(
@@ -228,6 +276,7 @@ final class AnnotationRenderer
 
             return [
                 'derived' => $derived,
+                'token' => $token,
                 'originalDeleted' => $originalDeleted,
                 'reused' => false,
                 'shapeCounts' => $rendered['shapeCounts'],
@@ -295,7 +344,11 @@ final class AnnotationRenderer
         $query = $model->newQuery()
             ->where('derived_from_id', $original->id)
             ->where('variant', 'annotated')
-            ->where('status', TempUploadStatus::Clean->value);
+            ->where('status', $original->status->value);
+
+        if ($original->status === TempUploadStatus::Uploaded) {
+            $query->where('scan_status', ScanStatus::Skipped->value);
+        }
 
         if ($original->tenant_id === null) {
             $query->whereNull('tenant_id');
@@ -370,8 +423,25 @@ final class AnnotationRenderer
 
             fflush($destHandle);
         } finally {
-            fclose($destHandle);
-            fclose($sourceStream);
+            if (is_resource($destHandle)) {
+                fclose($destHandle);
+            }
+            if (is_resource($sourceStream)) {
+                fclose($sourceStream);
+            }
+        }
+    }
+
+    private function safeDelete(string $disk, string $path): void
+    {
+        if ($disk === '' || $path === '') {
+            return;
+        }
+
+        try {
+            Storage::disk($disk)->delete($path);
+        } catch (Throwable) {
+            // Best-effort cleanup.
         }
     }
 

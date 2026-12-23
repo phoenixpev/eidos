@@ -16,12 +16,16 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 final class FinalizeResumableUploadJob implements ShouldQueue
 {
     use InteractsWithQueue;
     use Queueable;
+
+    /** @var list<int> */
+    public array $backoff = [5, 30, 120];
 
     /**
      * @param  list<array{partNumber: int, etag: string}>  $parts
@@ -46,25 +50,7 @@ final class FinalizeResumableUploadJob implements ShouldQueue
         $container = IlluminateContainer::getInstance();
         $finalizer = $container->make(FinalizeResumableUpload::class);
 
-        $registry = $container->bound(FormBuilderRegistry::class)
-            ? $container->make(FormBuilderRegistry::class)
-            : null;
-        $previousResolver = $registry?->getTenantResolverCallback();
-        $normalizedTenantId = TenantContext::normalize($this->tenantId);
-        $teardown = null;
-
-        try {
-            if ($registry !== null) {
-                $registry->resolveTenantUsing(static fn (): ?string => $normalizedTenantId);
-                $initializer = $registry->getJobTenantInitializer();
-                if ($initializer !== null) {
-                    $maybeTeardown = $initializer($normalizedTenantId);
-                    if ($maybeTeardown instanceof Closure) {
-                        $teardown = $maybeTeardown;
-                    }
-                }
-            }
-
+        $this->runWithTenantContext($container, function (?string $normalizedTenantId) use ($finalizer): void {
             $query = FormUploadSession::query()->where('id', $this->sessionId);
             if ($normalizedTenantId === null) {
                 $query->whereNull('tenant_id');
@@ -89,12 +75,82 @@ final class FinalizeResumableUploadJob implements ShouldQueue
                 scanOverrides: $this->scanOverrides !== [] ? $this->scanOverrides : null,
                 alreadyClaimed: true,
             );
+        });
+    }
+
+    public function failed(Throwable $exception): void
+    {
+        $container = IlluminateContainer::getInstance();
+        $normalizedTenantId = TenantContext::normalize($this->tenantId);
+
+        $this->logError($container, 'Resumable upload finalization job failed.', [
+            'session_id' => $this->sessionId,
+            'tenant_id' => $normalizedTenantId,
+            'exception_class' => $exception::class,
+        ]);
+
+        try {
+            $this->runWithTenantContext($container, function (?string $tenantId): void {
+                $query = FormUploadSession::query()
+                    ->where('id', $this->sessionId)
+                    ->whereIn('status', [UploadSessionStatus::Active->value, UploadSessionStatus::Completing->value]);
+
+                if ($tenantId === null) {
+                    $query->whereNull('tenant_id');
+                } else {
+                    $query->where('tenant_id', $tenantId);
+                }
+
+                $query->toBase()->update([
+                    'status' => UploadSessionStatus::Failed->value,
+                    'error' => 'finalize_failed',
+                    'updated_at' => CarbonImmutable::now('UTC')->toDateTimeString(),
+                ]);
+            });
+        } catch (Throwable $hookException) {
+            $this->logError($container, 'Resumable upload finalization job failed() handler threw an error.', [
+                'session_id' => $this->sessionId,
+                'tenant_id' => $normalizedTenantId,
+                'exception_class' => $hookException::class,
+            ]);
+        }
+    }
+
+    /**
+     * @param  Closure(?string): void  $callback
+     */
+    private function runWithTenantContext(IlluminateContainer $container, Closure $callback): void
+    {
+        $registry = $container->bound(FormBuilderRegistry::class)
+            ? $container->make(FormBuilderRegistry::class)
+            : null;
+        $previousResolver = $registry?->getTenantResolverCallback();
+        $normalizedTenantId = TenantContext::normalize($this->tenantId);
+        $teardown = null;
+
+        try {
+            if ($registry !== null) {
+                $registry->resolveTenantUsing(static fn (): ?string => $normalizedTenantId);
+                $initializer = $registry->getJobTenantInitializer();
+                if ($initializer !== null) {
+                    $maybeTeardown = $initializer($normalizedTenantId);
+                    if ($maybeTeardown instanceof Closure) {
+                        $teardown = $maybeTeardown;
+                    }
+                }
+            }
+
+            $callback($normalizedTenantId);
         } finally {
             if ($teardown instanceof Closure) {
                 try {
                     $teardown();
-                } catch (Throwable) {
-                    // Teardown failure must never mask primary exception.
+                } catch (Throwable $teardownException) {
+                    $this->logError($container, 'Resumable upload finalization job tenant teardown failed.', [
+                        'session_id' => $this->sessionId,
+                        'tenant_id' => $normalizedTenantId,
+                        'exception_class' => $teardownException::class,
+                    ]);
                 }
             }
 
@@ -102,23 +158,17 @@ final class FinalizeResumableUploadJob implements ShouldQueue
         }
     }
 
-    public function failed(Throwable $exception): void
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function logError(IlluminateContainer $container, string $message, array $context): void
     {
-        $normalizedTenantId = TenantContext::normalize($this->tenantId);
-        $query = FormUploadSession::query()
-            ->where('id', $this->sessionId)
-            ->whereIn('status', [UploadSessionStatus::Active->value, UploadSessionStatus::Completing->value]);
-
-        if ($normalizedTenantId === null) {
-            $query->whereNull('tenant_id');
-        } else {
-            $query->where('tenant_id', $normalizedTenantId);
+        try {
+            if ($container->bound('log')) {
+                Log::error($message, $context);
+            }
+        } catch (Throwable) {
+            // Logging failure must never disrupt job cleanup.
         }
-
-        $query->toBase()->update([
-            'status' => UploadSessionStatus::Failed->value,
-            'error' => 'finalize_failed',
-            'updated_at' => CarbonImmutable::now('UTC')->toDateTimeString(),
-        ]);
     }
 }
