@@ -33,6 +33,7 @@ use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Fields\MorphToSelect;
 use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Fields\PaymentField;
+use Eidos\Forms\Fields\PhoneInput;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
@@ -47,10 +48,12 @@ use Eidos\Forms\Moderation\ModerationAction;
 use Eidos\Forms\Moderation\ModerationContext;
 use Eidos\Forms\Moderation\ModerationOutcome;
 use Eidos\Forms\Moderation\ModerationService;
+use Eidos\Forms\Models\TempUpload;
 use Eidos\Forms\Payments\Models\FormPayment;
 use Eidos\Forms\Payments\PaymentContext;
 use Eidos\Forms\Payments\PaymentManager;
 use Eidos\Forms\Payments\PaymentService;
+use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Support\NormalizationContext;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Sanitizer;
@@ -259,6 +262,7 @@ final class FormValidator
             submittedUnits: $submittedUnits,
             isSubmit: $isSubmit,
             paymentRules: $paymentRules,
+            optionContext: $optionContext,
         );
 
         $validator = $this->resolveValidatorFactory()->make(
@@ -1187,7 +1191,7 @@ final class FormValidator
             }
 
             if ($node instanceof ContainerContract) {
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $groupPrefix = $node->getPrefix();
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? $this->joinPath($currentPrefix, $groupPrefix)
                     : $currentPrefix;
@@ -1266,6 +1270,21 @@ final class FormValidator
                     $submittedUnits[$path] = $submittedUnit;
                 }
 
+                if ($node instanceof PhoneInput) {
+                    $extField = $node->getExtensionField();
+                    $phoneExtension = $normContext->getMeta('phone_extension');
+                    if ($extField !== null && is_string($phoneExtension) && $phoneExtension !== '') {
+                        $extensionPath = str_contains($extField, '.')
+                            ? $extField
+                            : $this->joinPath($currentPrefix, $extField);
+                        $existingExtension = PathResolver::get($state, $extensionPath);
+                        if ($existingExtension === null || (is_string($existingExtension) && trim($existingExtension) === '')) {
+                            PathResolver::set($state, $extensionPath, $phoneExtension);
+                            $normalizedMap[$extensionPath] = $phoneExtension;
+                        }
+                    }
+                }
+
                 if ($normalized !== $raw) {
                     PathResolver::set($state, $path, $normalized);
                     $normalizedMap[$path] = $normalized;
@@ -1305,10 +1324,37 @@ final class FormValidator
         array $submittedUnits,
         bool $isSubmit,
         array &$paymentRules,
+        ?OptionContext $optionContext = null,
     ): void {
+        $resolvedTenantForContext = $optionContext !== null && $optionContext->tenantId !== null
+            ? $optionContext->tenantId
+            : ($context['tenantId'] ?? $context['tenant_id'] ?? null);
+        $normalizedContextTenant = is_int($resolvedTenantForContext) || is_string($resolvedTenantForContext)
+            ? $resolvedTenantForContext
+            : null;
+        $ownerKey = $optionContext?->ownerKey
+            ?? (isset($context['ownerKey']) && is_string($context['ownerKey']) ? $context['ownerKey'] : null);
+        $subjectId = $optionContext?->subjectId
+            ?? (isset($context['subjectId']) && (is_int($context['subjectId']) || is_string($context['subjectId'])) ? $context['subjectId'] : null);
+        $locale = $optionContext?->locale
+            ?? (isset($context['locale']) && is_string($context['locale']) ? $context['locale'] : null)
+            ?? (isset($context['engine_locale']) && is_string($context['engine_locale']) ? $context['engine_locale'] : null)
+            ?? (app()->bound('translator') ? app()->getLocale() : null);
+
         foreach ($fields as $path => $field) {
             if ($field instanceof MorphToSelect) {
-                $contextRules = $field->getRulesForContext($sanitized, $context);
+                $morphContext = [
+                    ...$context,
+                    'tenantId' => $normalizedContextTenant,
+                    'tenant_id' => $normalizedContextTenant,
+                    'formId' => $optionContext?->formId ?? ($context['formId'] ?? $formId),
+                    'ownerKey' => $ownerKey,
+                    'subjectId' => $subjectId,
+                    'locale' => $locale,
+                    'user' => $context['user'] ?? $optionContext?->user,
+                    'path' => $path,
+                ];
+                $contextRules = $field->getRulesForContext($sanitized, $morphContext);
                 if (isset($compiledRules[$path]) && in_array('required', $compiledRules[$path], true) && ! in_array('required', $contextRules, true)) {
                     array_unshift($contextRules, 'required');
                 }
@@ -1327,13 +1373,28 @@ final class FormValidator
                 $annotationConfig = $field->getAnnotationConfig();
                 if ($annotationConfig !== null) {
                     $value = PathResolver::get($sanitized, $path);
-                    if (is_array($value) && array_key_exists('annotation', $value) && $value['annotation'] !== null) {
-                        $annotationRule = new ValidAnnotationLayer(
-                            tools: $annotationConfig['tools'],
-                            colors: $annotationConfig['colors'],
-                            maxShapes: $annotationConfig['maxShapes'],
+                    if ($field->isMultiple() && is_array($value) && array_is_list($value)) {
+                        foreach ($value as $idx => $entry) {
+                            if (is_array($entry) && array_key_exists('annotation', $entry) && $entry['annotation'] !== null) {
+                                $compiledRules["{$path}.{$idx}.annotation"][] = $this->buildAnnotationRule(
+                                    annotationConfig: $annotationConfig,
+                                    entry: $entry,
+                                    formId: $formId,
+                                    path: $path,
+                                    ownerKey: $ownerKey,
+                                    tenantId: $normalizedContextTenant,
+                                );
+                            }
+                        }
+                    } elseif (is_array($value) && array_key_exists('annotation', $value) && $value['annotation'] !== null) {
+                        $compiledRules["{$path}.annotation"][] = $this->buildAnnotationRule(
+                            annotationConfig: $annotationConfig,
+                            entry: $value,
+                            formId: $formId,
+                            path: $path,
+                            ownerKey: $ownerKey,
+                            tenantId: $normalizedContextTenant,
                         );
-                        $compiledRules["{$path}.annotation"][] = $annotationRule;
                     }
                 }
             }
@@ -1351,7 +1412,7 @@ final class FormValidator
                 $idempotencyKey = isset($context['context_idempotency_key']) && is_string($context['context_idempotency_key'])
                     ? $context['context_idempotency_key']
                     : null;
-                $tenantId = $context['tenant_id'] ?? null;
+                $tenantId = $context['tenantId'] ?? $context['tenant_id'] ?? $optionContext?->tenantId;
                 $normalizedTenant = is_int($tenantId) || is_string($tenantId) ? $tenantId : null;
                 $ownedDraftId = isset($context['owned_draft_id']) && is_string($context['owned_draft_id'])
                     ? $context['owned_draft_id']
@@ -1377,6 +1438,57 @@ final class FormValidator
                 $paymentRules[$path] = $rule;
             }
         }
+    }
+
+    /**
+     * @param  array{tools: list<string>, colors: list<string>, required: bool, redactOriginal: bool, maxShapes: int}  $annotationConfig
+     * @param  array<array-key, mixed>  $entry
+     */
+    private function buildAnnotationRule(
+        array $annotationConfig,
+        array $entry,
+        string $formId,
+        string $path,
+        ?string $ownerKey,
+        int|string|null $tenantId,
+    ): ValidAnnotationLayer {
+        $expectedWidth = null;
+        $expectedHeight = null;
+        $expectedSha256 = null;
+
+        $token = isset($entry['token']) && is_string($entry['token']) && $entry['token'] !== ''
+            ? $entry['token']
+            : null;
+        $container = $this->container ?? $this->resolveContainer();
+
+        if ($token !== null && $ownerKey !== null && $ownerKey !== '' && $container->bound(TempUploadStore::class)) {
+            $tempUploads = $container->make(TempUploadStore::class);
+            if ($tempUploads instanceof TempUploadStore) {
+                $record = $tempUploads->findRecord($token, $ownerKey, $formId, $path, $tenantId);
+                if (! $record instanceof TempUpload && preg_match('/\.\d+(?=\.|\z)/', $path) === 1) {
+                    $trackingPath = preg_replace('/\.\d+(?=\.|\z)/', '', $path) ?? $path;
+                    $record = $tempUploads->findRecord($token, $ownerKey, $formId, $trackingPath, $tenantId);
+                }
+
+                if ($record instanceof TempUpload) {
+                    $meta = is_array($record->meta) ? $record->meta : [];
+                    $expectedWidth = isset($meta['width']) && is_int($meta['width']) && $meta['width'] > 0 ? $meta['width'] : null;
+                    $expectedHeight = isset($meta['height']) && is_int($meta['height']) && $meta['height'] > 0 ? $meta['height'] : null;
+                    $expectedSha256 = is_string($record->checksum_sha256) && $record->checksum_sha256 !== ''
+                        ? $record->checksum_sha256
+                        : null;
+                }
+            }
+        }
+
+        return new ValidAnnotationLayer(
+            tools: $annotationConfig['tools'],
+            colors: $annotationConfig['colors'],
+            maxShapes: $annotationConfig['maxShapes'],
+            expectedWidth: $expectedWidth,
+            expectedHeight: $expectedHeight,
+            expectedSha256: $expectedSha256,
+        );
     }
 
     /**

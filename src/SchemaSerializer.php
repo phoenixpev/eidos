@@ -47,31 +47,35 @@ use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\LabelPosition;
 use Eidos\Forms\Enums\ThemePreset;
 use Eidos\Forms\Enums\ValidationMode;
+use Eidos\Forms\Events\CapacityChanged;
 use Eidos\Forms\Exceptions\FormulaException;
 use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\Fields\Calculated;
+use Eidos\Forms\Fields\CheckboxGroup;
 use Eidos\Forms\Fields\DatePicker;
 use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\DateTimePicker;
 use Eidos\Forms\Fields\FileUpload;
 use Eidos\Forms\Fields\MatrixField;
 use Eidos\Forms\Fields\MorphToSelect;
+use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Fields\PasswordInput;
 use Eidos\Forms\Fields\RadioGroup;
 use Eidos\Forms\Fields\RichText;
+use Eidos\Forms\Fields\TreeSelect;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaParser;
 use Eidos\Forms\Http\Controllers\DraftHandoffController;
+use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Layouts\AbstractContainer;
 use Eidos\Forms\Layouts\Block;
 use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
-use Eidos\Forms\Layouts\Section;
 use Eidos\Forms\Layouts\Step;
 use Eidos\Forms\Logic\ContextVariableResolver;
 use Eidos\Forms\Logic\FunctionRegistry;
@@ -87,6 +91,7 @@ use Eidos\Forms\Privacy\Masking\RevealReason;
 use Eidos\Forms\Privacy\Masking\RevealService;
 use Eidos\Forms\Privacy\PrivacyDefaultsResolver;
 use Eidos\Forms\Privacy\PrivacySchemaWalker;
+use Eidos\Forms\Quiz\Models\FormQuizAttempt;
 use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\Security\InertiaHistoryEncryptor;
 use Eidos\Forms\Security\SpamGuard;
@@ -117,10 +122,14 @@ use Illuminate\Support\Facades\Crypt;
 use Illuminate\Support\Str;
 use JsonException;
 use stdClass;
+use WeakMap;
 
 final class SchemaSerializer
 {
     private const CLIENT_ONLY_AUTOSAVE_DRIVERS = ['local_storage', 'session_storage', 'indexed_db', 'null'];
+
+    /** @var WeakMap<NodeContract, true>|null */
+    private static ?WeakMap $implicitOtherNodes = null;
 
     private readonly Container $container;
 
@@ -1010,7 +1019,7 @@ final class SchemaSerializer
 
         $quizConfig = $config->getQuizConfig();
         if ($quizConfig !== null) {
-            $payload['quiz'] = [
+            $quizPayload = [
                 'attemptsAllowed' => $quizConfig->attempts,
                 'feedback' => $quizConfig->feedback->value,
                 'passMark' => $quizConfig->passMark,
@@ -1018,7 +1027,24 @@ final class SchemaSerializer
                 'resultView' => $quizConfig->resultView->value,
                 'startAttemptEndpoint' => $this->routeUrl($routePrefix, "{$formId}/quiz/attempts"),
                 'checkEndpoint' => $this->routeUrl($routePrefix, "{$formId}/quiz/check"),
+                'resultEndpoint' => $this->routeUrl($routePrefix, "{$formId}/quiz/attempts/{attemptId}/result"),
             ];
+
+            $activeAttempt = $this->resolveActiveQuizAttempt($request, $formId, $tenantId);
+            if ($activeAttempt instanceof FormQuizAttempt) {
+                $quizPayload['attemptId'] = $activeAttempt->id;
+                $quizPayload['attemptNumber'] = $activeAttempt->attempt_number;
+                $quizPayload['resultEndpoint'] = $this->routeUrl($routePrefix, "{$formId}/quiz/attempts/{$activeAttempt->id}/result");
+
+                /** @var array<string, array<string, mixed>> $lockedResults */
+                $lockedResults = [];
+                foreach ($activeAttempt->locked_answers ?? [] as $questionPath => $entry) {
+                    $lockedResults[$questionPath] = $entry['result'];
+                }
+                $quizPayload['locked'] = $lockedResults === [] ? new stdClass : $lockedResults;
+            }
+
+            $payload['quiz'] = $quizPayload;
         }
 
         $timerConfig = $config->getTimerConfig();
@@ -1143,7 +1169,7 @@ final class SchemaSerializer
     public function collectSecurityPathsFromNodes(array $nodes, callable $predicate): array
     {
         $paths = [];
-        $this->walkSecurityPaths($nodes, null, $predicate, $paths);
+        $this->walkSecurityPaths($this->expandCompanionNodes($nodes), null, $predicate, $paths);
 
         return array_values(array_unique($paths));
     }
@@ -1160,9 +1186,11 @@ final class SchemaSerializer
         bool $includePasswords = false,
         bool $includeMasked = true,
     ): array {
+        $expandedNodes = $this->expandCompanionNodes($nodes);
+
         if (! $this->container->bound(PrivacyDefaultsResolver::class)) {
             return $this->collectSecurityPathsFromNodes(
-                $nodes,
+                $expandedNodes,
                 static fn (FieldContract $field): bool => ($includePasswords && $field instanceof PasswordInput)
                     || $field->isRedacted()
                     || $field->isEncrypted()
@@ -1173,7 +1201,7 @@ final class SchemaSerializer
 
         $resolver = $this->container->make(PrivacyDefaultsResolver::class);
         $paths = [];
-        foreach (PrivacySchemaWalker::walk($nodes, $resolver, $config->getPrivacyDefaults()) as $entry) {
+        foreach (PrivacySchemaWalker::walk($expandedNodes, $resolver, $config->getPrivacyDefaults()) as $entry) {
             $field = $entry['field'];
             $resolved = $entry['resolved'];
             if ($includePasswords && $field instanceof PasswordInput) {
@@ -1915,6 +1943,10 @@ final class SchemaSerializer
         $serialized = [];
 
         foreach ($nodes as $node) {
+            if (self::implicitOtherNodes()->offsetExists($node)) {
+                continue;
+            }
+
             $canSee = ! $ancestorCannotSee && $this->nodeCanBeSeen($node, $authContext);
 
             if (! $canSee) {
@@ -2111,7 +2143,7 @@ final class SchemaSerializer
                     continue;
                 }
 
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $groupPrefix = $node->getPrefix();
                 $nextDisplayPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? $this->joinPath($displayPrefix, $groupPrefix)
                     : $displayPrefix;
@@ -2304,11 +2336,27 @@ final class SchemaSerializer
                                     : null,
                             ];
                         }
+                        $poolKey = $capService->poolKeyForField(
+                            field: $node,
+                            formKey: $formId,
+                            fieldPath: $trackingPath,
+                            tenantId: $tenantId !== null ? (string) $tenantId : null,
+                        );
+                        $broadcastEnabled = $this->readConfigBool('form-builder.capacity.broadcast', false);
+                        $broadcastChannel = $broadcastEnabled
+                            ? CapacityChanged::channelName($poolKey->key, $poolKey->tenantId)
+                            : null;
+                        $holdMinutes = $node->getHoldMinutes();
                         $serializedField['capacity'] = [
                             'endpoint' => $this->routeUrl($routePrefix, "{$formId}/capacity"),
                             'holdsEndpoint' => $this->routeUrl($routePrefix, "{$formId}/capacity/holds"),
                             'whenFull' => $node->getWhenFullBehavior()->value,
+                            'poll' => $this->readConfigBool('form-builder.capacity.poll', true),
+                            'pollSeconds' => $this->readConfigPositiveInt('form-builder.capacity.poll_seconds', 10),
+                            'broadcastChannel' => $broadcastChannel,
+                            'holdOnSelect' => $holdMinutes !== null ? ['minutes' => $holdMinutes] : null,
                             'snapshots' => $publicSnapshots === [] ? new stdClass : $publicSnapshots,
+                            'options' => $publicSnapshots === [] ? new stdClass : $publicSnapshots,
                         ];
                     } catch (\Throwable) {
                         // Schema serialization remains resilient if capacity tables are not yet migrated.
@@ -5882,7 +5930,7 @@ final class SchemaSerializer
      * @param  list<NodeContract>  $nodes
      * @return list<NodeContract>
      */
-    private function expandCompanionNodes(array $nodes): array
+    private function expandCompanionNodes(array $nodes, ?string $prefix = null): array
     {
         /** @var array<string, true> $existingNames */
         $existingNames = [];
@@ -5896,7 +5944,7 @@ final class SchemaSerializer
         $expanded = [];
         foreach ($nodes as $node) {
             if ($node instanceof Repeater) {
-                $expandedChildren = $this->expandCompanionNodes($node->getChildren());
+                $expandedChildren = $this->expandCompanionNodes($node->getChildren(), null);
                 if ($expandedChildren !== $node->getChildren()) {
                     $cloned = clone $node;
                     $cloned->schema($expandedChildren);
@@ -5904,8 +5952,16 @@ final class SchemaSerializer
 
                     continue;
                 }
-            } elseif ($node instanceof ContainerContract && ($node instanceof Group || $node instanceof Section || $node instanceof Step)) {
-                $expandedChildren = $this->expandCompanionNodes($node->getChildren());
+            } elseif ($node instanceof BlockBuilder) {
+                $expanded[] = $node;
+
+                continue;
+            } elseif ($node instanceof AbstractContainer) {
+                $containerPrefix = $node->getPrefix();
+                $nextPrefix = $containerPrefix !== null && $containerPrefix !== ''
+                    ? $this->joinPath($prefix, $containerPrefix)
+                    : $prefix;
+                $expandedChildren = $this->expandCompanionNodes($node->getChildren(), $nextPrefix);
                 if ($expandedChildren !== $node->getChildren()) {
                     $cloned = clone $node;
                     $cloned->schema($expandedChildren);
@@ -5920,6 +5976,21 @@ final class SchemaSerializer
             if ($node instanceof AbstractOptionField && $node->isCompanionOtherEnabled()) {
                 $companion = $node->buildOtherCompanionField();
                 if ($companion !== null && ! isset($existingNames[$companion->getName()])) {
+                    $spec = $node->getOtherSpec();
+                    if ($spec !== null && $companion->getVisibleCondition() === null) {
+                        $sourcePath = $prefix !== null && $prefix !== ''
+                            ? $this->joinPath($prefix, $node->getName())
+                            : $node->getPath();
+                        $isMulti = $node instanceof CheckboxGroup
+                            || $node instanceof MultiSelect
+                            || ($node instanceof TreeSelect && $node->isMultiple());
+                        $companion->visibleWhen(
+                            $isMulti
+                                ? Condition::contains($sourcePath, $spec['value'])
+                                : Condition::equals($sourcePath, $spec['value']),
+                        );
+                    }
+                    self::implicitOtherNodes()[$companion] = true;
                     $expanded[] = $companion;
                     $existingNames[$companion->getName()] = true;
                 }
@@ -5935,5 +6006,46 @@ final class SchemaSerializer
         }
 
         return $expanded;
+    }
+
+    /**
+     * @return WeakMap<NodeContract, true>
+     */
+    private static function implicitOtherNodes(): WeakMap
+    {
+        if (self::$implicitOtherNodes === null) {
+            self::$implicitOtherNodes = new WeakMap;
+        }
+
+        return self::$implicitOtherNodes;
+    }
+
+    private function resolveActiveQuizAttempt(?Request $request, string $formId, int|string|null $tenantId): ?FormQuizAttempt
+    {
+        if ($request === null) {
+            return null;
+        }
+
+        $context = $request->attributes->get(VerifyFormContextToken::CONTEXT_ATTRIBUTE);
+        if (! $context instanceof ContextTokenPayload || $context->attemptId === null || $context->attemptId === '') {
+            return null;
+        }
+
+        $normalizedTenant = TenantContext::normalize($tenantId ?? $context->tenantId);
+
+        try {
+            $query = FormQuizAttempt::query()
+                ->whereKey($context->attemptId)
+                ->where('form_key', $formId);
+            if ($normalizedTenant !== null) {
+                $query->where('tenant_id', $normalizedTenant);
+            } else {
+                $query->whereNull('tenant_id');
+            }
+
+            return $query->first();
+        } catch (\Throwable) {
+            return null;
+        }
     }
 }
