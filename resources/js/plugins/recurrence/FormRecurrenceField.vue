@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, shallowRef } from 'vue';
+import { computed, nextTick, shallowRef, useTemplateRef } from 'vue';
 import FieldWrapper from '../../components/fields/shared/FieldWrapper.vue';
 import { useOptionalFormRuntime } from '../../composables/context';
 import { cn } from '../../engine/cn';
@@ -108,6 +108,50 @@ const recurrence = useRecurrence({
 
 const editingCustomText = shallowRef(false);
 const newExceptionDate = shallowRef('');
+const frequencyGroupRef = useTemplateRef<HTMLElement>('frequencyGroupEl');
+
+const activeFrequencyTabStop = computed<RecurrenceFrequency>(() => {
+    const freqs = config.value.frequencies;
+    if (freqs.includes(recurrence.state.value.freq)) {
+        return recurrence.state.value.freq;
+    }
+    return freqs[0] ?? 'daily';
+});
+
+function handleFrequencyKeydown(event: KeyboardEvent, idx: number): void {
+    if (isControlDisabled.value) {
+        return;
+    }
+    const freqs = config.value.frequencies;
+    if (freqs.length === 0) {
+        return;
+    }
+    let nextIdx: number | null = null;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+        nextIdx = (idx + 1) % freqs.length;
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+        nextIdx = (idx - 1 + freqs.length) % freqs.length;
+    } else if (event.key === 'Home') {
+        nextIdx = 0;
+    } else if (event.key === 'End') {
+        nextIdx = freqs.length - 1;
+    }
+    if (nextIdx === null) {
+        return;
+    }
+    const nextFreq = freqs[nextIdx];
+    if (!nextFreq) {
+        return;
+    }
+    event.preventDefault();
+    recurrence.setFrequency(nextFreq);
+    void nextTick(() => {
+        const target = frequencyGroupRef.value?.querySelector<HTMLButtonElement>(
+            `[data-freq="${nextFreq}"]`,
+        );
+        target?.focus();
+    });
+}
 
 const dtstartInputValue = computed<string>(() => {
     const raw = recurrence.state.value.dtstart;
@@ -187,6 +231,11 @@ function handleCustomRuleInput(event: Event): void {
 
 const startId = computed(() => `${props.id}-dtstart`);
 const intervalId = computed(() => `${props.id}-interval`);
+const monthlyDayRadioId = computed(() => `${props.id}-monthly-mode-day`);
+const monthlyWeekdayRadioId = computed(() => `${props.id}-monthly-mode-weekday`);
+const endNeverRadioId = computed(() => `${props.id}-end-mode-never`);
+const endCountRadioId = computed(() => `${props.id}-end-mode-count`);
+const endUntilRadioId = computed(() => `${props.id}-end-mode-until`);
 const countId = computed(() => `${props.id}-count`);
 const untilId = computed(() => `${props.id}-until`);
 const exceptionId = computed(() => `${props.id}-exception`);
@@ -278,7 +327,7 @@ const currentFreqPlural = computed(
                             type="button"
                             :disabled="isControlDisabled"
                             data-slot="recurrence-edit-custom"
-                            class="fb-touch-target border-fb-border bg-fb-surface text-fb-foreground hover:bg-fb-surface-muted rounded-[var(--radius-fb-input)] border px-2.5 py-1 text-xs font-medium"
+                            class="fb-touch-target border-fb-border bg-fb-surface text-fb-foreground hover:bg-fb-surface-muted focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2"
                             @click="editingCustomText = !editingCustomText"
                         >
                             {{ editingCustomText ? 'Done editing' : 'Edit as text' }}
@@ -288,7 +337,7 @@ const currentFreqPlural = computed(
                             type="button"
                             :disabled="isControlDisabled"
                             data-slot="recurrence-replace-pattern"
-                            class="fb-touch-target border-fb-border bg-fb-surface text-fb-foreground hover:bg-fb-surface-muted rounded-[var(--radius-fb-input)] border px-2.5 py-1 text-xs font-medium"
+                            class="fb-touch-target border-fb-border bg-fb-surface text-fb-foreground hover:bg-fb-surface-muted focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] border px-2.5 py-1 text-xs font-medium focus-visible:outline-none focus-visible:ring-2"
                             @click="recurrence.replaceWithBuilder()"
                         >
                             Replace with a new pattern
@@ -300,17 +349,19 @@ const currentFreqPlural = computed(
                 <template v-else>
                     <!-- Frequency segmented control -->
                     <div
+                        ref="frequencyGroupEl"
                         role="radiogroup"
                         aria-label="Frequency"
                         data-slot="recurrence-frequency"
                         class="border-fb-border bg-fb-surface-muted inline-flex flex-wrap gap-1 rounded-[var(--radius-fb-input)] border p-1"
                     >
                         <button
-                            v-for="freq in config.frequencies"
+                            v-for="(freq, idx) in config.frequencies"
                             :key="freq"
                             type="button"
                             role="radio"
                             :aria-checked="recurrence.state.value.freq === freq"
+                            :tabindex="activeFrequencyTabStop === freq ? 0 : -1"
                             :disabled="isControlDisabled"
                             :data-freq="freq"
                             :class="
@@ -322,6 +373,7 @@ const currentFreqPlural = computed(
                                 )
                             "
                             @click="recurrence.setFrequency(freq)"
+                            @keydown="handleFrequencyKeydown($event, idx)"
                         >
                             {{ FREQ_LABELS[freq].label }}
                         </button>
@@ -385,16 +437,18 @@ const currentFreqPlural = computed(
                         data-slot="recurrence-monthly"
                         class="space-y-2 text-xs"
                     >
-                        <label class="flex flex-wrap items-center gap-2">
+                        <div class="flex flex-wrap items-center gap-2">
                             <input
+                                :id="monthlyDayRadioId"
                                 type="radio"
                                 :name="`${id}-monthly-mode`"
                                 value="day"
                                 :checked="recurrence.state.value.monthlyMode === 'day'"
                                 :disabled="isControlDisabled"
+                                class="fb-touch-target focus-visible:ring-fb-ring focus-visible:outline-none focus-visible:ring-2"
                                 @change="recurrence.setMonthlyMode('day')"
                             />
-                            <span>On day</span>
+                            <label :for="monthlyDayRadioId">On day</label>
                             <input
                                 type="number"
                                 min="-1"
@@ -402,26 +456,28 @@ const currentFreqPlural = computed(
                                 aria-label="Day of month"
                                 :value="recurrence.state.value.monthlyDay"
                                 :disabled="isControlDisabled || recurrence.state.value.monthlyMode !== 'day'"
-                                class="border-fb-border bg-fb-surface text-fb-foreground w-16 rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs tabular-nums"
+                                class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring w-16 rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2"
                                 @input="handleMonthlyDayInput"
                             />
                             <span class="text-fb-muted">(-1 for last day)</span>
-                        </label>
-                        <label class="flex flex-wrap items-center gap-2">
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
                             <input
+                                :id="monthlyWeekdayRadioId"
                                 type="radio"
                                 :name="`${id}-monthly-mode`"
                                 value="weekday"
                                 :checked="recurrence.state.value.monthlyMode === 'weekday'"
                                 :disabled="isControlDisabled"
+                                class="fb-touch-target focus-visible:ring-fb-ring focus-visible:outline-none focus-visible:ring-2"
                                 @change="recurrence.setMonthlyMode('weekday')"
                             />
-                            <span>On the</span>
+                            <label :for="monthlyWeekdayRadioId">On the</label>
                             <select
                                 aria-label="Ordinal week"
                                 :value="recurrence.state.value.monthlyOrdinal"
                                 :disabled="isControlDisabled || recurrence.state.value.monthlyMode !== 'weekday'"
-                                class="border-fb-border bg-fb-surface text-fb-foreground rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs"
+                                class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs focus-visible:outline-none focus-visible:ring-2"
                                 @change="handleMonthlyOrdinalChange"
                             >
                                 <option v-for="ord in ORDINAL_OPTIONS" :key="ord.value" :value="ord.value">
@@ -432,14 +488,14 @@ const currentFreqPlural = computed(
                                 aria-label="Weekday"
                                 :value="recurrence.state.value.monthlyWeekday"
                                 :disabled="isControlDisabled || recurrence.state.value.monthlyMode !== 'weekday'"
-                                class="border-fb-border bg-fb-surface text-fb-foreground rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs"
+                                class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs focus-visible:outline-none focus-visible:ring-2"
                                 @change="handleMonthlyWeekdayChange"
                             >
                                 <option v-for="wd in WEEKDAY_META" :key="wd.code" :value="wd.code">
                                     {{ wd.full }}
                                 </option>
                             </select>
-                        </label>
+                        </div>
                     </div>
 
                     <!-- Yearly date -->
@@ -456,14 +512,14 @@ const currentFreqPlural = computed(
                             aria-label="Day of month"
                             :value="recurrence.state.value.yearlyDay"
                             :disabled="isControlDisabled"
-                            class="border-fb-border bg-fb-surface text-fb-foreground w-16 rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs tabular-nums"
+                            class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring w-16 rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2"
                             @input="handleYearlyDayInput"
                         />
                         <select
                             aria-label="Month"
                             :value="recurrence.state.value.yearlyMonth"
                             :disabled="isControlDisabled"
-                            class="border-fb-border bg-fb-surface text-fb-foreground rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs"
+                            class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs focus-visible:outline-none focus-visible:ring-2"
                             @change="handleYearlyMonthChange"
                         >
                             <option v-for="m in MONTH_OPTIONS" :key="m.value" :value="m.value">
@@ -480,27 +536,31 @@ const currentFreqPlural = computed(
                         class="space-y-2 text-xs"
                     >
                         <p class="text-fb-foreground font-medium">Ends</p>
-                        <label v-if="config.allowInfinite" class="flex items-center gap-2">
+                        <div v-if="config.allowInfinite" class="flex items-center gap-2">
                             <input
+                                :id="endNeverRadioId"
                                 type="radio"
                                 :name="`${id}-end-mode`"
                                 value="never"
                                 :checked="recurrence.state.value.endMode === 'never'"
                                 :disabled="isControlDisabled"
+                                class="fb-touch-target focus-visible:ring-fb-ring focus-visible:outline-none focus-visible:ring-2"
                                 @change="recurrence.setEndMode('never')"
                             />
-                            <span>Never</span>
-                        </label>
-                        <label class="flex flex-wrap items-center gap-2">
+                            <label :for="endNeverRadioId">Never</label>
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
                             <input
+                                :id="endCountRadioId"
                                 type="radio"
                                 :name="`${id}-end-mode`"
                                 value="count"
                                 :checked="recurrence.state.value.endMode === 'count'"
                                 :disabled="isControlDisabled"
+                                class="fb-touch-target focus-visible:ring-fb-ring focus-visible:outline-none focus-visible:ring-2"
                                 @change="recurrence.setEndMode('count')"
                             />
-                            <span>After</span>
+                            <label :for="endCountRadioId">After</label>
                             <input
                                 :id="countId"
                                 type="number"
@@ -510,21 +570,23 @@ const currentFreqPlural = computed(
                                 :value="recurrence.state.value.count"
                                 :disabled="isControlDisabled || recurrence.state.value.endMode !== 'count'"
                                 data-slot="recurrence-count"
-                                class="border-fb-border bg-fb-surface text-fb-foreground w-20 rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs tabular-nums"
+                                class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring w-20 rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2"
                                 @input="handleCountInput"
                             />
                             <span>occurrences</span>
-                        </label>
-                        <label class="flex flex-wrap items-center gap-2">
+                        </div>
+                        <div class="flex flex-wrap items-center gap-2">
                             <input
+                                :id="endUntilRadioId"
                                 type="radio"
                                 :name="`${id}-end-mode`"
                                 value="until"
                                 :checked="recurrence.state.value.endMode === 'until'"
                                 :disabled="isControlDisabled"
+                                class="fb-touch-target focus-visible:ring-fb-ring focus-visible:outline-none focus-visible:ring-2"
                                 @change="recurrence.setEndMode('until')"
                             />
-                            <span>On date</span>
+                            <label :for="endUntilRadioId">On date</label>
                             <input
                                 :id="untilId"
                                 type="date"
@@ -532,10 +594,10 @@ const currentFreqPlural = computed(
                                 :value="recurrence.state.value.untilDate"
                                 :disabled="isControlDisabled || recurrence.state.value.endMode !== 'until'"
                                 data-slot="recurrence-until"
-                                class="border-fb-border bg-fb-surface text-fb-foreground rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs tabular-nums"
+                                class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2"
                                 @input="handleUntilInput"
                             />
-                        </label>
+                        </div>
                     </div>
                 </template>
 
@@ -550,13 +612,13 @@ const currentFreqPlural = computed(
                             v-model="newExceptionDate"
                             :type="recurrence.state.value.allDay ? 'date' : 'datetime-local'"
                             :disabled="isControlDisabled"
-                            class="border-fb-border bg-fb-surface text-fb-foreground rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs tabular-nums"
+                            class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs tabular-nums focus-visible:outline-none focus-visible:ring-2"
                         />
                         <button
                             type="button"
                             :disabled="isControlDisabled || !newExceptionDate"
                             data-slot="recurrence-add-exception"
-                            class="fb-touch-target border-fb-border bg-fb-surface text-fb-foreground hover:bg-fb-surface-muted rounded-[var(--radius-fb-input)] border px-2.5 py-1 text-xs font-medium disabled:opacity-60"
+                            class="fb-touch-target border-fb-border bg-fb-surface text-fb-foreground hover:bg-fb-surface-muted focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] border px-2.5 py-1 text-xs font-medium disabled:opacity-60 focus-visible:outline-none focus-visible:ring-2"
                             @click="handleAddException"
                         >
                             Add exception
@@ -573,7 +635,7 @@ const currentFreqPlural = computed(
                                 type="button"
                                 :aria-label="`Remove exception ${exdate}`"
                                 :disabled="isControlDisabled"
-                                class="text-fb-muted hover:text-fb-foreground"
+                                class="fb-touch-target text-fb-muted hover:text-fb-foreground focus-visible:ring-fb-ring inline-flex items-center justify-center rounded focus-visible:outline-none focus-visible:ring-2"
                                 @click="recurrence.removeException(exdate)"
                             >
                                 ×

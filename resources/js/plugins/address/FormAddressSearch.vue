@@ -1,3 +1,12 @@
+<script lang="ts">
+import type { FieldComponentProps } from '../../types/schema';
+
+export interface AddressSearchComponentProps extends FieldComponentProps<string | null> {
+    fetchImpl?: typeof fetch;
+    getBotClearance?: () => Promise<string | null | undefined>;
+}
+</script>
+
 <script setup lang="ts">
 import {
     ComboboxAnchor,
@@ -19,15 +28,10 @@ import type {
     AddressSearchConfig,
     AddressSuggestion,
 } from '../../types/fields-additional';
-import type { FieldComponentProps, FieldSchema } from '../../types/schema';
+import type { FieldSchema } from '../../types/schema';
 import { useAddressLookup } from './useAddressLookup';
 
 const FORM_MODAL_DEPTH_KEY: InjectionKey<number> = Symbol.for('eidos:form-builder:modal-depth');
-
-interface AddressSearchComponentProps extends FieldComponentProps<string | null> {
-    fetchImpl?: typeof fetch;
-    getBotClearance?: () => Promise<string | null | undefined>;
-}
 
 const props = defineProps<AddressSearchComponentProps>();
 
@@ -284,10 +288,10 @@ const keptDirtyNote = computed<string | null>(() => {
                                     </div>
                                     <span
                                         v-if="item.type === 'container'"
-                                        aria-hidden="true"
                                         class="text-fb-muted shrink-0 text-sm"
                                     >
-                                        ›
+                                        <span aria-hidden="true">›</span>
+                                        <span class="sr-only"> (more addresses)</span>
                                     </span>
                                 </ComboboxItem>
                             </ComboboxViewport>

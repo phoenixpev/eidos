@@ -70,6 +70,7 @@ export type RegisterSubmitInterceptorFn = (
 export interface UsePaymentFieldOptions {
     fieldPath?: string;
     config?: MaybeRefOrGetter<PaymentConfig | undefined>;
+    modelValue?: MaybeRefOrGetter<PaymentFieldValue | undefined>;
     contextToken?: MaybeRefOrGetter<string | null | undefined>;
     draftId?: MaybeRefOrGetter<string | null | undefined>;
     locale?: MaybeRefOrGetter<string | undefined>;
@@ -143,7 +144,7 @@ async function defaultLoadStripe(
     }
     const task = (async (): Promise<StripeInstanceLike | null> => {
         try {
-            const moduleName = '@stripe/stripe-js';
+            const moduleName = ['@stripe', 'stripe-js'].join('/');
             const loaded: unknown = await import(/* @vite-ignore */ moduleName);
             if (typeof loaded !== 'object' || loaded === null) {
                 return null;
@@ -160,8 +161,14 @@ async function defaultLoadStripe(
             return null;
         }
     })();
-    stripeLoaderCache.set(cacheKey, task);
-    return task;
+    const cachedTask = task.then((instance) => {
+        if (instance === null && stripeLoaderCache.get(cacheKey) === cachedTask) {
+            stripeLoaderCache.delete(cacheKey);
+        }
+        return instance;
+    });
+    stripeLoaderCache.set(cacheKey, cachedTask);
+    return cachedTask;
 }
 
 function readStripeAppearanceVariables(): Record<string, string> {
@@ -215,22 +222,40 @@ function readStripeAppearanceVariables(): Record<string, string> {
     return vars;
 }
 
+interface PaymentStatusEventMeta {
+    paymentId?: string | null;
+    amount?: number | null;
+    currency?: string | null;
+}
+
 function emitPaymentStatusEvent(
-    runtime: object | null,
+    runtime: ReturnType<typeof useOptionalFormRuntime>,
     fieldPath: string | undefined,
     status: PaymentUiState,
+    meta?: PaymentStatusEventMeta,
 ): void {
-    if (!runtime || !fieldPath) {
+    if (!runtime || !fieldPath || typeof runtime.emitEvent !== 'function') {
         return;
     }
-    const emitter = Reflect.get(runtime, 'emitEvent');
-    if (typeof emitter === 'function') {
-        (emitter as (name: string, payload: { field: string; status: PaymentUiState }) => void).call(
-            runtime,
-            'payment-status',
-            { field: fieldPath, status },
-        );
-    }
+    runtime.emitEvent('payment-status', {
+        path: fieldPath,
+        status,
+        ...(meta?.paymentId !== undefined ? { paymentId: meta.paymentId } : {}),
+        ...(meta?.amount !== undefined ? { amount: meta.amount } : {}),
+        ...(meta?.currency !== undefined ? { currency: meta.currency } : {}),
+    });
+}
+
+function hasSettledPaymentValue(
+    value: unknown,
+): value is { paymentId: string; intentId: string } {
+    return (
+        isPlainObject(value) &&
+        typeof value.paymentId === 'string' &&
+        value.paymentId.trim().length > 0 &&
+        typeof value.intentId === 'string' &&
+        value.intentId.trim().length > 0
+    );
 }
 
 function getRuntimeInterceptorHook(runtime: object | null): RegisterSubmitInterceptorFn | null {
@@ -286,6 +311,7 @@ export function usePaymentField(
     let quoteAbort: AbortController | null = null;
     let intentAbort: AbortController | null = null;
     let unregisterInterceptor: (() => void) | null = null;
+    let mountSeq = 0;
     let disposed = false;
 
     const resolvedConfig = computed<PaymentConfig | undefined>(() => toValue(options.config));
@@ -308,12 +334,16 @@ export function usePaymentField(
         () => status.value === 'processing' || status.value === 'requires_action',
     );
 
-    function setStatus(next: PaymentUiState, message?: string): void {
+    function setStatus(
+        next: PaymentUiState,
+        message?: string,
+        meta?: PaymentStatusEventMeta,
+    ): void {
         if (disposed) {
             return;
         }
         status.value = next;
-        emitPaymentStatusEvent(runtime, options.fieldPath, next);
+        emitPaymentStatusEvent(runtime, options.fieldPath, next, meta);
         if (message !== undefined) {
             announcement.value = message;
         }
@@ -386,7 +416,7 @@ export function usePaymentField(
         }
         if (mode === 'token') {
             const payload = await bot.getPayload('payments');
-            return payload ? { botPayload: { _bot: payload } } : {};
+            return payload ? { botPayload: { _fb_bot: payload } } : {};
         }
         return {};
     }
@@ -409,7 +439,9 @@ export function usePaymentField(
         }
         if (paymentId && paymentId.trim().length > 0) {
             returnPaymentId.value = paymentId.trim();
-            setStatus('succeeded', 'Payment received. Finish submitting your form.');
+            setStatus('succeeded', 'Payment received. Finish submitting your form.', {
+                paymentId: returnPaymentId.value,
+            });
         }
     }
 
@@ -418,6 +450,7 @@ export function usePaymentField(
     }
 
     async function mountElement(el: HTMLElement | null): Promise<void> {
+        const seq = ++mountSeq;
         if (paymentElement) {
             paymentElement.unmount?.();
             paymentElement.destroy?.();
@@ -444,7 +477,7 @@ export function usePaymentField(
             cfg.client.publishableKey,
             cfg.client.stripeAccount ? { stripeAccount: cfg.client.stripeAccount } : undefined,
         );
-        if (disposed) {
+        if (disposed || seq !== mountSeq || !el.isConnected) {
             return;
         }
         if (!stripe) {
@@ -470,7 +503,10 @@ export function usePaymentField(
         paymentElement = element;
 
         if (!returnPaymentId.value && !returnError.value) {
-            setStatus('ready');
+            setStatus('ready', undefined, {
+                amount: initialAmount,
+                currency: cfg.currency,
+            });
         }
     }
 
@@ -551,6 +587,9 @@ export function usePaymentField(
     }
 
     async function prepare(): Promise<'ready' | 'not_required' | 'failed'> {
+        if (disposed || status.value === 'processing' || status.value === 'requires_action') {
+            return 'failed';
+        }
         const cfg = resolvedConfig.value;
         if (!cfg) {
             return 'failed';
@@ -560,14 +599,14 @@ export function usePaymentField(
         // 1. Full Precognition validation (excluding the payment field itself)
         if (options.validateBeforePayment) {
             const ok = await options.validateBeforePayment();
-            if (!ok) {
+            if (disposed || !ok) {
                 return 'failed';
             }
         } else if (runtime && options.fieldPath) {
             const paths = Object.keys(readValues()).filter((p) => p !== options.fieldPath);
             if (paths.length > 0) {
                 const ok = await runtime.validateFields(paths);
-                if (!ok) {
+                if (disposed || !ok) {
                     return 'failed';
                 }
             }
@@ -577,6 +616,9 @@ export function usePaymentField(
         setStatus('processing', 'Processing payment…');
         if (elementsInstance) {
             const submitRes = await elementsInstance.submit();
+            if (disposed) {
+                return 'failed';
+            }
             if (submitRes.error) {
                 error.value = submitRes.error.message ?? 'Please check your payment details.';
                 setStatus('failed', `Payment failed: ${error.value}`);
@@ -595,6 +637,9 @@ export function usePaymentField(
         let intentResp: PaymentIntentResponse;
         try {
             const { clearance, botPayload } = await resolveBotAuth();
+            if (disposed) {
+                return 'failed';
+            }
             const contextToken = resolveContextToken();
             const draftId = toValue(options.draftId) ?? runtime?.activeDraftId.value ?? undefined;
             intentResp = await formFetch<PaymentIntentResponse>(cfg.intentEndpoint, {
@@ -610,6 +655,9 @@ export function usePaymentField(
                 signal: controller.signal,
                 fetchImpl: options.fetchImpl,
             });
+            if (disposed) {
+                return 'failed';
+            }
         } catch (err: unknown) {
             if (isAbortError(err)) {
                 setStatus('ready');
@@ -673,10 +721,9 @@ export function usePaymentField(
 
         // Reuse already-settled attempt without re-confirming
         if (isAcceptedStatus(intentResp.status)) {
-            const rawIntentId: unknown = Reflect.get(intentResp, 'intentId');
             const resolvedIntentId =
-                typeof rawIntentId === 'string' && rawIntentId.length > 0
-                    ? rawIntentId
+                typeof intentResp.intentId === 'string' && intentResp.intentId.length > 0
+                    ? intentResp.intentId
                     : intentResp.paymentId;
             writeFieldValue({
                 paymentId: intentResp.paymentId,
@@ -685,6 +732,11 @@ export function usePaymentField(
             setStatus(
                 'succeeded',
                 intentResp.status === 'requires_capture' ? 'Payment authorised' : 'Payment received',
+                {
+                    paymentId: intentResp.paymentId,
+                    amount: intentResp.amount,
+                    currency: intentResp.currency,
+                },
             );
             return 'ready';
         }
@@ -696,18 +748,29 @@ export function usePaymentField(
             return 'failed';
         }
 
-        setStatus('requires_action');
+        setStatus('requires_action', undefined, {
+            paymentId: intentResp.paymentId,
+            amount: intentResp.amount,
+            currency: intentResp.currency,
+        });
         const confirmRes = await stripeInstance.confirmPayment({
             elements: elementsInstance,
             clientSecret: intentResp.clientSecret,
             confirmParams: cfg.returnUrl ? { return_url: cfg.returnUrl } : {},
             redirect: cfg.allowRedirects ? 'always' : 'if_required',
         });
+        if (disposed) {
+            return 'failed';
+        }
 
         // 6. Handle error -> focus Payment Element
         if (confirmRes.error) {
             error.value = confirmRes.error.message ?? 'Your payment was not completed.';
-            setStatus('failed', `Payment failed: ${error.value}`);
+            setStatus('failed', `Payment failed: ${error.value}`, {
+                paymentId: intentResp.paymentId,
+                amount: intentResp.amount,
+                currency: intentResp.currency,
+            });
             focusElement();
             return 'failed';
         }
@@ -722,6 +785,11 @@ export function usePaymentField(
             setStatus(
                 'succeeded',
                 intent.status === 'requires_capture' ? 'Payment authorised' : 'Payment received',
+                {
+                    paymentId: intentResp.paymentId,
+                    amount: intentResp.amount,
+                    currency: intentResp.currency,
+                },
             );
             return 'ready';
         }
@@ -739,7 +807,13 @@ export function usePaymentField(
             return;
         }
         const maybeCleanup = registerFn(key, async () => {
-            if (returnPaymentId.value) {
+            const currentValue =
+                options.modelValue !== undefined
+                    ? toValue(options.modelValue)
+                    : runtime && options.fieldPath
+                      ? runtime.getValue(options.fieldPath)
+                      : null;
+            if (returnPaymentId.value && hasSettledPaymentValue(currentValue)) {
                 return undefined;
             }
             const outcome = await prepare();
@@ -752,6 +826,7 @@ export function usePaymentField(
 
     function dispose(): void {
         disposed = true;
+        mountSeq += 1;
         if (quoteAbort) {
             quoteAbort.abort();
             quoteAbort = null;
