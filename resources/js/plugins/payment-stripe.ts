@@ -5,6 +5,7 @@ import {
     usePaymentField,
     type PaymentSubmitInterceptor,
     type RegisterSubmitInterceptorFn,
+    type StripeInstanceLike,
     type StripeLoadFn,
     type UsePaymentFieldOptions,
     type UsePaymentFieldReturn,
@@ -18,6 +19,7 @@ export { FormPaymentField, formatMinorAmount, usePaymentField };
 export type {
     PaymentSubmitInterceptor,
     RegisterSubmitInterceptorFn,
+    StripeInstanceLike,
     StripeLoadFn,
     UsePaymentFieldOptions,
     UsePaymentFieldReturn,

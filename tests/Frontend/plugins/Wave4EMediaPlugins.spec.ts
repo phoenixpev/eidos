@@ -530,10 +530,40 @@ describe('media capture plugin', () => {
     const originalMediaDevices = navigator.mediaDevices;
     const originalPermissions = navigator.permissions;
     const originalMediaRecorder = globalThis.MediaRecorder;
+    const originalSrcObjectDescriptor = Object.getOwnPropertyDescriptor(
+        HTMLMediaElement.prototype,
+        'srcObject',
+    );
+    const originalVisibilityStateDescriptor = Object.getOwnPropertyDescriptor(
+        document,
+        'visibilityState',
+    );
+    const srcObjectStore = new WeakMap<HTMLMediaElement, MediaProvider | null>();
+    const pendingUnmounts = new Set<() => void>();
+
+    function trackUnmount(fn: () => void): () => void {
+        const run = (): void => {
+            if (pendingUnmounts.delete(run)) {
+                fn();
+            }
+        };
+        pendingUnmounts.add(run);
+        return run;
+    }
 
     beforeEach(() => {
         FakeMediaRecorder.instances = [];
         vi.stubGlobal('MediaRecorder', FakeMediaRecorder);
+        // happy-dom v21 rejects plain-object fake MediaStreams in HTMLMediaElement.srcObject setter.
+        Object.defineProperty(HTMLMediaElement.prototype, 'srcObject', {
+            configurable: true,
+            get(this: HTMLMediaElement): MediaProvider | null {
+                return srcObjectStore.get(this) ?? null;
+            },
+            set(this: HTMLMediaElement, value: MediaProvider | null): void {
+                srcObjectStore.set(this, value);
+            },
+        });
         Object.defineProperty(document, 'visibilityState', {
             configurable: true,
             get: () => 'visible',
@@ -541,9 +571,30 @@ describe('media capture plugin', () => {
     });
 
     afterEach(() => {
+        for (const cleanup of Array.from(pendingUnmounts)) {
+            cleanup();
+        }
         vi.useRealTimers();
         vi.restoreAllMocks();
         vi.unstubAllGlobals();
+        if (originalSrcObjectDescriptor) {
+            Object.defineProperty(
+                HTMLMediaElement.prototype,
+                'srcObject',
+                originalSrcObjectDescriptor,
+            );
+        } else {
+            delete (HTMLMediaElement.prototype as { srcObject?: unknown }).srcObject;
+        }
+        if (originalVisibilityStateDescriptor) {
+            Object.defineProperty(
+                document,
+                'visibilityState',
+                originalVisibilityStateDescriptor,
+            );
+        } else {
+            delete (document as { visibilityState?: unknown }).visibilityState;
+        }
         Object.defineProperty(navigator, 'mediaDevices', {
             configurable: true,
             value: originalMediaDevices,
@@ -563,7 +614,7 @@ describe('media capture plugin', () => {
         const getUserMedia = vi
             .fn()
             .mockRejectedValueOnce(new DOMException('Overconstrained', 'OverconstrainedError'))
-            .mockResolvedValueOnce(fakeStream);
+            .mockResolvedValue(fakeStream);
 
         Object.defineProperty(navigator, 'mediaDevices', {
             configurable: true,
@@ -582,13 +633,15 @@ describe('media capture plugin', () => {
         const active = ref(true);
         const states: CaptureState[] = [];
 
-        const { result, unmount } = mountComposable(() =>
+        const mounted = mountComposable(() =>
             useMediaCapture({
                 kind: 'camera',
                 active,
                 onStateChange: (s) => states.push(s),
             }),
         );
+        const { result } = mounted;
+        const unmount = trackUnmount(mounted.unmount);
 
         await result.startFlow();
         expect(result.state.value).toBe('explaining');
@@ -645,6 +698,7 @@ describe('media capture plugin', () => {
                 capture: { facingMode: 'environment', allowFileFallback: true },
             },
         });
+        const unmountCamera = trackUnmount(() => wrapper.unmount());
         await flushPromises();
 
         await wrapper.find('button').trigger('click');
@@ -659,7 +713,7 @@ describe('media capture plugin', () => {
         const fallbackInput = wrapper.find('input[type="file"]');
         expect(fallbackInput.exists()).toBe(true);
         expect(fallbackInput.attributes('capture')).toBe('environment');
-        wrapper.unmount();
+        unmountCamera();
 
         // Verify live video preview is muted when ready.
         const track = makeFakeTrack('video');
@@ -685,6 +739,7 @@ describe('media capture plugin', () => {
                 capture: { audio: true, maxDuration: 60 },
             },
         });
+        const unmountVideo = trackUnmount(() => readyWrapper.unmount());
         await flushPromises();
         await readyWrapper.find('button').trigger('click');
         await flushPromises();
@@ -692,7 +747,7 @@ describe('media capture plugin', () => {
         const videoEl = readyWrapper.find('video');
         expect(videoEl.exists()).toBe(true);
         expect((videoEl.element as HTMLVideoElement).muted).toBe(true);
-        readyWrapper.unmount();
+        unmountVideo();
         expect(track.stop).toHaveBeenCalled();
     });
 
@@ -712,7 +767,7 @@ describe('media capture plugin', () => {
         const onMaxDuration = vi.fn();
         const stream = makeFakeStream([makeFakeTrack('audio').track]);
 
-        const { result, unmount } = mountComposable(() =>
+        const mountedRecorder = mountComposable(() =>
             useMediaRecorder(stream, {
                 mimeTypes: ['audio/webm;codecs=opus'],
                 maxDuration: 15,
@@ -722,6 +777,8 @@ describe('media capture plugin', () => {
                 onMaxDuration,
             }),
         );
+        const { result } = mountedRecorder;
+        const unmount = trackUnmount(mountedRecorder.unmount);
 
         expect(result.start()).toBe(true);
         expect(result.belowMinDuration.value).toBe(true);
@@ -752,15 +809,31 @@ describe('media capture plugin', () => {
                 capture: { minDuration: 2, maxDuration: 30, allowFileFallback: true },
             },
         });
+        const unmountAudio = trackUnmount(() => wrapper.unmount());
         await flushPromises();
         expect(wrapper.find('[data-slot="audio-recorder"]').attributes('data-state')).toBe('idle');
         expect(wrapper.find('input[type="file"]').attributes('capture')).toBeDefined();
-        wrapper.unmount();
+        unmountAudio();
     });
 });
 
 describe('image annotator plugin', () => {
+    const pendingUnmounts = new Set<() => void>();
+
+    function trackUnmount(fn: () => void): () => void {
+        const run = (): void => {
+            if (pendingUnmounts.delete(run)) {
+                fn();
+            }
+        };
+        pendingUnmounts.add(run);
+        return run;
+    }
+
     afterEach(() => {
+        for (const cleanup of Array.from(pendingUnmounts)) {
+            cleanup();
+        }
         vi.restoreAllMocks();
         document.body.innerHTML = '';
     });
@@ -777,6 +850,7 @@ describe('image annotator plugin', () => {
                 open: false,
             },
         });
+        const unmountAnnotator = trackUnmount(() => wrapper.unmount());
 
         const trigger = wrapper.find('[data-slot="annotator-trigger"]');
         expect(trigger.attributes('disabled')).toBeDefined();
@@ -785,18 +859,20 @@ describe('image annotator plugin', () => {
         await wrapper.setProps({ uploadStatus: 'clean' });
         expect(trigger.attributes('disabled')).toBeUndefined();
         expect(trigger.text()).toBe('Annotate');
-        wrapper.unmount();
+        unmountAnnotator();
     });
 
     it('caps undo/redo history at 100 snapshots and supports nudge/resize', () => {
         const meta = makeImageMeta();
-        const { result } = mountComposable(() =>
+        const mountedAnnotator = mountComposable(() =>
             useImageAnnotator('/preview/car.jpg', null, {
                 imageMeta: meta,
                 tools: ['arrow', 'rectangle', 'text', 'blur', 'redact'],
                 maxShapes: 200,
             }),
         );
+        const { result } = mountedAnnotator;
+        const unmount = trackUnmount(mountedAnnotator.unmount);
 
         for (let i = 0; i < 120; i += 1) {
             result.addShape({
@@ -830,6 +906,7 @@ describe('image annotator plugin', () => {
         if (grown?.type === 'rectangle') {
             expect(grown.rect[2]).toBeGreaterThan(200);
         }
+        unmount();
     });
 
     it('supports 2-click arrow creation without drag, nudge buttons, safe text rendering, and zero document keydown listeners', async () => {
@@ -860,6 +937,7 @@ describe('image annotator plugin', () => {
                 open: true,
             },
         });
+        const unmountAnnotator = trackUnmount(() => wrapper.unmount());
         await flushPromises();
 
         // Confirm zero document keydown listeners registered by the annotator.
@@ -938,6 +1016,6 @@ describe('image annotator plugin', () => {
             expect(savedArrow.points).toEqual([110, 120, 410, 320]);
         }
 
-        wrapper.unmount();
+        unmountAnnotator();
     });
 });

@@ -622,7 +622,8 @@ export function useResumableUpload(
         const controller = new AbortController();
         activeController = controller;
 
-        const task = (async (): Promise<TempUploadResponse | null> => {
+        let task: Promise<TempUploadResponse | null> | null = null;
+        task = (async (): Promise<TempUploadResponse | null> => {
             try {
                 const fingerprint =
                     activeFingerprint ?? (await computeFileFingerprint(resolvedFile));
@@ -675,7 +676,7 @@ export function useResumableUpload(
                 if (activeController === controller) {
                     activeController = null;
                 }
-                if (inFlightTask === task) {
+                if (task !== null && inFlightTask === task) {
                     inFlightTask = null;
                 }
             }
