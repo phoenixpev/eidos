@@ -9,7 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 ### Added
 
 - **Wave 4F performance indexes (`add_wave4f_performance_indexes.php.stub`):** Added additive reversible migration stub (demo `2026_12_23_000051_add_wave4f_performance_indexes.php`; `56` total package stubs under `--tag=form-builder-migrations`) creating indexes `fb_ss_status_notified_idx` on `form_signing_signers(status, notified_at)`, `fb_ai_runs_created_at_idx` on `form_ai_runs(created_at)`, and `fb_idem_token_tenant_form_idx` on `form_idempotency_records(token_id, tenant_id, form_key)`.
-- **Polish regression tests:** Added `PostV04PolishTest` and extended `MigrationParityWave4FTest` (`56` stubs, including `000051` index parity and SQLite `up()`/`down()`/`re-up()` reversibility).
+- **Polish regression tests:** Added `PostV04PolishTest` (including the once-per-export `SubmissionExporter` `temporaryUrl()` fallback logging and per-export reset regression test) and extended `MigrationParityWave4FTest` (`56` stubs, including `000051` index parity and SQLite `up()`/`down()`/`re-up()` reversibility).
 
 ### Changed
 
@@ -17,13 +17,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 ### Fixed
 
-- **Disabled/readonly upload contrast (WCAG 2.2 AA):** Removed outer `opacity-60` on disabled and readonly containers in `FileUploadField.vue` and `ImageUploadField.vue` (including avatar mode) and scoped dimming to disabled buttons and decorative icons so helper metadata keeps full-opacity contrast (`7.04:1` in light and dark themes).
+- **Disabled/readonly field contrast (WCAG 2.2 AA):** Removed outer `opacity-60` wrappers in `FileUploadField.vue`, `ImageUploadField.vue`, `FieldWrapper.vue`, `SignatureField.vue`, `RichTextField.vue`, `MarkdownEditorField.vue`, and `SegmentedControlField.vue` to preserve contrast (`7.04:1` for upload helper metadata in light and dark themes) and prevent opacity compounding; scoped dimming to disabled controls and decorative icons while keeping readonly uploaded avatar previews at full opacity in `ImageUploadField.vue`.
+- **Export `temporaryUrl()` fallback logging (`SubmissionExporter`):** Logged `temporaryUrl()` fallback failures once per export (reset per CSV/XLSX export run) as `debug` (`form_builder.export.file_url_generation_unavailable`) for `RuntimeException` and `warning` (`form_builder.export.file_url_generation_failed`) otherwise, emitting strictly `['disk', 'exception']` with zero paths or PII.
 - **Deferred submission & embed cleanups:** Passed `$decoded` to `UndoSendCoordinator::claimLinkedSubmissionForProcessing()` in `ProcessDeferredSubmissionJob` and removed unused `EmbedController::EMBED_OWNER_KEY_ATTRIBUTE`.
 
 ### Security, CI & Dependencies
 
-- **Real axe-core WCAG 2.2 AA audits:** Installed `@axe-core/playwright` (`^4.0.0`) in root `devDependencies` (retaining `optional: true` in `peerDependenciesMeta` for package consumers) so `e2e/a11y/` (`12/12` Playground and focus/motion specs green) and the `a11y-playground` CI job execute real WCAG 2.2 AA axe-core audits.
-- **GitHub Actions hardening (`.github/workflows/ci.yml`):** Pinned all `39` `uses:` workflow references to commit SHAs, added `pnpm --dir demo audit` to the `demo` job, and updated `a11y-playground` job metadata for installed `@axe-core/playwright`.
+- **Real axe-core WCAG 2.2 AA audits:** Installed `@axe-core/playwright` (`^4.0.0`) in root `devDependencies` (retaining `optional: true` in `peerDependenciesMeta` for package consumers) and added an `expect(audit.ran).toBe(true)` guard in `e2e/a11y/playground.spec.ts` so `e2e/a11y/` (`12/12` Playground and focus/motion specs green) and the `a11y-playground` CI job execute real WCAG 2.2 AA axe-core audits.
+- **GitHub Actions hardening (`.github/workflows/ci.yml`):** Pinned all `39` `uses:` workflow references to commit SHAs (matching `shivammathur/setup-php`'s inline comment to exact upstream tag `# 2.41.0`), added `pnpm --dir demo audit` to the `demo` job, and updated `a11y-playground` job metadata for installed `@axe-core/playwright`.
 
 ## [0.4.0] - 2026-12-23
 
