@@ -411,6 +411,7 @@ const placeholderText = computed(() => props.field.placeholder ?? 'Select...');
             <div v-else class="space-y-2">
                 <div
                     v-if="config.multiple && tree.selectedItems.value.length > 0"
+                    role="group"
                     class="flex flex-wrap gap-1.5"
                     aria-label="Selected options"
                 >
@@ -686,6 +687,7 @@ const placeholderText = computed(() => props.field.placeholder ?? 'Select...');
                                     >
                                         <div
                                             v-if="virtual.isVirtualized.value"
+                                            role="none"
                                             class="relative w-full"
                                             :style="{ height: `${virtual.totalSize.value}px` }"
                                         >

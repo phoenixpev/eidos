@@ -68,8 +68,8 @@ export interface AnnotationLayer {
 }
 
 export interface AnnotatedImageWire {
-    original: string;
-    layer: AnnotationLayer | null;
+    token: string;
+    annotation: AnnotationLayer | null;
 }
 
 export interface AnnotatableSchema {

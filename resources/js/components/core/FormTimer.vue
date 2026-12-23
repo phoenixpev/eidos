@@ -39,6 +39,7 @@ const props = withDefaults(
         label?: string;
         stepLabel?: string | null;
         secondary?: boolean;
+        suppressLiveRegions?: boolean;
         extensionPromptOpen?: boolean;
         pendingAction?: boolean;
         politeAnnouncement?: string;
@@ -49,6 +50,7 @@ const props = withDefaults(
         label: 'Time remaining',
         stepLabel: null,
         secondary: false,
+        suppressLiveRegions: false,
         extensionPromptOpen: undefined,
         pendingAction: false,
         politeAnnouncement: undefined,
@@ -414,7 +416,7 @@ const buttonBase =
             </button>
         </div>
 
-        <template v-if="!props.secondary">
+        <template v-if="!props.suppressLiveRegions">
             <span
                 role="status"
                 aria-live="polite"

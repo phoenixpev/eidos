@@ -1,4 +1,6 @@
-import FormImageAnnotator from './annotator/FormImageAnnotator.vue';
+import FormImageAnnotator, {
+    type AnnotationSavePayload,
+} from './annotator/FormImageAnnotator.vue';
 import {
     ANNOTATION_COLOR_LABELS,
     ANNOTATION_TOOL_LABELS,
@@ -66,6 +68,7 @@ export type {
     AnnotatableSchema,
     AnnotatedImageWire,
     AnnotationLayer,
+    AnnotationSavePayload,
     AnnotationShape,
     AnnotationTool,
     ImageAnnotationMeta,
