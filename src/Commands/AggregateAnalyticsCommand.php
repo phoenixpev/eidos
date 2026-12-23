@@ -7,6 +7,7 @@ namespace Eidos\Forms\Commands;
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Analytics\AnalyticsAggregator;
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use InvalidArgumentException;
 
 final class AggregateAnalyticsCommand extends Command
@@ -17,8 +18,14 @@ final class AggregateAnalyticsCommand extends Command
 
     protected $description = 'Aggregate raw form telemetry into daily field and funnel analytics tables';
 
-    public function handle(AnalyticsAggregator $aggregator): int
+    public function handle(AnalyticsAggregator $aggregator, ConfigRepository $config): int
     {
+        if ($config->get('form-builder.analytics.enabled', false) !== true) {
+            $this->warn('Form builder analytics is disabled (form-builder.analytics.enabled is false).');
+
+            return self::SUCCESS;
+        }
+
         $rawDate = $this->option('date');
         $dateString = is_string($rawDate) && trim($rawDate) !== ''
             ? trim($rawDate)

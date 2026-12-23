@@ -20,6 +20,9 @@ final class TraceContext
     /** @var list<string> */
     private array $stack = [];
 
+    /** @var list<int|null> */
+    private array $activeIndices = [];
+
     /** @var array<string, int> */
     private array $gauges = [];
 
@@ -31,26 +34,36 @@ final class TraceContext
         $this->stack[] = $name;
 
         if (count($this->recorded) < self::MAX_RECORDED_SPANS) {
+            $index = count($this->recorded);
             $this->recorded[] = [
                 'name' => $name,
                 'kind' => $kind->value,
                 'attributes' => $attributes,
                 'error' => false,
             ];
+            $this->activeIndices[] = $index;
+        } else {
+            $this->activeIndices[] = null;
         }
     }
 
     public function markLastError(): void
     {
-        $lastIndex = count($this->recorded) - 1;
-        if ($lastIndex >= 0) {
-            $this->recorded[$lastIndex]['error'] = true;
+        $count = count($this->activeIndices);
+        if ($count === 0) {
+            return;
+        }
+
+        $activeIndex = $this->activeIndices[$count - 1];
+        if ($activeIndex !== null && isset($this->recorded[$activeIndex])) {
+            $this->recorded[$activeIndex]['error'] = true;
         }
     }
 
     public function leave(): void
     {
         array_pop($this->stack);
+        array_pop($this->activeIndices);
     }
 
     public function currentSpan(): ?string
@@ -96,6 +109,7 @@ final class TraceContext
     {
         $this->recorded = [];
         $this->stack = [];
+        $this->activeIndices = [];
         $this->gauges = [];
     }
 }

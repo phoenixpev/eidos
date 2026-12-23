@@ -48,6 +48,24 @@ final class IdempotencyStore
         );
     }
 
+    public static function cachePrefix(string $key, int|string|null $tenantId = null): string
+    {
+        $normalizedTenantId = TenantContext::normalize($tenantId);
+
+        return $normalizedTenantId !== null
+            ? 'fb:idem:'.substr(hash('sha256', $normalizedTenantId), 0, 24).":{$key}"
+            : "fb:idem:{$key}";
+    }
+
+    public function forget(string $key, int|string|null $tenantId = null): void
+    {
+        if (trim($key) === '') {
+            return;
+        }
+
+        $this->cache->forget(self::cachePrefix($key, $tenantId).':result');
+    }
+
     public function remember(string $key, Closure $callback, ?int $ttlSeconds = null, int|string|null $tenantId = null): mixed
     {
         if (trim($key) === '') {
@@ -55,10 +73,7 @@ final class IdempotencyStore
         }
 
         $ttl = max(1, $ttlSeconds ?? $this->defaultTtlSeconds);
-        $normalizedTenantId = TenantContext::normalize($tenantId);
-        $scopedPrefix = $normalizedTenantId !== null
-            ? 'fb:idem:'.substr(hash('sha256', $normalizedTenantId), 0, 24).":{$key}"
-            : "fb:idem:{$key}";
+        $scopedPrefix = self::cachePrefix($key, $tenantId);
         $lockKey = "{$scopedPrefix}:lock";
         $resultKey = "{$scopedPrefix}:result";
 

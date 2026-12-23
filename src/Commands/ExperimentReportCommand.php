@@ -7,6 +7,7 @@ namespace Eidos\Forms\Commands;
 use Carbon\CarbonImmutable;
 use Eidos\Forms\Experiments\ExperimentsManager;
 use Illuminate\Console\Command;
+use Illuminate\Contracts\Config\Repository as ConfigRepository;
 
 final class ExperimentReportCommand extends Command
 {
@@ -21,8 +22,14 @@ final class ExperimentReportCommand extends Command
 
     protected $description = 'Display statistical report for a form builder experiment';
 
-    public function handle(ExperimentsManager $experiments): int
+    public function handle(ExperimentsManager $experiments, ConfigRepository $config): int
     {
+        if ($config->get('form-builder.experiments.enabled', false) !== true) {
+            $this->warn('Form builder experiments are disabled (form-builder.experiments.enabled is false).');
+
+            return self::SUCCESS;
+        }
+
         $key = $this->argument('key');
         $form = $this->argument('form');
         if (! is_string($key) || trim($key) === '' || ! is_string($form) || trim($form) === '') {

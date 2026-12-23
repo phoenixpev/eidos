@@ -29,6 +29,10 @@ final class ExperimentResolver
 
     public function resolve(ExperimentDefinition $definition, mixed $scope): string
     {
+        if (! $this->isEnabled()) {
+            return $definition->controlVariant();
+        }
+
         $raw = $this->resolveViaPennant($definition->feature, $scope);
         $variant = $this->normalizeVariant($definition, $raw);
         $scopeType = $this->classifyScopeType($scope);
@@ -43,12 +47,20 @@ final class ExperimentResolver
      */
     public function resolveAll(array $definitions, mixed $scope): ExperimentContext
     {
+        $enabled = $this->isEnabled();
         $resolved = [];
         foreach ($definitions as $definition) {
-            $resolved[$definition->key] = $this->resolve($definition, $scope);
+            $resolved[$definition->key] = $enabled
+                ? $this->resolve($definition, $scope)
+                : $definition->controlVariant();
         }
 
         return new ExperimentContext($resolved);
+    }
+
+    private function isEnabled(): bool
+    {
+        return $this->resolveConfig()?->get('form-builder.experiments.enabled', false) === true;
     }
 
     private function resolveViaPennant(string $feature, mixed $scope): mixed

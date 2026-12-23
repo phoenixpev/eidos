@@ -42,6 +42,9 @@ final class AnalyticsQueryBuilder
 
     private string $variant = '';
 
+    /** @var array<string, int|null> */
+    private array $effectiveVersionCache = [];
+
     public function __construct(string $formClassOrKey, ?Container $container = null)
     {
         $this->container = $container ?? IlluminateContainer::getInstance();
@@ -105,8 +108,8 @@ final class AnalyticsQueryBuilder
             ->where('form_key', $this->formKey)
             ->where('experiment_key', $this->experimentKey)
             ->where('variant', $this->variant)
-            ->whereDate('date', '>=', $this->from->format('Y-m-d'))
-            ->whereDate('date', '<=', $this->to->format('Y-m-d'));
+            ->where('date', '>=', $this->from->format('Y-m-d'))
+            ->where('date', '<=', $this->to->format('Y-m-d'));
 
         if (! $this->allVersions && $effectiveVersion !== null) {
             $query->where('form_version', $effectiveVersion);
@@ -252,8 +255,8 @@ final class AnalyticsQueryBuilder
             ->where('experiment_key', $this->experimentKey)
             ->where('variant', $this->variant)
             ->where('step', '!=', FormFunnelMetricDaily::FORM_STEP)
-            ->whereDate('date', '>=', $this->from->format('Y-m-d'))
-            ->whereDate('date', '<=', $this->to->format('Y-m-d'));
+            ->where('date', '>=', $this->from->format('Y-m-d'))
+            ->where('date', '<=', $this->to->format('Y-m-d'));
 
         if (! $this->allVersions && $effectiveVersion !== null) {
             $query->where('form_version', $effectiveVersion);
@@ -346,8 +349,8 @@ final class AnalyticsQueryBuilder
             ->where('experiment_key', $this->experimentKey)
             ->where('variant', $this->variant)
             ->where('step', FormFunnelMetricDaily::FORM_STEP)
-            ->whereDate('date', '>=', $this->from->format('Y-m-d'))
-            ->whereDate('date', '<=', $this->to->format('Y-m-d'));
+            ->where('date', '>=', $this->from->format('Y-m-d'))
+            ->where('date', '<=', $this->to->format('Y-m-d'));
 
         if (! $this->allVersions && $effectiveVersion !== null) {
             $query->where('form_version', $effectiveVersion);
@@ -393,8 +396,8 @@ final class AnalyticsQueryBuilder
             ->forTenant($this->tenantId)
             ->where('form_key', $this->formKey)
             ->where('variant', '!=', '')
-            ->whereDate('date', '>=', $this->from->format('Y-m-d'))
-            ->whereDate('date', '<=', $this->to->format('Y-m-d'))
+            ->where('date', '>=', $this->from->format('Y-m-d'))
+            ->where('date', '<=', $this->to->format('Y-m-d'))
             ->distinct()
             ->orderBy('variant')
             ->pluck('variant')
@@ -500,21 +503,32 @@ final class AnalyticsQueryBuilder
             return $this->version;
         }
 
+        $fromDate = $this->from->format('Y-m-d');
+        $toDate = $this->to->format('Y-m-d');
+        $cacheKey = ($this->tenantId ?? '').'|'.$fromDate.'|'.$toDate;
+        if (array_key_exists($cacheKey, $this->effectiveVersionCache)) {
+            return $this->effectiveVersionCache[$cacheKey];
+        }
+
         $latest = FormFunnelMetricDaily::query()
             ->forTenant($this->tenantId)
             ->where('form_key', $this->formKey)
+            ->where('date', '>=', $fromDate)
+            ->where('date', '<=', $toDate)
             ->max('form_version');
 
         if (is_numeric($latest) && (int) $latest > 0) {
-            return (int) $latest;
+            return $this->effectiveVersionCache[$cacheKey] = (int) $latest;
         }
 
         $latestField = FormFieldMetricDaily::query()
             ->forTenant($this->tenantId)
             ->where('form_key', $this->formKey)
+            ->where('date', '>=', $fromDate)
+            ->where('date', '<=', $toDate)
             ->max('form_version');
 
-        return is_numeric($latestField) && (int) $latestField > 0 ? (int) $latestField : null;
+        return $this->effectiveVersionCache[$cacheKey] = (is_numeric($latestField) && (int) $latestField > 0 ? (int) $latestField : null);
     }
 
     private function resolveFormKey(string $formClassOrKey): string

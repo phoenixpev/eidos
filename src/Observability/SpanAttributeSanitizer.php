@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Observability;
 
+use Eidos\Forms\Support\KeyDerivation;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 
 final class SpanAttributeSanitizer
@@ -25,6 +26,10 @@ final class SpanAttributeSanitizer
         'ssn',
         'card',
         'address',
+        'ip',
+        'bearer',
+        'credential',
+        'signature',
     ];
 
     /**
@@ -80,7 +85,8 @@ final class SpanAttributeSanitizer
                     if ($appKey === '') {
                         continue;
                     }
-                    $sanitized[$normalizedKey] = hash_hmac('sha256', $stringValue, $appKey);
+                    $derivedKey = KeyDerivation::deriveKey('fb-otel-tenant-v1', $appKey);
+                    $sanitized[$normalizedKey] = hash_hmac('sha256', $stringValue, $derivedKey);
                 } else {
                     $sanitized[$normalizedKey] = $stringValue;
                 }

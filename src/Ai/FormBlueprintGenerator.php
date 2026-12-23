@@ -40,6 +40,14 @@ final class FormBlueprintGenerator
     ];
 
     /**
+     * @return list<string>
+     */
+    public static function allowedComponents(): array
+    {
+        return array_keys(self::COMPONENT_MAP);
+    }
+
+    /**
      * @param  array<string, mixed>  $validatedBlueprint
      */
     public function generate(array $validatedBlueprint, string $namespace = 'App\\Forms'): string

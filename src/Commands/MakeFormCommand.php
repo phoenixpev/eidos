@@ -19,31 +19,6 @@ use Throwable;
 
 final class MakeFormCommand extends Command
 {
-    /** @var list<string> */
-    private const array ALLOWED_BLUEPRINT_COMPONENTS = [
-        'text',
-        'textarea',
-        'password',
-        'number',
-        'currency',
-        'select',
-        'multi-select',
-        'combobox',
-        'radio-group',
-        'checkbox',
-        'checkbox-group',
-        'toggle',
-        'segmented-control',
-        'tag-input',
-        'date',
-        'time',
-        'datetime',
-        'date-range',
-        'file',
-        'image',
-        'hidden',
-    ];
-
     protected $signature = 'make:form
         {name : The name of the form class}
         {--steps : Generate a multi-step wizard form}
@@ -180,7 +155,7 @@ final class MakeFormCommand extends Command
             : null;
         $validation = $validator->validate(
             blueprint: $rawBlueprint,
-            allowedComponents: self::ALLOWED_BLUEPRINT_COMPONENTS,
+            allowedComponents: FormBlueprintGenerator::allowedComponents(),
             allowedRules: FormBlueprintValidator::DEFAULT_ALLOWED_RULES,
             allowRegex: (bool) $this->option('allow-regex'),
             overrideFormName: $overrideFormName,
@@ -257,7 +232,7 @@ final class MakeFormCommand extends Command
 
         $request = new ScaffoldRequest(
             prompt: $prompt,
-            allowedComponents: self::ALLOWED_BLUEPRINT_COMPONENTS,
+            allowedComponents: FormBlueprintGenerator::allowedComponents(),
             allowedRules: FormBlueprintValidator::DEFAULT_ALLOWED_RULES,
             timeoutSeconds: $timeoutSeconds,
         );
