@@ -71,10 +71,14 @@ import FormModal from './FormModal.vue';
 import FormNode from './FormNode.vue';
 import FormOutlineSidebar from './FormOutlineSidebar.vue';
 import FormPresenceBanner from './FormPresenceBanner.vue';
+import FormQuizResult from './FormQuizResult.vue';
 import FormReceiptView from './FormReceiptView.vue';
 import FormResumeLaterDialog from './FormResumeLaterDialog.vue';
 import FormResumeSupersededBanner from './FormResumeSupersededBanner.vue';
 import FormSpamField from './FormSpamField.vue';
+import FormTimer from './FormTimer.vue';
+import FormTimerPause from './FormTimerPause.vue';
+import FormTimerStart from './FormTimerStart.vue';
 import {
     FORM_SLOTS_KEY,
     FORM_VIEW_MODE_KEY,
@@ -255,6 +259,60 @@ const runtime = useFormBuilder(() => props.schema, {
             case 'resume-superseded':
                 emit('resume-superseded', args[0] as FormBuilderEvents['resume-superseded'][0]);
                 break;
+            case 'payment-status':
+                emit('payment-status', args[0] as FormBuilderEvents['payment-status'][0]);
+                break;
+            case 'capture-state':
+                emit('capture-state', args[0] as FormBuilderEvents['capture-state'][0]);
+                break;
+            case 'capture-error':
+                emit('capture-error', args[0] as FormBuilderEvents['capture-error'][0]);
+                break;
+            case 'annotation-saved':
+                emit('annotation-saved', args[0] as FormBuilderEvents['annotation-saved'][0]);
+                break;
+            case 'upload-status':
+                emit('upload-status', args[0] as FormBuilderEvents['upload-status'][0]);
+                break;
+            case 'exclusive-cleared':
+                emit('exclusive-cleared', args[0] as FormBuilderEvents['exclusive-cleared'][0]);
+                break;
+            case 'capacity-updated':
+                emit('capacity-updated', args[0] as FormBuilderEvents['capacity-updated'][0]);
+                break;
+            case 'capacity-hold-changed':
+                emit(
+                    'capacity-hold-changed',
+                    args[0] as FormBuilderEvents['capacity-hold-changed'][0],
+                );
+                break;
+            case 'quiz-answer-checked':
+                emit(
+                    'quiz-answer-checked',
+                    args[0] as FormBuilderEvents['quiz-answer-checked'][0],
+                );
+                break;
+            case 'quiz-graded':
+                emit('quiz-graded', args[0] as FormBuilderEvents['quiz-graded'][0]);
+                break;
+            case 'timer-started':
+                emit('timer-started', args[0] as FormBuilderEvents['timer-started'][0]);
+                break;
+            case 'timer-warning':
+                emit('timer-warning', args[0] as FormBuilderEvents['timer-warning'][0]);
+                break;
+            case 'timer-extended':
+                emit('timer-extended', args[0] as FormBuilderEvents['timer-extended'][0]);
+                break;
+            case 'timer-paused':
+                emit('timer-paused', args[0] as FormBuilderEvents['timer-paused'][0]);
+                break;
+            case 'timer-resumed':
+                emit('timer-resumed', args[0] as FormBuilderEvents['timer-resumed'][0]);
+                break;
+            case 'timer-expired':
+                emit('timer-expired', args[0] as FormBuilderEvents['timer-expired'][0]);
+                break;
         }
     },
 });
@@ -274,6 +332,43 @@ useFieldSpotlight({
 });
 
 const activeReceipt = computed(() => runtime.receipt.value);
+const primaryTimer = computed(() => runtime.timer?.primaryTimer.value ?? null);
+const timerSpec = computed(() => {
+    const raw = props.schema.timers;
+    if (!raw || !runtime.timer) {
+        return null;
+    }
+    return {
+        startOn: raw.startOn ?? 'render',
+        adjustable: raw.adjustable ?? null,
+        timers: [...runtime.timer.timers.value],
+        baseEndpoint: raw.baseEndpoint ?? raw.endpoint ?? null,
+    };
+});
+const showTimerStartGate = computed<boolean>(() =>
+    Boolean(
+        timerSpec.value &&
+            timerSpec.value.startOn === 'start_button' &&
+            primaryTimer.value?.status === 'pending',
+    ),
+);
+const showPrimaryTimer = computed<boolean>(() =>
+    Boolean(
+        primaryTimer.value &&
+            primaryTimer.value.status !== 'pending' &&
+            primaryTimer.value.status !== 'submitted',
+    ),
+);
+const activeStepTimer = computed(() => {
+    const stepName = runtime.activeStep.value;
+    if (!stepName || !runtime.timer) {
+        return null;
+    }
+    return runtime.timer.getTimer(`step:${stepName}`);
+});
+const showTimerPauseGate = computed<boolean>(() =>
+    Boolean(primaryTimer.value && primaryTimer.value.status === 'paused'),
+);
 const remoteTabUpdate = computed(() => runtime.remoteTabUpdate.value);
 const crossTabInfoIcon = computed(() => mergedRegistry.resolveIcon('info'));
 
@@ -710,7 +805,15 @@ defineExpose({
         @update:open="handleModalOpenChange"
     >
         <div v-if="activeReceipt" :class="rootClasses">
+            <FormQuizResult
+                v-if="activeReceipt.quizResult"
+                :result="activeReceipt.quizResult"
+                :base-heading-level="props.baseHeadingLevel"
+                :auto-focus="true"
+                @retry="handleNewSubmission"
+            />
             <FormReceiptView
+                v-else
                 :receipt="activeReceipt"
                 :context-token="runtime.contextToken.value"
                 @new-submission="handleNewSubmission"
@@ -822,51 +925,106 @@ defineExpose({
 
             <AutosaveBanner />
 
-            <FormErrorSummary />
-
-            <ActionArea
-                v-if="showHeaderActions"
-                :actions="props.schema.actions"
-                :sticky="false"
+            <FormTimerStart
+                v-if="showTimerStartGate && timerSpec"
+                :spec="timerSpec"
+                :pending="runtime.timer?.pendingAction.value"
+                :error="runtime.timer?.error.value"
+                :base-heading-level="props.baseHeadingLevel"
+                @start="(p) => runtime.timer?.start(primaryTimer?.scope ?? 'form', p.adjustMultiplier)"
             />
 
-            <FormWizard v-if="hasSteps" />
-
-            <div v-else :class="gridClasses">
-                <FormNode
-                    v-for="node in props.schema.schema"
-                    :key="node.path || node.name"
-                    :node="node"
+            <template v-else>
+                <FormTimer
+                    v-if="showPrimaryTimer && primaryTimer && runtime.timer"
+                    :timer="primaryTimer"
+                    :remaining-ms="runtime.timer.remainingMs(primaryTimer.scope)"
+                    :extension-prompt-open="runtime.timer.extensionPromptScope.value === primaryTimer.scope"
+                    :pending-action="runtime.timer.pendingAction.value"
+                    :polite-announcement="runtime.timer.politeAnnouncement.value"
+                    :assertive-announcement="runtime.timer.assertiveAnnouncement.value"
+                    @extend="(scope) => runtime.timer?.extend(scope)"
+                    @dismiss-extend="(scope) => runtime.timer?.dismissExtensionPrompt(scope)"
+                    @pause="(scope) => runtime.timer?.pause(scope)"
+                    @resume="(scope) => runtime.timer?.resume(scope)"
                 />
-            </div>
 
-            <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+                <FormTimer
+                    v-if="
+                        activeStepTimer &&
+                        activeStepTimer.status !== 'pending' &&
+                        activeStepTimer.status !== 'submitted' &&
+                        runtime.timer
+                    "
+                    :timer="activeStepTimer"
+                    :remaining-ms="runtime.timer.remainingMs(activeStepTimer.scope)"
+                    :secondary="true"
+                    :extension-prompt-open="runtime.timer.extensionPromptScope.value === activeStepTimer.scope"
+                    :pending-action="runtime.timer.pendingAction.value"
+                    :polite-announcement="runtime.timer.politeAnnouncement.value"
+                    :assertive-announcement="runtime.timer.assertiveAnnouncement.value"
+                    @extend="(scope) => runtime.timer?.extend(scope)"
+                    @dismiss-extend="(scope) => runtime.timer?.dismissExtensionPrompt(scope)"
+                    @pause="(scope) => runtime.timer?.pause(scope)"
+                    @resume="(scope) => runtime.timer?.resume(scope)"
+                />
 
-            <FormSpamField
-                v-if="props.schema.spam"
-                :spam="props.schema.spam"
-                :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
-                :captcha-token="runtime.spamState?.captchaToken ?? ''"
-                @update:honeypot-value="handleHoneypotUpdate"
-                @update:captcha-token="handleCaptchaTokenUpdate"
-            >
-                <template v-if="$slots.captcha" #captcha="captchaScope">
-                    <slot name="captcha" v-bind="captchaScope" />
+                <FormTimerPause
+                    v-if="showTimerPauseGate && primaryTimer"
+                    :timer="primaryTimer"
+                    :pending="runtime.timer?.pendingAction.value"
+                    @pause="(scope) => runtime.timer?.pause(scope)"
+                    @resume="(scope) => runtime.timer?.resume(scope)"
+                />
+
+                <template v-else>
+                    <FormErrorSummary />
+
+                    <ActionArea
+                        v-if="showHeaderActions"
+                        :actions="props.schema.actions"
+                        :sticky="false"
+                    />
+
+                    <FormWizard v-if="hasSteps" />
+
+                    <div v-else :class="gridClasses">
+                        <FormNode
+                            v-for="node in props.schema.schema"
+                            :key="node.path || node.name"
+                            :node="node"
+                        />
+                    </div>
+
+                    <slot v-if="isCustomActions" name="actions" v-bind="slotScope" />
+
+                    <FormSpamField
+                        v-if="props.schema.spam"
+                        :spam="props.schema.spam"
+                        :honeypot-value="runtime.spamState?.honeypotValue ?? ''"
+                        :captcha-token="runtime.spamState?.captchaToken ?? ''"
+                        @update:honeypot-value="handleHoneypotUpdate"
+                        @update:captcha-token="handleCaptchaTokenUpdate"
+                    >
+                        <template v-if="$slots.captcha" #captcha="captchaScope">
+                            <slot name="captcha" v-bind="captchaScope" />
+                        </template>
+                    </FormSpamField>
+
+                    <AsyncFormBotDetection
+                        v-if="runtime.botDetection?.enabled.value"
+                        :bot="runtime.botDetection"
+                    />
+
+                    <ActionArea
+                        v-if="showFooterActions"
+                        :actions="props.schema.actions"
+                        :sticky="actionPosition === 'footer_sticky'"
+                    />
+
+                    <AutosaveStatus />
                 </template>
-            </FormSpamField>
-
-            <AsyncFormBotDetection
-                v-if="runtime.botDetection?.enabled.value"
-                :bot="runtime.botDetection"
-            />
-
-            <ActionArea
-                v-if="showFooterActions"
-                :actions="props.schema.actions"
-                :sticky="actionPosition === 'footer_sticky'"
-            />
-
-            <AutosaveStatus />
+            </template>
         </form>
     </FormModal>
 
@@ -879,7 +1037,15 @@ defineExpose({
         :data-density="effectiveDensity"
         :class="rootClasses"
     >
+        <FormQuizResult
+            v-if="activeReceipt.quizResult"
+            :result="activeReceipt.quizResult"
+            :base-heading-level="props.baseHeadingLevel"
+            :auto-focus="true"
+            @retry="handleNewSubmission"
+        />
         <FormReceiptView
+            v-else
             :receipt="activeReceipt"
             :context-token="runtime.contextToken.value"
             @new-submission="handleNewSubmission"
@@ -1007,7 +1173,60 @@ defineExpose({
             </div>
         </div>
 
-        <template v-if="props.schema.mode === 'bulk_edit'">
+        <FormTimerStart
+            v-if="showTimerStartGate && timerSpec"
+            :spec="timerSpec"
+            :pending="runtime.timer?.pendingAction.value"
+            :error="runtime.timer?.error.value"
+            :base-heading-level="props.baseHeadingLevel"
+            @start="(p) => runtime.timer?.start(primaryTimer?.scope ?? 'form', p.adjustMultiplier)"
+        />
+
+        <template v-else>
+            <FormTimer
+                v-if="showPrimaryTimer && primaryTimer && runtime.timer"
+                :timer="primaryTimer"
+                :remaining-ms="runtime.timer.remainingMs(primaryTimer.scope)"
+                :extension-prompt-open="runtime.timer.extensionPromptScope.value === primaryTimer.scope"
+                :pending-action="runtime.timer.pendingAction.value"
+                :polite-announcement="runtime.timer.politeAnnouncement.value"
+                :assertive-announcement="runtime.timer.assertiveAnnouncement.value"
+                @extend="(scope) => runtime.timer?.extend(scope)"
+                @dismiss-extend="(scope) => runtime.timer?.dismissExtensionPrompt(scope)"
+                @pause="(scope) => runtime.timer?.pause(scope)"
+                @resume="(scope) => runtime.timer?.resume(scope)"
+            />
+
+            <FormTimer
+                v-if="
+                    activeStepTimer &&
+                    activeStepTimer.status !== 'pending' &&
+                    activeStepTimer.status !== 'submitted' &&
+                    runtime.timer
+                "
+                :timer="activeStepTimer"
+                :remaining-ms="runtime.timer.remainingMs(activeStepTimer.scope)"
+                :secondary="true"
+                :extension-prompt-open="runtime.timer.extensionPromptScope.value === activeStepTimer.scope"
+                :pending-action="runtime.timer.pendingAction.value"
+                :polite-announcement="runtime.timer.politeAnnouncement.value"
+                :assertive-announcement="runtime.timer.assertiveAnnouncement.value"
+                @extend="(scope) => runtime.timer?.extend(scope)"
+                @dismiss-extend="(scope) => runtime.timer?.dismissExtensionPrompt(scope)"
+                @pause="(scope) => runtime.timer?.pause(scope)"
+                @resume="(scope) => runtime.timer?.resume(scope)"
+            />
+
+            <FormTimerPause
+                v-if="showTimerPauseGate && primaryTimer"
+                :timer="primaryTimer"
+                :pending="runtime.timer?.pendingAction.value"
+                @pause="(scope) => runtime.timer?.pause(scope)"
+                @resume="(scope) => runtime.timer?.resume(scope)"
+            />
+
+            <template v-else>
+                <template v-if="props.schema.mode === 'bulk_edit'">
             <AutosaveBanner />
 
             <FormErrorSummary />
@@ -1375,6 +1594,8 @@ defineExpose({
                 />
 
                 <AutosaveStatus />
+            </template>
+        </template>
             </template>
         </template>
     </form>

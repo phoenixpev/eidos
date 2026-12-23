@@ -101,6 +101,7 @@ const scopedRegistry: FormBuilderRegistry = {
     layouts: parentRegistry.layouts,
     actions: parentRegistry.actions,
     autosaveDrivers: parentRegistry.autosaveDrivers,
+    mapAdapters: parentRegistry.mapAdapters,
     iconResolver: parentRegistry.iconResolver,
     theme: previewTheme,
     registerComponent: (name, component) => parentRegistry.registerComponent(name, component),
@@ -109,12 +110,14 @@ const scopedRegistry: FormBuilderRegistry = {
     registerLayout: (name, component) => parentRegistry.registerLayout(name, component),
     registerAction: (name, component) => parentRegistry.registerAction(name, component),
     registerAutosaveDriver: (name, driver) => parentRegistry.registerAutosaveDriver(name, driver),
+    registerMapAdapter: (name, adapter) => parentRegistry.registerMapAdapter(name, adapter),
     resolveComponent: (name) => parentRegistry.resolveComponent(name),
     resolveField: (name) => parentRegistry.resolveField(name),
     resolveDisplay: (name) => parentRegistry.resolveDisplay(name),
     resolveLayout: (name) => parentRegistry.resolveLayout(name),
     resolveAction: (name) => parentRegistry.resolveAction(name),
     resolveAutosaveDriver: (name) => parentRegistry.resolveAutosaveDriver(name),
+    resolveMapAdapter: (name) => parentRegistry.resolveMapAdapter(name),
     resolveIcon: (name) => parentRegistry.resolveIcon(name),
 };
 

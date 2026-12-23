@@ -214,6 +214,66 @@ const cropModalComponent = computed(() => registry.resolveComponent('image-crop-
 const cropModalOpen = shallowRef(false);
 const pendingCropFile = shallowRef<File | null>(null);
 
+const resumableComponent = computed(() => registry.resolveComponent('resumable-uploader') ?? null);
+const resumableConfig = computed<Record<string, unknown> | null>(() => {
+    const raw = props.field.resumable ?? props.field.props.resumable;
+    return raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : raw === true
+          ? {}
+          : null;
+});
+
+const annotatorComponent = computed(() => registry.resolveComponent('image-annotator') ?? null);
+const annotationConfig = computed<Record<string, unknown> | null>(() => {
+    const raw = props.field.annotation ?? props.field.props.annotatable;
+    return raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : raw === true
+          ? {}
+          : null;
+});
+const annotatorOpen = shallowRef(false);
+const annotatingItem = shallowRef<UploadedFilePayload | null>(null);
+
+function canAnnotateItem(item: UploadedFilePayload): boolean {
+    if (!annotationConfig.value || !annotatorComponent.value || isControlDisabled.value) {
+        return false;
+    }
+    if (!item.status) {
+        return true;
+    }
+    return item.status === 'clean';
+}
+
+function openAnnotator(item: UploadedFilePayload): void {
+    if (!canAnnotateItem(item)) {
+        return;
+    }
+    annotatingItem.value = item;
+    annotatorOpen.value = true;
+}
+
+function handleAnnotationSaved(payload: { layer?: unknown; layerHash?: string | null }): void {
+    const target = annotatingItem.value;
+    if (target) {
+        runtime?.emitEvent?.('annotation-saved', {
+            path: uploadFieldPath.value,
+            token: target.token,
+            layerHash: payload?.layerHash ?? null,
+        });
+    }
+    annotatorOpen.value = false;
+    annotatingItem.value = null;
+}
+
+function handleAnnotatorOpenChange(nextOpen: boolean): void {
+    annotatorOpen.value = nextOpen;
+    if (!nextOpen) {
+        annotatingItem.value = null;
+    }
+}
+
 const isDragging = shallowRef(false);
 const uploadError = shallowRef<string | null>(null);
 const pendingUploads = ref<PendingImage[]>([]);
@@ -868,12 +928,37 @@ async function uploadSingleFile(
             formData.append('contextToken', token);
         }
 
-        return await formFetch<UploadedFilePayload>(uploadEndpoint.value, {
+        const shouldFetchClearance =
+            runtime?.botDetection?.enabled.value === true &&
+            runtime.botDetection.endpointMode('uploads') === 'clearance';
+        let botClearance: string | null = null;
+        if (shouldFetchClearance) {
+            botClearance = runtime?.getBotClearance
+                ? await runtime.getBotClearance('uploads')
+                : await runtime!.botDetection!.getClearance();
+            if (isUnmounted || controller.signal.aborted) {
+                return null;
+            }
+        }
+
+        const result = await formFetch<UploadedFilePayload>(uploadEndpoint.value, {
             method: 'POST',
             contextToken: token,
+            botClearance,
             body: formData,
             signal: controller.signal,
         });
+
+        if (result?.token) {
+            runtime?.emitEvent?.('upload-status', {
+                path: uploadFieldPath.value,
+                token: result.token,
+                status: result.status ?? 'uploaded',
+                progress: 100,
+            });
+        }
+
+        return result;
     } catch (err) {
         if (isAbortError(err)) {
             return null;
@@ -1731,6 +1816,16 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                                             </button>
                                         </div>
                                         <button
+                                            v-if="canAnnotateItem(entry.item)"
+                                            type="button"
+                                            data-slot="annotate-button"
+                                            :aria-label="`Annotate ${entry.item.name}`"
+                                            class="fb-touch-target text-fb-primary hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center justify-center rounded-sm px-1.5 py-0.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2"
+                                            @click="openAnnotator(entry.item)"
+                                        >
+                                            Annotate
+                                        </button>
+                                        <button
                                             v-if="!hasStatusRemoveAction(entry.itemState)"
                                             type="button"
                                             :aria-label="`Remove ${entry.item.name}`"
@@ -1839,6 +1934,16 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                                         </button>
                                     </div>
                                     <button
+                                        v-if="canAnnotateItem(item)"
+                                        type="button"
+                                        data-slot="annotate-button"
+                                        :aria-label="`Annotate ${item.name}`"
+                                        class="fb-touch-target text-fb-primary hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center justify-center rounded-sm px-1.5 py-0.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2"
+                                        @click="openAnnotator(item)"
+                                    >
+                                        Annotate
+                                    </button>
+                                    <button
                                         type="button"
                                         :aria-label="`Remove ${item.name}`"
                                         class="fb-touch-target text-fb-muted hover:text-fb-danger focus-visible:ring-fb-danger ms-auto inline-flex items-center justify-center rounded-sm p-1 focus-visible:outline-none focus-visible:ring-2"
@@ -1863,6 +1968,47 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                 >
                     {{ uploadError }}
                 </div>
+
+                <slot
+                    v-if="resumableConfig"
+                    name="resumable"
+                    :field="field"
+                    :config="resumableConfig"
+                    :upload-endpoint="uploadEndpoint"
+                    :context-token="runtime?.contextToken.value ?? ''"
+                    :disabled="isControlDisabled"
+                >
+                    <component
+                        :is="resumableComponent"
+                        v-if="resumableComponent"
+                        :field="field"
+                        :config="resumableConfig"
+                        :upload-endpoint="uploadEndpoint"
+                        :context-token="runtime?.contextToken.value ?? ''"
+                        :disabled="isControlDisabled"
+                    />
+                </slot>
+
+                <slot
+                    v-if="annotationConfig"
+                    name="annotator"
+                    :field="field"
+                    :config="annotationConfig"
+                    :item="annotatingItem"
+                    :open="annotatorOpen"
+                    :on-save="handleAnnotationSaved"
+                    :on-open-change="handleAnnotatorOpenChange"
+                >
+                    <component
+                        :is="annotatorComponent"
+                        v-if="annotatorComponent && annotatingItem"
+                        :open="annotatorOpen"
+                        :image-url="safePreviewUrl(annotatingItem) ?? ''"
+                        :config="annotationConfig"
+                        @update:open="handleAnnotatorOpenChange"
+                        @save="handleAnnotationSaved"
+                    />
+                </slot>
 
                 <component
                     :is="cropModalComponent"

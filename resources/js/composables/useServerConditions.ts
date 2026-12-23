@@ -24,7 +24,7 @@ import {
     resolveFieldPath,
     setByPathMutable,
 } from '../engine/path';
-import type { RepeaterRowScope } from '../types';
+import type { RepeaterRowScope, SchemaVariables } from '../types';
 
 export type ServerConditionPending = 'keep_last' | 'assume_true' | 'assume_false';
 
@@ -64,6 +64,7 @@ export interface ServerConditionDebugEntry {
 export interface UseServerConditionsOptions {
     specs: MaybeRefOrGetter<Record<string, ServerConditionSpec>>;
     state: MaybeRefOrGetter<Record<string, unknown>>;
+    variables?: MaybeRefOrGetter<SchemaVariables | null | undefined>;
     endpoint: MaybeRefOrGetter<string | null>;
     contextToken: MaybeRefOrGetter<string>;
     debounceMs?: MaybeRefOrGetter<number>;
@@ -355,8 +356,24 @@ export function useServerConditions(options: UseServerConditionsOptions) {
         const rowScope = scope ? parseRowScope(scope, state) : null;
         const values: Record<string, unknown> = {};
 
+        const runtimeVars = options.variables ? toValue(options.variables) : null;
+        const runtimeDeps: Record<string, unknown> = {};
+
         for (const dep of spec.dependsOn) {
-            if (!dep || dep.startsWith('$context.') || dep.startsWith('$user.')) {
+            if (!dep) {
+                continue;
+            }
+            if (dep.startsWith('$context.') || dep.startsWith('$user.')) {
+                if (runtimeVars) {
+                    const isCtx = dep.startsWith('$context.');
+                    const subPath = dep.slice(isCtx ? '$context.'.length : '$user.'.length);
+                    const root = isCtx ? runtimeVars.context : runtimeVars.user;
+                    const varVal =
+                        root && isPlainObject(root)
+                            ? getByPath(root as Record<string, unknown>, subPath)
+                            : undefined;
+                    runtimeDeps[dep] = cloneValue(varVal);
+                }
                 continue;
             }
             const value = readEffectiveValue(state, dep, rowScope);
@@ -372,7 +389,10 @@ export function useServerConditions(options: UseServerConditionsOptions) {
             }
         }
 
-        const serializedDeps = canonicalSerialize(values);
+        const serializedDeps =
+            Object.keys(runtimeDeps).length > 0
+                ? canonicalSerialize({ values, vars: runtimeDeps })
+                : canonicalSerialize(values);
         const cacheKey = JSON.stringify([flagKey, serializedDeps]);
 
         return {

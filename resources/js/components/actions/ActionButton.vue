@@ -82,9 +82,14 @@ const isVisible = computed<boolean>(() => {
     ) {
         return false;
     }
-    const evalCtx = isV2Engine.value ? runtime?.evaluationContext?.(rowScope) : undefined;
-    if (evalCtx && action.conditions.visible) {
-        return evaluateCondition(action.conditions.visible, evalCtx);
+    if (isV2Engine.value && action.conditions.visible) {
+        if (runtime?.conditions) {
+            return runtime.conditions.evaluate(action.conditions.visible, true, rowScope);
+        }
+        const evalCtx = runtime?.evaluationContext?.(rowScope);
+        if (evalCtx) {
+            return evaluateCondition(action.conditions.visible, evalCtx);
+        }
     }
     return evaluateCondition(
         action.conditions.visible,
@@ -147,9 +152,14 @@ const effectiveDisabled = computed<boolean>(() => {
     if (isStepBoundaryDisabled.value) {
         return true;
     }
-    const evalCtx = isV2Engine.value ? runtime?.evaluationContext?.(rowScope) : undefined;
-    if (evalCtx && action.conditions.disabled) {
-        return evaluateCondition(action.conditions.disabled, evalCtx);
+    if (isV2Engine.value && action.conditions.disabled) {
+        if (runtime?.conditions) {
+            return runtime.conditions.evaluate(action.conditions.disabled, false, rowScope);
+        }
+        const evalCtx = runtime?.evaluationContext?.(rowScope);
+        if (evalCtx) {
+            return evaluateCondition(action.conditions.disabled, evalCtx);
+        }
     }
     return evaluateCondition(
         action.conditions.disabled,

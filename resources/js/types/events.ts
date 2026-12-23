@@ -1,5 +1,11 @@
 import type { BotClientStatus, BotFormErrorCode } from './bot-detection';
+import type {
+    CapacityHoldChangedEventPayload,
+    CapacityUpdatedEventPayload,
+    ExclusiveClearedEventPayload,
+} from './choice';
 import type { FieldRemaskedEventPayload, FieldRevealedEventPayload } from './privacy';
+import type { QuizCheckResult, QuizGradedEventPayload } from './quiz';
 import type { AutosaveStatusState, CrossTabMessage } from './runtime';
 import type {
     DraftRecord,
@@ -9,6 +15,14 @@ import type {
     ReviewCommentItem,
     ReviewCommentStatus,
 } from './schema';
+import type {
+    TimerExpiredEventPayload,
+    TimerExtendedEventPayload,
+    TimerPausedEventPayload,
+    TimerResumedEventPayload,
+    TimerStartedEventPayload,
+    TimerWarningEventPayload,
+} from './timer';
 
 export interface FormBuilderEvents {
     'field-change': [payload: { path: string; value: unknown; previousValue: unknown }];
@@ -84,6 +98,32 @@ export interface FormBuilderEvents {
     'engine-mismatch': [payload: { formId: string; expectedVersion: number; schemaVersion: number }];
     'resume-link-sent': [payload: { formId: string; maskedEmail: string; expiresAt: string }];
     'resume-superseded': [payload: { formId: string }];
+    'payment-status': [
+        payload: {
+            path: string;
+            status: string;
+            paymentId?: string | null;
+            amount?: number | null;
+            currency?: string | null;
+        },
+    ];
+    'capture-state': [payload: { path: string; state: string }];
+    'capture-error': [payload: { path: string; error: string; code?: string | null }];
+    'annotation-saved': [payload: { path: string; token: string; layerHash?: string | null }];
+    'upload-status': [
+        payload: { path: string; token: string; status: string; progress?: number },
+    ];
+    'exclusive-cleared': [payload: ExclusiveClearedEventPayload];
+    'capacity-updated': [payload: CapacityUpdatedEventPayload];
+    'capacity-hold-changed': [payload: CapacityHoldChangedEventPayload];
+    'quiz-answer-checked': [payload: QuizCheckResult];
+    'quiz-graded': [payload: QuizGradedEventPayload];
+    'timer-started': [payload: TimerStartedEventPayload];
+    'timer-warning': [payload: TimerWarningEventPayload];
+    'timer-extended': [payload: TimerExtendedEventPayload];
+    'timer-paused': [payload: TimerPausedEventPayload];
+    'timer-resumed': [payload: TimerResumedEventPayload];
+    'timer-expired': [payload: TimerExpiredEventPayload];
 }
 
 export type FormBuilderEventName = keyof FormBuilderEvents;

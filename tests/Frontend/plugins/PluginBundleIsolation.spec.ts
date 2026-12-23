@@ -41,6 +41,16 @@ const EXPECTED_PLUGIN_KEYS = [
     'rich-text',
     'markdown',
     'signature',
+    'phone',
+    'address-search',
+    'location',
+    'payment',
+    'code',
+    'recurrence',
+    'camera-capture',
+    'audio-recorder',
+    'video-recorder',
+    'image-annotator',
 ] as const;
 
 const STATIC_PLUGIN_IMPORT_RE =
@@ -187,6 +197,15 @@ describe('plugin barrel & subpath exports', () => {
             'matrix',
             'signature',
             'cropper',
+            'phone',
+            'address',
+            'location',
+            'payment-stripe',
+            'code-editor',
+            'recurrence',
+            'resumable',
+            'media-capture',
+            'annotator',
         ]) {
             const idx = vitestConfig.indexOf(`'@eidos/laravel-forms/plugins/${subpath}':`);
             expect(idx).toBeGreaterThan(-1);
@@ -226,6 +245,15 @@ describe('plugin barrel & subpath exports', () => {
             ['./plugins/matrix', 'matrix'],
             ['./plugins/signature', 'signature'],
             ['./plugins/cropper', 'cropper'],
+            ['./plugins/phone', 'phone'],
+            ['./plugins/address', 'address'],
+            ['./plugins/location', 'location'],
+            ['./plugins/payment-stripe', 'payment-stripe'],
+            ['./plugins/code-editor', 'code-editor'],
+            ['./plugins/recurrence', 'recurrence'],
+            ['./plugins/resumable', 'resumable'],
+            ['./plugins/media-capture', 'media-capture'],
+            ['./plugins/annotator', 'annotator'],
         ];
 
         for (const [subpath, fileStem] of expectedSubpaths) {

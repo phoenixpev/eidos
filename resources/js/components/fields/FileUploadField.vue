@@ -11,7 +11,7 @@ import {
     watchPostEffect,
     type EffectScope,
 } from 'vue';
-import { useOptionalFormRuntime } from '../../composables/context';
+import { useFormBuilderRegistry, useOptionalFormRuntime } from '../../composables/context';
 import {
     DEFAULT_POLL_INITIAL_MS,
     DEFAULT_POLL_MAX_MS,
@@ -185,6 +185,16 @@ const emit = defineEmits<{
 }>();
 
 const runtime = useOptionalFormRuntime();
+const registry = useFormBuilderRegistry();
+const resumableComponent = computed(() => registry.resolveComponent('resumable-uploader') ?? null);
+const resumableConfig = computed<Record<string, unknown> | null>(() => {
+    const raw = props.field.resumable ?? props.field.props.resumable;
+    return raw && typeof raw === 'object' && !Array.isArray(raw)
+        ? (raw as Record<string, unknown>)
+        : raw === true
+          ? {}
+          : null;
+});
 const isNativeOff = computed(() => runtime?.schema.value.validation?.validationMode === 'off');
 const nativeRequired = computed<boolean | undefined>(() =>
     isNativeOff.value
@@ -729,12 +739,35 @@ async function uploadSingleFile(
             formData.append('contextToken', token);
         }
 
+        const shouldFetchClearance =
+            runtime?.botDetection?.enabled.value === true &&
+            runtime.botDetection.endpointMode('uploads') === 'clearance';
+        let botClearance: string | null = null;
+        if (shouldFetchClearance) {
+            botClearance = runtime?.getBotClearance
+                ? await runtime.getBotClearance('uploads')
+                : await runtime!.botDetection!.getClearance();
+            if (isUnmounted || controller.signal.aborted) {
+                return null;
+            }
+        }
+
         const result = await formFetch<UploadedFilePayload>(uploadEndpoint.value, {
             method: 'POST',
             contextToken: token,
+            botClearance,
             body: formData,
             signal: controller.signal,
         });
+
+        if (result?.token) {
+            runtime?.emitEvent?.('upload-status', {
+                path: uploadFieldPath.value,
+                token: result.token,
+                status: result.status ?? 'uploaded',
+                progress: 100,
+            });
+        }
 
         return result;
     } catch (err) {
@@ -1186,6 +1219,26 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                 >
                     {{ uploadError }}
                 </div>
+
+                <slot
+                    v-if="resumableConfig"
+                    name="resumable"
+                    :field="field"
+                    :config="resumableConfig"
+                    :upload-endpoint="uploadEndpoint"
+                    :context-token="runtime?.contextToken.value ?? ''"
+                    :disabled="isControlDisabled"
+                >
+                    <component
+                        :is="resumableComponent"
+                        v-if="resumableComponent"
+                        :field="field"
+                        :config="resumableConfig"
+                        :upload-endpoint="uploadEndpoint"
+                        :context-token="runtime?.contextToken.value ?? ''"
+                        :disabled="isControlDisabled"
+                    />
+                </slot>
 
                 <template v-if="scanningEnabled">
                     <ul v-if="pendingUploads.length > 0" class="space-y-1.5">

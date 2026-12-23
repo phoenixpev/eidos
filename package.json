@@ -60,6 +60,51 @@
             "types": "./dist/plugins/cropper.d.ts",
             "import": "./dist/plugins/cropper.js",
             "require": "./dist/plugins/cropper.cjs"
+        },
+        "./plugins/phone": {
+            "types": "./dist/plugins/phone.d.ts",
+            "import": "./dist/plugins/phone.js",
+            "require": "./dist/plugins/phone.cjs"
+        },
+        "./plugins/address": {
+            "types": "./dist/plugins/address.d.ts",
+            "import": "./dist/plugins/address.js",
+            "require": "./dist/plugins/address.cjs"
+        },
+        "./plugins/location": {
+            "types": "./dist/plugins/location.d.ts",
+            "import": "./dist/plugins/location.js",
+            "require": "./dist/plugins/location.cjs"
+        },
+        "./plugins/payment-stripe": {
+            "types": "./dist/plugins/payment-stripe.d.ts",
+            "import": "./dist/plugins/payment-stripe.js",
+            "require": "./dist/plugins/payment-stripe.cjs"
+        },
+        "./plugins/code-editor": {
+            "types": "./dist/plugins/code-editor.d.ts",
+            "import": "./dist/plugins/code-editor.js",
+            "require": "./dist/plugins/code-editor.cjs"
+        },
+        "./plugins/recurrence": {
+            "types": "./dist/plugins/recurrence.d.ts",
+            "import": "./dist/plugins/recurrence.js",
+            "require": "./dist/plugins/recurrence.cjs"
+        },
+        "./plugins/resumable": {
+            "types": "./dist/plugins/resumable.d.ts",
+            "import": "./dist/plugins/resumable.js",
+            "require": "./dist/plugins/resumable.cjs"
+        },
+        "./plugins/media-capture": {
+            "types": "./dist/plugins/media-capture.d.ts",
+            "import": "./dist/plugins/media-capture.js",
+            "require": "./dist/plugins/media-capture.cjs"
+        },
+        "./plugins/annotator": {
+            "types": "./dist/plugins/annotator.d.ts",
+            "import": "./dist/plugins/annotator.js",
+            "require": "./dist/plugins/annotator.cjs"
         }
     },
     "scripts": {
@@ -90,6 +135,36 @@
             "optional": true
         },
         "@tanstack/vue-virtual": {
+            "optional": true
+        },
+        "libphonenumber-js": {
+            "optional": true
+        },
+        "leaflet": {
+            "optional": true
+        },
+        "maplibre-gl": {
+            "optional": true
+        },
+        "@stripe/stripe-js": {
+            "optional": true
+        },
+        "codemirror": {
+            "optional": true
+        },
+        "@codemirror/state": {
+            "optional": true
+        },
+        "@codemirror/view": {
+            "optional": true
+        },
+        "@codemirror/lint": {
+            "optional": true
+        },
+        "rrule": {
+            "optional": true
+        },
+        "tus-js-client": {
             "optional": true
         }
     },

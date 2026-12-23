@@ -447,6 +447,7 @@ export type PaymentIntentResponse =
     | {
           required?: true;
           paymentId: string;
+          intentId?: string;
           clientSecret: string;
           amount: number;
           currency: string;
