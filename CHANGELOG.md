@@ -4,6 +4,27 @@ All notable changes to `eidos/laravel-forms` and `@eidos/laravel-forms` are docu
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Wave 4F performance indexes (`add_wave4f_performance_indexes.php.stub`):** Added additive reversible migration stub (demo `2026_12_23_000051_add_wave4f_performance_indexes.php`; `56` total package stubs under `--tag=form-builder-migrations`) creating indexes `fb_ss_status_notified_idx` on `form_signing_signers(status, notified_at)`, `fb_ai_runs_created_at_idx` on `form_ai_runs(created_at)`, and `fb_idem_token_tenant_form_idx` on `form_idempotency_records(token_id, tenant_id, form_key)`.
+- **Polish regression tests:** Added `PostV04PolishTest` and extended `MigrationParityWave4FTest` (`56` stubs, including `000051` index parity and SQLite `up()`/`down()`/`re-up()` reversibility).
+
+### Changed
+
+- **Tenant-prefixed promoted uploads:** Scoped promoted tenant upload directories with `TenantContext::pathSegment($tenantId)` (`t_{sha256_24}`) in `TempUploadStore::promote()` and `DefaultStorageMediaAdapter::store()` without double-appending when the segment is already present; non-tenant paths remain unchanged.
+
+### Fixed
+
+- **Disabled/readonly upload contrast (WCAG 2.2 AA):** Removed outer `opacity-60` on disabled and readonly containers in `FileUploadField.vue` and `ImageUploadField.vue` (including avatar mode) and scoped dimming to disabled buttons and decorative icons so helper metadata keeps full-opacity contrast (`7.04:1` in light and dark themes).
+- **Deferred submission & embed cleanups:** Passed `$decoded` to `UndoSendCoordinator::claimLinkedSubmissionForProcessing()` in `ProcessDeferredSubmissionJob` and removed unused `EmbedController::EMBED_OWNER_KEY_ATTRIBUTE`.
+
+### Security, CI & Dependencies
+
+- **Real axe-core WCAG 2.2 AA audits:** Installed `@axe-core/playwright` (`^4.0.0`) in root `devDependencies` (retaining `optional: true` in `peerDependenciesMeta` for package consumers) so `e2e/a11y/` (`12/12` Playground and focus/motion specs green) and the `a11y-playground` CI job execute real WCAG 2.2 AA axe-core audits.
+- **GitHub Actions hardening (`.github/workflows/ci.yml`):** Pinned all `39` `uses:` workflow references to commit SHAs, added `pnpm --dir demo audit` to the `demo` job, and updated `a11y-playground` job metadata for installed `@axe-core/playwright`.
+
 ## [0.4.0] - 2026-12-23
 
 ### Added
