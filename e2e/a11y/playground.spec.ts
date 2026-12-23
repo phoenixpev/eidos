@@ -108,9 +108,10 @@ test.describe('Field Playground accessibility matrix', () => {
                     .getByRole('button', { name: new RegExp(`^${scenario.expectedDensity}$`, 'i') }),
             ).toHaveAttribute('aria-pressed', 'true');
 
-            await runAxeAudit(page, testInfo, {
+            const audit = await runAxeAudit(page, testInfo, {
                 include: ['[data-slot="field-playground"]'],
             });
+            expect(audit.ran).toBe(true);
         });
     }
 });

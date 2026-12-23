@@ -6,10 +6,13 @@ use Carbon\CarbonImmutable;
 use Eidos\Forms\Documents\DocumentGenerator;
 use Eidos\Forms\Documents\DocumentTemplate;
 use Eidos\Forms\Fields\ImageUpload;
+use Eidos\Forms\Fields\TextInput;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
+use Eidos\Forms\Jobs\ProcessDeferredSubmissionJob;
 use Eidos\Forms\Models\FormSubmission;
+use Eidos\Forms\Persistence\DeferredSubmissionStore;
 use Eidos\Forms\Persistence\FormTransactionManager;
 use Eidos\Forms\Persistence\Media\DefaultStorageMediaAdapter;
 use Eidos\Forms\Persistence\Media\MediaUploadMeta;
@@ -17,6 +20,8 @@ use Eidos\Forms\Persistence\TempUploadStore;
 use Eidos\Forms\Submissions\SubmissionExporter;
 use Eidos\Forms\Support\TenantContext;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 
@@ -49,12 +54,43 @@ final class W4FPostV04PolishForm extends AbstractForm
     }
 }
 
+final class W4FPolishUndoFallbackForm extends AbstractForm
+{
+    public static int $handleCalls = 0;
+
+    public function id(): string
+    {
+        return 'w4f-post-v04-polish-undo-form';
+    }
+
+    public function configure(FormConfig $config): void
+    {
+        $config->endpoint('/__w4f-post-v04-polish-undo-form', 'POST');
+    }
+
+    public function schema(): array
+    {
+        return [
+            TextInput::make('title')->label('Title'),
+        ];
+    }
+
+    public function handle(mixed $data): mixed
+    {
+        self::$handleCalls++;
+
+        return $data;
+    }
+}
+
 beforeEach(function (): void {
     Storage::fake('local');
     config()->set('form-builder.uploads.disk', 'local');
     config()->set('form-builder.uploads.temp_disk', 'local');
     config()->set('form-builder.uploads.temp_directory', 'form-builder/tmp');
+    W4FPolishUndoFallbackForm::$handleCalls = 0;
     app(FormBuilderRegistry::class)->register(W4FPostV04PolishForm::class);
+    app(FormBuilderRegistry::class)->register(W4FPolishUndoFallbackForm::class);
 });
 
 /**
@@ -488,4 +524,121 @@ it('generates temporary URLs for matching promoted tenant-prefixed paths and sup
     );
     expect(w4fPolishReadExportedAvatarCell('exports/mixed-tenant-segments.csv'))->toBe('mixed.png')
         ->and($requestedPaths)->toBe([]);
+});
+
+it('rejects path traversal and null bytes in TempUploadStore::promote() and normalizes slash-only directories to uploads', function (): void {
+    $alphaSegment = TenantContext::pathSegment('tenant-alpha');
+    expect($alphaSegment)->toBeString()->toStartWith('t_');
+    if (! is_string($alphaSegment)) {
+        throw new RuntimeException('Expected tenant path segment for tenant-alpha.');
+    }
+
+    $rejectedDirectories = [
+        'uploads/../other',
+        'uploads/'.$alphaSegment.'/../../other',
+        "uploads/\0bad",
+        'uploads\\..\\other',
+    ];
+
+    foreach ($rejectedDirectories as $directory) {
+        expect(static fn () => w4fPolishPromoteUpload(directory: $directory, tenantId: 'tenant-alpha'))
+            ->toThrow(InvalidArgumentException::class);
+    }
+
+    foreach (['uploads/../other', "uploads/\0bad", 'uploads\\..\\other'] as $directory) {
+        expect(static fn () => w4fPolishPromoteUpload(directory: $directory, tenantId: null))
+            ->toThrow(InvalidArgumentException::class);
+    }
+
+    expect(Storage::disk('local')->allFiles('uploads'))->toBe([])
+        ->and(Storage::disk('local')->allFiles('other'))->toBe([]);
+
+    // Slash-only directories must normalize to uploads[/t_<hash>]/<uuid>.png rather than form-builder/tmp/...
+    foreach (['/', '///'] as $slashDir) {
+        $globalPath = w4fPolishPromoteUpload(directory: $slashDir, tenantId: null);
+        expect($globalPath)->toMatch('#^uploads/[0-9a-f-]{36}\.png$#')
+            ->and($globalPath)->not->toStartWith('form-builder/tmp/')
+            ->and($globalPath)->not->toContain('t_')
+            ->and(Storage::disk('local')->exists($globalPath))->toBeTrue();
+
+        $tenantPath = w4fPolishPromoteUpload(directory: $slashDir, tenantId: 'tenant-alpha');
+        expect($tenantPath)->toMatch('#^uploads/'.preg_quote($alphaSegment, '#').'/[0-9a-f-]{36}\.png$#')
+            ->and($tenantPath)->not->toStartWith('form-builder/tmp/')
+            ->and(Storage::disk('local')->exists($tenantPath))->toBeTrue();
+    }
+});
+
+it('aborts ProcessDeferredSubmissionJob when the linked form_submissions row is cancelled with null idempotency_key via deferred payload undo-send fallback', function (): void {
+    Log::spy();
+    W4FPolishUndoFallbackForm::$handleCalls = 0;
+
+    $store = app(DeferredSubmissionStore::class);
+    $created = $store->createOrFind(
+        tenantId: null,
+        formKey: 'w4f-post-v04-polish-undo-form',
+        formClass: W4FPolishUndoFallbackForm::class,
+        formVersion: 1,
+        ownerKey: 'user:1',
+        actorType: null,
+        actorId: null,
+        subjectType: null,
+        subjectId: null,
+        actionName: null,
+        idempotencyKey: 'idem-undo-fallback-001',
+        status: 'queued',
+        queueConnection: null,
+        queueName: null,
+        scheduledFor: null,
+        maxAttempts: 2,
+        envelope: [
+            'validated' => ['title' => 'Cancelled send'],
+            'persistable' => ['title' => 'Cancelled send'],
+            'undoSend' => true,
+            'undoSendSeconds' => 10,
+        ],
+    );
+
+    $deferredId = DeferredSubmissionStore::stringProperty($created['row'], 'id');
+    expect($deferredId)->toBeString()->not->toBe('');
+    if (! is_string($deferredId) || $deferredId === '') {
+        throw new RuntimeException('Expected deferred submission ID.');
+    }
+
+    /** @var FormSubmission $submission */
+    $submission = FormSubmission::query()->create([
+        'tenant_id' => null,
+        'reference' => 'W4PL-UNDO1',
+        'form_key' => 'w4f-post-v04-polish-undo-form',
+        'form_class' => W4FPolishUndoFallbackForm::class,
+        'form_version' => 1,
+        'schema_hash' => str_repeat('b', 64),
+        'status' => 'submitted',
+        'processing_status' => 'cancelled',
+        'payload' => null,
+        'idempotency_key' => null,
+        'meta' => ['deferred_submission_id' => $deferredId],
+        'submitted_at' => CarbonImmutable::parse('2026-12-23 12:00:00 UTC'),
+    ]);
+
+    (new ProcessDeferredSubmissionJob($deferredId, null))->handle();
+
+    expect(W4FPolishUndoFallbackForm::$handleCalls)->toBe(0);
+
+    $freshDeferred = DB::table('form_deferred_submissions')->where('id', $deferredId)->first();
+    expect($freshDeferred)->not->toBeNull()
+        ->and($freshDeferred?->status)->toBe('processing')
+        ->and($freshDeferred?->completed_at)->toBeNull()
+        ->and($freshDeferred?->failed_at)->toBeNull()
+        ->and($freshDeferred?->error_message)->toBeNull();
+
+    $freshSubmission = DB::table('form_submissions')->where('id', $submission->id)->first();
+    expect($freshSubmission)->not->toBeNull()
+        ->and($freshSubmission?->processing_status)->toBe('cancelled')
+        ->and($freshSubmission?->idempotency_key)->toBeNull();
+
+    Log::shouldHaveReceived('warning')->withArgs(static function (string $message, array $context) use ($deferredId): bool {
+        return $message === 'Deferred submission aborted because linked form submission was cancelled.'
+            && ($context['submission_id'] ?? null) === $deferredId
+            && ($context['reason_code'] ?? null) === 'cancelled';
+    });
 });
