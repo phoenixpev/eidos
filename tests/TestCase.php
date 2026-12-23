@@ -166,6 +166,28 @@ abstract class TestCase extends OrchestraTestCase
         $idempotencyRecordsMigration = require __DIR__.'/../database/migrations/create_form_idempotency_records_table.php.stub';
         $idempotencyRecordsMigration->up();
 
+        // Wave 4E migrations in strict FK order (000031 capacity_pools BEFORE 000032 capacity_claims).
+        $uploadSessionsMigration = require __DIR__.'/../database/migrations/create_form_upload_sessions_table.php.stub';
+        $uploadSessionsMigration->up();
+
+        $capacityPoolsMigration = require __DIR__.'/../database/migrations/create_form_capacity_pools_table.php.stub';
+        $capacityPoolsMigration->up();
+
+        $capacityClaimsMigration = require __DIR__.'/../database/migrations/create_form_capacity_claims_table.php.stub';
+        $capacityClaimsMigration->up();
+
+        $quizAttemptsMigration = require __DIR__.'/../database/migrations/create_form_quiz_attempts_table.php.stub';
+        $quizAttemptsMigration->up();
+
+        $timedSessionsMigration = require __DIR__.'/../database/migrations/create_form_timed_sessions_table.php.stub';
+        $timedSessionsMigration->up();
+
+        $paymentsMigration = require __DIR__.'/../database/migrations/create_form_payments_table.php.stub';
+        $paymentsMigration->up();
+
+        $paymentEventsMigration = require __DIR__.'/../database/migrations/create_form_payment_events_table.php.stub';
+        $paymentEventsMigration->up();
+
         $this->createFixtureTables();
     }
 

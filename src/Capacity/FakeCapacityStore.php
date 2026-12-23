@@ -265,6 +265,58 @@ final class FakeCapacityStore implements CapacityStoreContract
         }
     }
 
+    public function releaseByHoldToken(string $holdToken, string $expectedClaimantRef, string $reason = 'released'): bool
+    {
+        foreach ($this->claims as $id => $claim) {
+            if (
+                $claim['status'] === 'held'
+                && $claim['holdToken'] !== null
+                && hash_equals($claim['holdToken'], $holdToken)
+                && hash_equals($claim['claimantRef'], $expectedClaimantRef)
+            ) {
+                $this->release($id, $reason);
+
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function releaseByClaimantRef(string $claimantRef, string $reason = 'manual', ?string $tenantId = null): int
+    {
+        $released = 0;
+        foreach ($this->claims as $id => $claim) {
+            if ($claim['status'] === 'released' || $claim['claimantRef'] !== $claimantRef) {
+                continue;
+            }
+            if ($tenantId !== null && $claim['pool']->tenantId !== $tenantId) {
+                continue;
+            }
+            $this->release($id, $reason);
+            $released++;
+        }
+
+        return $released;
+    }
+
+    public function releaseBySubmissionId(string $submissionId, string $reason = 'rejected', ?string $tenantId = null): int
+    {
+        $released = 0;
+        foreach ($this->claims as $id => $claim) {
+            if ($claim['status'] === 'released' || $claim['submissionId'] !== $submissionId) {
+                continue;
+            }
+            if ($tenantId !== null && $claim['pool']->tenantId !== $tenantId) {
+                continue;
+            }
+            $this->release($id, $reason);
+            $released++;
+        }
+
+        return $released;
+    }
+
     public function releaseExpiredHolds(?PoolKey $pool = null): int
     {
         $now = CarbonImmutable::now('UTC');

@@ -4,11 +4,13 @@ declare(strict_types=1);
 
 namespace Eidos\Forms\Forms\Concerns;
 
+use Carbon\CarbonInterval;
 use Closure;
 use DateTimeImmutable;
 use DateTimeInterface;
 use Eidos\Forms\BotDetection\BotDetectionStack;
 use Eidos\Forms\Contracts\FormAccessGateContract;
+use Eidos\Forms\Contracts\QuizAnswerKeyProviderContract;
 use Eidos\Forms\Contracts\ServerConditionContract;
 use Eidos\Forms\Duplicates\DuplicateCheck;
 use Eidos\Forms\Enums\OversizePolicy;
@@ -31,7 +33,20 @@ use Eidos\Forms\Privacy\LawfulBasis;
 use Eidos\Forms\Privacy\PrivacyConfig;
 use Eidos\Forms\Privacy\Retention\RetentionPolicy;
 use Eidos\Forms\Privacy\SpecialCategoryCondition;
+use Eidos\Forms\Quiz\AnswerReveal;
+use Eidos\Forms\Quiz\AttemptScope;
+use Eidos\Forms\Quiz\QuizConfig;
+use Eidos\Forms\Quiz\QuizFeedback;
+use Eidos\Forms\Quiz\QuizResultView;
+use Eidos\Forms\Randomization\RandomizationConfig;
+use Eidos\Forms\Randomization\SeedSource;
 use Eidos\Forms\Resume\GuestResumeConfig;
+use Eidos\Forms\Timers\TimerAdjust;
+use Eidos\Forms\Timers\TimerConfig;
+use Eidos\Forms\Timers\TimerExpiry;
+use Eidos\Forms\Timers\TimerExtension;
+use Eidos\Forms\Timers\TimerPause;
+use Eidos\Forms\Timers\TimerStart;
 use Illuminate\Container\Container as IlluminateContainer;
 use InvalidArgumentException;
 
@@ -128,6 +143,12 @@ trait HasEnterpriseConfig
     protected ?NativeConstraintMode $nativeConstraintsMode = null;
 
     protected ?bool $autocompleteHeuristics = null;
+
+    protected ?QuizConfig $quizConfig = null;
+
+    protected ?TimerConfig $timerConfig = null;
+
+    protected ?RandomizationConfig $randomizationConfig = null;
 
     /**
      * @deprecated Use {@see self::botDetection()} (E04) instead.
@@ -913,6 +934,116 @@ trait HasEnterpriseConfig
         }
 
         return $this->readEnterpriseConfigBool('form-builder.logic.native_constraints.autocomplete_heuristics', true);
+    }
+
+    /**
+     * @param  class-string<QuizAnswerKeyProviderContract>|QuizAnswerKeyProviderContract|null  $answerKey
+     */
+    public function quiz(
+        QuizConfig|bool $enabled = true,
+        ?float $passMark = null,
+        QuizFeedback|string $feedback = QuizFeedback::AfterSubmit,
+        AnswerReveal|string $reveal = AnswerReveal::Never,
+        ?int $attempts = null,
+        AttemptScope|string $attemptScope = AttemptScope::Session,
+        ?CarbonInterval $retryAfter = null,
+        ?string $scoreFormula = null,
+        QuizResultView|string $resultView = QuizResultView::Detailed,
+        bool $showPoints = true,
+        bool $allowNegative = false,
+        string|QuizAnswerKeyProviderContract|null $answerKey = null,
+        bool $formClosed = false,
+    ): static {
+        if ($enabled === false) {
+            $this->quizConfig = null;
+
+            return $this;
+        }
+
+        $this->quizConfig = $enabled instanceof QuizConfig
+            ? $enabled
+            : new QuizConfig(
+                passMark: $passMark,
+                feedback: is_string($feedback) ? QuizFeedback::from($feedback) : $feedback,
+                reveal: is_string($reveal) ? AnswerReveal::from($reveal) : $reveal,
+                attempts: $attempts,
+                attemptScope: is_string($attemptScope) ? AttemptScope::from($attemptScope) : $attemptScope,
+                retryAfter: $retryAfter,
+                scoreFormula: $scoreFormula,
+                resultView: is_string($resultView) ? QuizResultView::from($resultView) : $resultView,
+                showPoints: $showPoints,
+                allowNegative: $allowNegative,
+                answerKey: $answerKey,
+                formClosed: $formClosed,
+            );
+
+        return $this;
+    }
+
+    public function getQuizConfig(): ?QuizConfig
+    {
+        return $this->quizConfig;
+    }
+
+    /**
+     * @param  list<int>|null  $warnAt
+     */
+    public function timeLimit(
+        TimerConfig|int $minutes,
+        TimerStart|string $startOn = TimerStart::StartButton,
+        TimerExpiry|string $onExpire = TimerExpiry::AutoSubmit,
+        ?int $grace = null,
+        ?array $warnAt = null,
+        bool $essential = false,
+        ?TimerExtension $extendable = null,
+        ?TimerAdjust $adjustable = null,
+        ?TimerPause $pausable = null,
+        ?Closure $multiplierUsing = null,
+        ?int $lockSubmitWindowSeconds = null,
+    ): static {
+        $this->timerConfig = $minutes instanceof TimerConfig
+            ? $minutes
+            : new TimerConfig(
+                minutes: $minutes,
+                startOn: is_string($startOn) ? TimerStart::from($startOn) : $startOn,
+                onExpire: is_string($onExpire) ? TimerExpiry::from($onExpire) : $onExpire,
+                grace: $grace,
+                warnAt: $warnAt,
+                essential: $essential,
+                extendable: $extendable,
+                adjustable: $adjustable,
+                pausable: $pausable,
+                multiplierUsing: $multiplierUsing,
+                lockSubmitWindowSeconds: $lockSubmitWindowSeconds,
+            );
+
+        return $this;
+    }
+
+    public function getTimerConfig(): ?TimerConfig
+    {
+        return $this->timerConfig;
+    }
+
+    public function randomization(
+        RandomizationConfig|SeedSource|string $seedSource = SeedSource::PerRespondent,
+        ?int $fixedSeed = null,
+        int $seedVersion = 1,
+    ): static {
+        $this->randomizationConfig = $seedSource instanceof RandomizationConfig
+            ? $seedSource
+            : new RandomizationConfig(
+                seedSource: is_string($seedSource) ? SeedSource::from($seedSource) : $seedSource,
+                fixedSeed: $fixedSeed,
+                seedVersion: $seedVersion,
+            );
+
+        return $this;
+    }
+
+    public function getRandomizationConfig(): ?RandomizationConfig
+    {
+        return $this->randomizationConfig;
     }
 
     private function readEnterpriseConfigBool(string $key, bool $default): bool

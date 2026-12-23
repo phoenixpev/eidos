@@ -63,6 +63,12 @@ return [
         'rejected' => 'This file was rejected and cannot be uploaded. Please choose a different file.',
         'unscannable' => 'This file cannot be checked for viruses. Please upload a different file.',
         'infected' => 'This file was blocked because a threat was detected.',
+        'duration_exceeded' => 'This recording exceeds the maximum allowed duration.',
+        'duration_too_short' => 'This recording is shorter than the minimum required duration.',
+        'incomplete' => 'This upload is not yet complete.',
+        'session_not_active' => 'This upload session is no longer active.',
+        'parts_missing' => 'One or more upload parts are missing.',
+        'part_size_invalid' => 'One or more upload parts have an invalid size.',
     ],
 
     'access' => [
@@ -200,5 +206,73 @@ return [
         'server_condition_forbidden' => 'You are not allowed to evaluate one or more requested conditions.',
         'server_condition_limit' => 'A maximum of :max condition keys may be evaluated per request.',
         'condition_cycle' => 'A circular condition dependency was detected.',
+    ],
+
+    'validation' => [
+        'phone' => [
+            'invalid' => 'Enter a valid phone number.',
+            'country' => 'Enter a phone number from an allowed country.',
+            'type' => 'Enter a supported phone number type.',
+        ],
+        'unit' => [
+            'invalid' => 'Enter a valid numeric value and unit.',
+            'below_absolute_zero' => 'Temperature cannot be below absolute zero.',
+            'min' => 'The :attribute must be at least :min :unit.',
+            'max' => 'The :attribute must not exceed :max :unit.',
+        ],
+        'morph' => [
+            'invalid_type' => 'Select a valid type and record.',
+        ],
+        'coordinates' => [
+            'invalid' => 'Enter valid latitude and longitude coordinates.',
+            'out_of_bounds' => 'The selected location is outside the allowed area.',
+        ],
+        'payment' => [
+            'amount_invalid' => 'The payment amount could not be calculated.',
+            'not_settled' => 'Complete payment before submitting this form.',
+            'amount_mismatch' => 'The payment amount no longer matches your form total.',
+            'already_consumed' => 'This payment has already been used for another submission.',
+        ],
+        'code' => [
+            'invalid_json' => 'Enter valid JSON.',
+            'invalid_yaml' => 'Enter valid YAML.',
+            'invalid_xml' => 'Enter valid XML without DOCTYPE or ENTITY declarations.',
+        ],
+        'recurrence' => [
+            'invalid' => 'Enter a valid recurrence rule.',
+        ],
+        'annotation' => [
+            'invalid' => 'The image annotation data is invalid.',
+            'render_failed' => 'The annotated image could not be processed.',
+        ],
+        'choice' => [
+            'other_required' => 'Please specify a value for "Other".',
+            'exclusive_conflict' => 'The selected option cannot be combined with other options.',
+        ],
+    ],
+
+    'capacity' => [
+        'full' => 'This option is no longer available.',
+        'waitlist_available' => 'This option is full. You can join the waitlist instead.',
+        'hold_expired' => 'Your reservation expired. Please select again.',
+    ],
+
+    'quiz' => [
+        'no_attempts_left' => 'You have no attempts remaining for this quiz.',
+        'retry_later' => 'Please wait before starting another attempt.',
+        'already_checked' => 'This answer has already been checked.',
+        'attempt_closed' => 'This quiz attempt is closed.',
+        'forbidden_result' => 'You are not allowed to view this quiz result.',
+    ],
+
+    'timer' => [
+        'expired' => 'The time limit for this form has expired.',
+        'already_expired' => 'This timer has already expired.',
+        'locked' => 'This timed form is locked because the time limit has expired.',
+        'pause_limit' => 'You have reached the maximum number of pauses.',
+        'not_running' => 'The timer is not currently running.',
+        'not_paused' => 'The timer is not currently paused.',
+        'pause_budget_exhausted' => 'Your pause budget has been exhausted.',
+        'extensions_exhausted' => 'No further time extensions are available.',
     ],
 ];

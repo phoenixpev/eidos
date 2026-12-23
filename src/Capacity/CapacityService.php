@@ -135,7 +135,7 @@ final class CapacityService
     public function releaseHoldByToken(string $holdToken, string $expectedClaimantRef, string $reason = 'released'): bool
     {
         $store = $this->store();
-        if ($store instanceof DatabaseCapacityStore) {
+        if ($store instanceof DatabaseCapacityStore || $store instanceof FakeCapacityStore) {
             return $store->releaseByHoldToken($holdToken, $expectedClaimantRef, $reason);
         }
 
@@ -145,7 +145,7 @@ final class CapacityService
     public function release(string $claimantRef, string $reason = 'manual', ?string $tenantId = null): int
     {
         $store = $this->store();
-        if ($store instanceof DatabaseCapacityStore) {
+        if ($store instanceof DatabaseCapacityStore || $store instanceof FakeCapacityStore) {
             return $store->releaseByClaimantRef($claimantRef, $reason, $tenantId);
         }
 
@@ -155,7 +155,7 @@ final class CapacityService
     public function releaseForSubmission(string $submissionId, string $reason = 'rejected', ?string $tenantId = null): int
     {
         $store = $this->store();
-        if ($store instanceof DatabaseCapacityStore) {
+        if ($store instanceof DatabaseCapacityStore || $store instanceof FakeCapacityStore) {
             return $store->releaseBySubmissionId($submissionId, $reason, $tenantId);
         }
 

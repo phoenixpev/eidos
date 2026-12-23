@@ -54,7 +54,7 @@ final class RecurrenceSummarizer
         private readonly RecurrenceEngine $engine = new RecurrenceEngine,
     ) {}
 
-    public function summarize(string $rrule, bool $allDay = false, ?string $tzid = null): string
+    public function summarize(string $rrule, bool $allDay = false, ?string $tzid = null, int $exdatesCount = 0): string
     {
         $parsed = $this->engine->parse($rrule);
         $interval = $parsed['interval'];
@@ -74,8 +74,14 @@ final class RecurrenceSummarizer
             $unit = $parsed['count'] === 1 ? 'time' : 'times';
             $phrase .= ", {$parsed['count']} {$unit}";
         } elseif ($parsed['until'] !== null) {
-            $untilDate = $this->formatUntilDate($parsed['until']);
+            $untilDate = $this->formatUntilDate($parsed['until'], $allDay, $tzid);
             $phrase .= ", until {$untilDate}";
+        }
+
+        if ($exdatesCount > 0) {
+            $phrase .= $exdatesCount === 1
+                ? ', excluding 1 date'
+                : ", excluding {$exdatesCount} dates";
         }
 
         return $phrase;
@@ -169,7 +175,7 @@ final class RecurrenceSummarizer
         );
 
         if (count($bymonth) === 1 && count($bymonthday) === 1) {
-            return "{$base} on {$monthNames[0]} {$bymonthday[0]}";
+            return "{$base} on {$bymonthday[0]} {$monthNames[0]}";
         }
 
         if (count($bymonth) === 1 && $byday !== []) {
@@ -185,14 +191,37 @@ final class RecurrenceSummarizer
         return $base.' in '.$this->joinList($monthNames);
     }
 
-    private function formatUntilDate(string $until): string
+    private function formatUntilDate(string $until, bool $allDay = false, ?string $tzid = null): string
     {
-        $digits = substr($until, 0, 8);
-        if (strlen($digits) !== 8) {
+        $isoDate = substr($until, 0, 8);
+        if (strlen($isoDate) !== 8) {
             return $until;
         }
 
-        return substr($digits, 0, 4).'-'.substr($digits, 4, 2).'-'.substr($digits, 6, 2);
+        $year = (int) substr($isoDate, 0, 4);
+        $month = (int) substr($isoDate, 4, 2);
+        $day = (int) substr($isoDate, 6, 2);
+
+        if (! $allDay && $tzid !== null && $tzid !== '' && str_ends_with($until, 'Z') && strlen($until) === 16) {
+            try {
+                $dt = \DateTimeImmutable::createFromFormat('Ymd\THis\Z', $until, new \DateTimeZone('UTC'));
+                if ($dt !== false) {
+                    $local = $dt->setTimezone(new \DateTimeZone($tzid));
+                    $year = (int) $local->format('Y');
+                    $month = (int) $local->format('n');
+                    $day = (int) $local->format('j');
+                }
+            } catch (\Throwable) {
+                // Fall back to raw UTC date digits on invalid timezone identifier.
+            }
+        }
+
+        $monthName = self::MONTH_NAMES[$month] ?? null;
+        if ($monthName === null) {
+            return substr($isoDate, 0, 4).'-'.substr($isoDate, 4, 2).'-'.substr($isoDate, 6, 2);
+        }
+
+        return "{$day} {$monthName} {$year}";
     }
 
     /**

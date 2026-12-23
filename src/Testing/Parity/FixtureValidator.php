@@ -13,7 +13,7 @@ use InvalidArgumentException;
 final class FixtureValidator
 {
     /** @var list<string> */
-    private const VALID_KINDS = ['condition', 'formula', 'normalize', 'canonical_number'];
+    private const VALID_KINDS = ['condition', 'formula', 'normalize', 'canonical_number', 'unit_convert', 'recurrence_summary'];
 
     private const EMAIL_PATTERN = '/[A-Za-z0-9._%+\-]+@([A-Za-z0-9.\-]+\.[A-Za-z]{2,})/';
 
@@ -73,7 +73,7 @@ final class FixtureValidator
                 continue;
             }
 
-            if (! array_key_exists('state', $case) || ! is_array($case['state'])) {
+            if ($kind !== 'unit_convert' && $kind !== 'recurrence_summary' && (! array_key_exists('state', $case) || ! is_array($case['state']))) {
                 $errors[] = "{$prefix}: [state] must be an object.";
             }
 
@@ -141,6 +141,34 @@ final class FixtureValidator
             }
             if (! array_key_exists('expect', $case)) {
                 $errors[] = "{$prefix}: normalize case requires [expect].";
+            }
+
+            return;
+        }
+
+        if ($kind === 'unit_convert') {
+            if (! isset($case['value']) || (! is_int($case['value']) && ! is_float($case['value']))) {
+                $errors[] = "{$prefix}: unit_convert case requires numeric [value].";
+            }
+            if (! isset($case['from']) || ! is_string($case['from']) || $case['from'] === '') {
+                $errors[] = "{$prefix}: unit_convert case requires non-empty string [from].";
+            }
+            if (! isset($case['to']) || ! is_string($case['to']) || $case['to'] === '') {
+                $errors[] = "{$prefix}: unit_convert case requires non-empty string [to].";
+            }
+            if (! array_key_exists('expect', $case) || (! is_int($case['expect']) && ! is_float($case['expect']))) {
+                $errors[] = "{$prefix}: unit_convert case requires numeric [expect].";
+            }
+
+            return;
+        }
+
+        if ($kind === 'recurrence_summary') {
+            if (! isset($case['rrule']) || ! is_string($case['rrule']) || $case['rrule'] === '') {
+                $errors[] = "{$prefix}: recurrence_summary case requires non-empty string [rrule].";
+            }
+            if (! array_key_exists('expect', $case) || ! is_string($case['expect'])) {
+                $errors[] = "{$prefix}: recurrence_summary case requires string [expect].";
             }
 
             return;

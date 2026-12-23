@@ -314,8 +314,11 @@ final class CapabilityAllowlistCollector
 
             if ($node instanceof AbstractOptionField) {
                 $provider = $node->getOptionProvider();
-                if ($provider !== null) {
-                    $allowedProviders[$trackingPath] = $provider instanceof OptionProviderContract ? $provider::class : $provider;
+                // Store only class-string providers in allowedProviders so configured instances
+                // (EloquentOptionProvider::for(), EnumOptionProvider::for(), ScoutOptionProvider::for(),
+                // custom TreeOptionProviderContract instances) resolve cleanly from the live form.
+                if (is_string($provider) && class_exists($provider)) {
+                    $allowedProviders[$trackingPath] = $provider;
                 }
             }
 
@@ -326,6 +329,7 @@ final class CapabilityAllowlistCollector
                 }
             }
 
+            // FileUpload covers ImageUpload, CameraCapture, AudioRecorder, and VideoRecorder.
             if ($node instanceof FileUpload && ! in_array($trackingPath, $allowedUploads, true)) {
                 $allowedUploads[] = $trackingPath;
             }

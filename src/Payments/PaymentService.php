@@ -86,7 +86,7 @@ final class PaymentService
      * Client secrets are NEVER persisted to the database.
      *
      * @param  array<string, mixed>  $validatedData
-     * @return array{required: false}|array{required: true, paymentId: string, clientSecret: string|null, amount: int, currency: string, status: string}
+     * @return array{required: false}|array{required: true, paymentId: string, intentId: string, clientSecret: string|null, amount: int, currency: string, status: string}
      */
     public function createOrUpdateIntent(
         PaymentField $field,
@@ -369,7 +369,7 @@ final class PaymentService
 
     /**
      * @param  array<string, mixed>  $validatedData
-     * @return array{required: true, paymentId: string, clientSecret: string|null, amount: int, currency: string, status: string}
+     * @return array{required: true, paymentId: string, intentId: string, clientSecret: string|null, amount: int, currency: string, status: string}
      */
     private function upsertUnderLock(
         PaymentField $field,
@@ -415,6 +415,7 @@ final class PaymentService
             return [
                 'required' => true,
                 'paymentId' => $latest->id,
+                'intentId' => $latest->gateway_intent_id,
                 'clientSecret' => $retrieved->clientSecret,
                 'amount' => $latest->amount,
                 'currency' => $latest->currency,
@@ -497,6 +498,7 @@ final class PaymentService
         return [
             'required' => true,
             'paymentId' => $payment->id,
+            'intentId' => $intent->id,
             'clientSecret' => $intent->clientSecret,
             'amount' => $payment->amount,
             'currency' => $payment->currency,

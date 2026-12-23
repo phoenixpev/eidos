@@ -136,6 +136,26 @@ final readonly class FormSubmissionResult
     }
 
     /**
+     * Return a quiz result view using the existing 11th `$receipt` parameter to preserve constructor BC.
+     *
+     * @param  array<string, mixed>  $quizResult
+     */
+    public static function showQuizResult(
+        array $quizResult,
+        ?string $message = null,
+        ?string $contextToken = null,
+        mixed $response = null,
+    ): self {
+        return new self(
+            postSubmit: PostSubmitBehavior::ShowQuizResult,
+            response: $response,
+            contextToken: $contextToken,
+            message: $message,
+            receipt: ['quizResult' => $quizResult],
+        );
+    }
+
+    /**
      * Sanitize receipt statusEndpoint and action URLs to allow only safe targets.
      *
      * @param  array<string, mixed>  $receipt

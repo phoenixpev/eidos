@@ -8,6 +8,7 @@ use Closure;
 use DateTimeInterface;
 use Eidos\Forms\Access\InvitationManager;
 use Eidos\Forms\Actions\AbstractAction;
+use Eidos\Forms\Address\AddressProviderManager;
 use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\Contracts\AutosaveDriverContract;
 use Eidos\Forms\Contracts\ContainerContract;
@@ -34,13 +35,16 @@ use Eidos\Forms\Drivers\Telemetry\TelemetryManager;
 use Eidos\Forms\Duplicates\DuplicateDetectionService;
 use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Geocode\GeocoderManager;
 use Eidos\Forms\Logic\ContextVariableResolver;
 use Eidos\Forms\Logic\FunctionRegistry;
 use Eidos\Forms\Logic\ServerConditionEvaluator;
+use Eidos\Forms\Media\TranscoderManager;
 use Eidos\Forms\Moderation\ModerationService;
 use Eidos\Forms\Notifications\Models\FormNotificationSuppression;
 use Eidos\Forms\Notifications\NotificationDispatcher;
 use Eidos\Forms\Notifications\SuppressionList;
+use Eidos\Forms\Payments\PaymentManager;
 use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Plugins\PluginRegistry;
 use Eidos\Forms\Privacy\PrivacyManager;
@@ -48,6 +52,7 @@ use Eidos\Forms\Resume\GuestResumeService;
 use Eidos\Forms\Scanning\FileScannerManager;
 use Eidos\Forms\Submissions\SubmissionQuery;
 use Eidos\Forms\Testing\TestableForm;
+use Eidos\Forms\Uploads\ResumableUploadManager;
 use Eidos\Forms\Verification\VerificationManager;
 use Eidos\Forms\Verification\VerificationService;
 use Illuminate\Database\Eloquent\Model;
@@ -106,6 +111,21 @@ use Illuminate\Support\Facades\Facade;
  * @method static TelemetryManager telemetryManager()
  * @method static MediaAdapterManager mediaAdapterManager()
  * @method static FileScannerManager fileScannerManager()
+ * @method static FormBuilderRegistry registerPaymentDriver(string $name, Closure $callback)
+ * @method static array<string, Closure> getPaymentDrivers()
+ * @method static PaymentManager paymentManager()
+ * @method static FormBuilderRegistry registerAddressProvider(string $name, Closure $callback)
+ * @method static array<string, Closure> getAddressProviders()
+ * @method static AddressProviderManager addressProviderManager()
+ * @method static FormBuilderRegistry registerGeocoder(string $name, Closure $callback)
+ * @method static array<string, Closure> getGeocoders()
+ * @method static GeocoderManager geocoderManager()
+ * @method static FormBuilderRegistry registerResumableUploadDriver(string $name, Closure $callback)
+ * @method static array<string, Closure> getResumableUploadDrivers()
+ * @method static ResumableUploadManager resumableUploadManager()
+ * @method static FormBuilderRegistry registerTranscoder(string $name, Closure $callback)
+ * @method static array<string, Closure> getTranscoders()
+ * @method static TranscoderManager transcoderManager()
  * @method static SubmissionQuery submissions(string|AbstractForm $form, int|string|null $tenantId = null)
  * @method static DraftManager draftManager()
  * @method static AutosaveManager autosaveManager()

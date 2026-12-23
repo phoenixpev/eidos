@@ -8,6 +8,7 @@ use Closure;
 use DateTimeInterface;
 use Eidos\Forms\Access\InvitationManager;
 use Eidos\Forms\Actions\AbstractAction;
+use Eidos\Forms\Address\AddressProviderManager;
 use Eidos\Forms\BotDetection\BotDetectionGuard;
 use Eidos\Forms\Broadcasting\PresenceChannelAuthorizer;
 use Eidos\Forms\Collaboration\DraftHandoffStore;
@@ -38,13 +39,16 @@ use Eidos\Forms\Duplicates\DuplicateDetectionService;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
 use Eidos\Forms\Exceptions\InvalidTenantContextException;
 use Eidos\Forms\Forms\AbstractForm;
+use Eidos\Forms\Geocode\GeocoderManager;
 use Eidos\Forms\Logic\ContextVariableResolver;
 use Eidos\Forms\Logic\FunctionRegistry;
 use Eidos\Forms\Logic\ServerConditionEvaluator;
+use Eidos\Forms\Media\TranscoderManager;
 use Eidos\Forms\Moderation\ModerationService;
 use Eidos\Forms\Notifications\Models\FormNotificationSuppression;
 use Eidos\Forms\Notifications\NotificationDispatcher;
 use Eidos\Forms\Notifications\SuppressionList;
+use Eidos\Forms\Payments\PaymentManager;
 use Eidos\Forms\Persistence\Media\MediaAdapterManager;
 use Eidos\Forms\Plugins\PluginRegistry;
 use Eidos\Forms\Privacy\PrivacyManager;
@@ -56,6 +60,7 @@ use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
 use Eidos\Forms\Support\TenantContext;
 use Eidos\Forms\Testing\TestableForm;
+use Eidos\Forms\Uploads\ResumableUploadManager;
 use Eidos\Forms\Verification\VerificationManager;
 use Eidos\Forms\Verification\VerificationService;
 use Illuminate\Container\Container as IlluminateContainer;
@@ -127,6 +132,21 @@ final class FormBuilderRegistry
 
     /** @var array<string, Closure> */
     private array $connectionProviders = [];
+
+    /** @var array<string, Closure> */
+    private array $paymentDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $addressProviders = [];
+
+    /** @var array<string, Closure> */
+    private array $geocoders = [];
+
+    /** @var array<string, Closure> */
+    private array $resumableUploadDrivers = [];
+
+    /** @var array<string, Closure> */
+    private array $transcoders = [];
 
     private ?PluginRegistry $fallbackPluginRegistry = null;
 
@@ -662,6 +682,146 @@ final class FormBuilderRegistry
     public function fileScannerManager(): FileScannerManager
     {
         return $this->container->make(FileScannerManager::class);
+    }
+
+    public function registerPaymentDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Payment driver name cannot be empty.');
+        }
+
+        $this->paymentDrivers[$name] = $callback;
+
+        if ($this->container->resolved(PaymentManager::class)) {
+            $this->container->make(PaymentManager::class)->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getPaymentDrivers(): array
+    {
+        return $this->paymentDrivers;
+    }
+
+    public function paymentManager(): PaymentManager
+    {
+        return $this->container->make(PaymentManager::class);
+    }
+
+    public function registerAddressProvider(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Address provider name cannot be empty.');
+        }
+
+        $this->addressProviders[$name] = $callback;
+
+        if ($this->container->resolved(AddressProviderManager::class)) {
+            $this->container->make(AddressProviderManager::class)->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getAddressProviders(): array
+    {
+        return $this->addressProviders;
+    }
+
+    public function addressProviderManager(): AddressProviderManager
+    {
+        return $this->container->make(AddressProviderManager::class);
+    }
+
+    public function registerGeocoder(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Geocoder name cannot be empty.');
+        }
+
+        $this->geocoders[$name] = $callback;
+
+        if ($this->container->resolved(GeocoderManager::class)) {
+            $this->container->make(GeocoderManager::class)->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getGeocoders(): array
+    {
+        return $this->geocoders;
+    }
+
+    public function geocoderManager(): GeocoderManager
+    {
+        return $this->container->make(GeocoderManager::class);
+    }
+
+    public function registerResumableUploadDriver(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Resumable upload driver name cannot be empty.');
+        }
+
+        $this->resumableUploadDrivers[$name] = $callback;
+
+        if ($this->container->resolved(ResumableUploadManager::class)) {
+            $this->container->make(ResumableUploadManager::class)->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getResumableUploadDrivers(): array
+    {
+        return $this->resumableUploadDrivers;
+    }
+
+    public function resumableUploadManager(): ResumableUploadManager
+    {
+        return $this->container->make(ResumableUploadManager::class);
+    }
+
+    public function registerTranscoder(string $name, Closure $callback): self
+    {
+        if ($name === '') {
+            throw new \InvalidArgumentException('Transcoder name cannot be empty.');
+        }
+
+        $this->transcoders[$name] = $callback;
+
+        if ($this->container->resolved(TranscoderManager::class)) {
+            $this->container->make(TranscoderManager::class)->extend($name, $callback);
+        }
+
+        return $this;
+    }
+
+    /**
+     * @return array<string, Closure>
+     */
+    public function getTranscoders(): array
+    {
+        return $this->transcoders;
+    }
+
+    public function transcoderManager(): TranscoderManager
+    {
+        return $this->container->make(TranscoderManager::class);
     }
 
     public function submissions(string|AbstractForm $form, int|string|null $tenantId = null): SubmissionQuery

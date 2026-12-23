@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 use Eidos\Forms\Http\Controllers\AccessUnlockController;
+use Eidos\Forms\Http\Controllers\AddressLookupController;
 use Eidos\Forms\Http\Controllers\Admin\IntegrationConnectionController;
 use Eidos\Forms\Http\Controllers\Admin\IntegrationDeliveryController;
 use Eidos\Forms\Http\Controllers\Admin\IntegrationEndpointController;
@@ -13,6 +14,7 @@ use Eidos\Forms\Http\Controllers\Admin\PrivacyRetentionController;
 use Eidos\Forms\Http\Controllers\Admin\SubmissionNotificationController;
 use Eidos\Forms\Http\Controllers\AutosaveController;
 use Eidos\Forms\Http\Controllers\BotVerificationController;
+use Eidos\Forms\Http\Controllers\CapacityController;
 use Eidos\Forms\Http\Controllers\ContextRefreshController;
 use Eidos\Forms\Http\Controllers\DeferredSubmissionStatusController;
 use Eidos\Forms\Http\Controllers\DestinationFileDownloadController;
@@ -20,16 +22,21 @@ use Eidos\Forms\Http\Controllers\DraftController;
 use Eidos\Forms\Http\Controllers\DraftHandoffController;
 use Eidos\Forms\Http\Controllers\FieldRevealController;
 use Eidos\Forms\Http\Controllers\FieldVerificationController;
+use Eidos\Forms\Http\Controllers\GeocodeController;
 use Eidos\Forms\Http\Controllers\GuestFormController;
 use Eidos\Forms\Http\Controllers\GuestResumeController;
 use Eidos\Forms\Http\Controllers\InvitationResendController;
 use Eidos\Forms\Http\Controllers\LookupController;
 use Eidos\Forms\Http\Controllers\McpController;
+use Eidos\Forms\Http\Controllers\MultipartUploadController;
 use Eidos\Forms\Http\Controllers\NotificationUnsubscribeController;
 use Eidos\Forms\Http\Controllers\OptionsController;
 use Eidos\Forms\Http\Controllers\PartialSubmissionController;
+use Eidos\Forms\Http\Controllers\PaymentController;
+use Eidos\Forms\Http\Controllers\PaymentWebhookController;
 use Eidos\Forms\Http\Controllers\PdfExportController;
 use Eidos\Forms\Http\Controllers\PlaygroundController;
+use Eidos\Forms\Http\Controllers\QuizController;
 use Eidos\Forms\Http\Controllers\ReviewCommentController;
 use Eidos\Forms\Http\Controllers\RevisionController;
 use Eidos\Forms\Http\Controllers\SchemaController;
@@ -38,6 +45,8 @@ use Eidos\Forms\Http\Controllers\SessionRecoveryController;
 use Eidos\Forms\Http\Controllers\TelemetryController;
 use Eidos\Forms\Http\Controllers\TemplateController;
 use Eidos\Forms\Http\Controllers\TempUploadController;
+use Eidos\Forms\Http\Controllers\TimerController;
+use Eidos\Forms\Http\Controllers\TusUploadController;
 use Eidos\Forms\Http\Controllers\ValidateFormController;
 use Eidos\Forms\Http\Middleware\EnsureMcpEnabled;
 use Eidos\Forms\Http\Middleware\FormRateLimiter;
@@ -59,6 +68,24 @@ if (config('form-builder.mcp.enabled') === true) {
         ? array_values($mcpMiddleware)
         : (is_string($mcpMiddleware) && trim($mcpMiddleware) !== '' ? [trim($mcpMiddleware)] : ['auth']);
 
+    // Register payment webhook outside web/CSRF so gateway signatures authenticate raw request bodies.
+    $webhookPath = config('form-builder.payments.webhook_path', 'webhooks/payments/{gateway}');
+    $resolvedWebhookPath = is_string($webhookPath) && trim($webhookPath) !== ''
+        ? '/'.ltrim(trim($webhookPath), '/')
+        : '/webhooks/payments/{gateway}';
+    $webhookMiddleware = config('form-builder.payments.webhook_middleware', []);
+    $resolvedWebhookMiddleware = is_array($webhookMiddleware)
+        ? array_values($webhookMiddleware)
+        : (is_string($webhookMiddleware) && trim($webhookMiddleware) !== '' ? [trim($webhookMiddleware)] : []);
+
+    Route::prefix($resolvedPrefix)
+        ->name('form-builder.')
+        ->group(static function () use ($resolvedWebhookPath, $resolvedWebhookMiddleware): void {
+            Route::post($resolvedWebhookPath, PaymentWebhookController::class)
+                ->middleware($resolvedWebhookMiddleware)
+                ->name('payments.webhook');
+        });
+
     Route::prefix($resolvedPrefix)
         ->name('form-builder.')
         ->group(static function () use ($resolvedMcpMiddleware): void {
@@ -71,6 +98,24 @@ if (config('form-builder.mcp.enabled') === true) {
                 ->name('mcp');
         });
 }
+
+// Register payment webhook outside web/CSRF so gateway signatures authenticate raw request bodies.
+$webhookPath = config('form-builder.payments.webhook_path', 'webhooks/payments/{gateway}');
+$resolvedWebhookPath = is_string($webhookPath) && trim($webhookPath) !== ''
+    ? '/'.ltrim(trim($webhookPath), '/')
+    : '/webhooks/payments/{gateway}';
+$webhookMiddleware = config('form-builder.payments.webhook_middleware', []);
+$resolvedWebhookMiddleware = is_array($webhookMiddleware)
+    ? array_values($webhookMiddleware)
+    : (is_string($webhookMiddleware) && trim($webhookMiddleware) !== '' ? [trim($webhookMiddleware)] : []);
+
+Route::prefix($resolvedPrefix)
+    ->name('form-builder.')
+    ->group(static function () use ($resolvedWebhookPath, $resolvedWebhookMiddleware): void {
+        Route::post($resolvedWebhookPath, PaymentWebhookController::class)
+            ->middleware($resolvedWebhookMiddleware)
+            ->name('payments.webhook');
+    });
 
 Route::prefix($resolvedPrefix)
     ->middleware(is_array($middleware) ? $middleware : ['web'])
@@ -280,6 +325,7 @@ Route::prefix($resolvedPrefix)
                 VerifyFormContextToken::class,
                 RunFormMiddleware::class,
                 FormRateLimiter::class.':autosave',
+                VerifyBotDetection::class.':autosave',
             ])
             ->name('autosave.store');
 
@@ -296,6 +342,7 @@ Route::prefix($resolvedPrefix)
                 VerifyFormContextToken::class,
                 RunFormMiddleware::class,
                 FormRateLimiter::class.':uploads',
+                VerifyBotDetection::class.':uploads',
             ])
             ->name('uploads.store');
 
@@ -329,6 +376,259 @@ Route::prefix($resolvedPrefix)
                 FormRateLimiter::class.':uploads',
             ])
             ->name('uploads.destroy');
+
+        // E08 Resumable tus 1.0.0 upload routes
+        Route::options('/{formKey}/uploads/tus', [TusUploadController::class, 'options'])
+            ->name('uploads.tus.options');
+
+        Route::post('/{formKey}/uploads/tus', [TusUploadController::class, 'store'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':uploads',
+                VerifyBotDetection::class.':uploads',
+            ])
+            ->name('uploads.tus.store');
+
+        Route::match(['HEAD'], '/{formKey}/uploads/tus/{id}', [TusUploadController::class, 'head'])
+            ->middleware([
+                VerifyFormContextToken::class.':resumable_existing',
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':upload-chunks',
+            ])
+            ->name('uploads.tus.head');
+
+        Route::patch('/{formKey}/uploads/tus/{id}', [TusUploadController::class, 'patch'])
+            ->middleware([
+                VerifyFormContextToken::class.':resumable_existing',
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':upload-chunks',
+            ])
+            ->name('uploads.tus.patch');
+
+        Route::delete('/{formKey}/uploads/tus/{id}', [TusUploadController::class, 'destroy'])
+            ->middleware([
+                VerifyFormContextToken::class.':resumable_existing',
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':uploads',
+            ])
+            ->name('uploads.tus.destroy');
+
+        Route::get('/{formKey}/uploads/tus/{id}/result', [TusUploadController::class, 'result'])
+            ->middleware([
+                VerifyFormContextToken::class.':resumable_existing',
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':upload-status',
+            ])
+            ->name('uploads.tus.result');
+
+        // E08 S3 multipart presigned upload routes
+        Route::post('/{formKey}/uploads/multipart', [MultipartUploadController::class, 'begin'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':uploads',
+                VerifyBotDetection::class.':uploads',
+            ])
+            ->name('uploads.multipart.begin');
+
+        Route::post('/{formKey}/uploads/multipart/{session}/parts', [MultipartUploadController::class, 'parts'])
+            ->middleware([
+                VerifyFormContextToken::class.':resumable_existing',
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':upload-chunks',
+            ])
+            ->name('uploads.multipart.parts');
+
+        Route::get('/{formKey}/uploads/multipart/{session}', [MultipartUploadController::class, 'show'])
+            ->middleware([
+                VerifyFormContextToken::class.':resumable_existing',
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':upload-status',
+            ])
+            ->name('uploads.multipart.show');
+
+        Route::post('/{formKey}/uploads/multipart/{session}/complete', [MultipartUploadController::class, 'complete'])
+            ->middleware([
+                VerifyFormContextToken::class.':resumable_existing',
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':uploads',
+            ])
+            ->name('uploads.multipart.complete');
+
+        Route::get('/{formKey}/uploads/multipart/{session}/result', [MultipartUploadController::class, 'result'])
+            ->middleware([
+                VerifyFormContextToken::class.':resumable_existing',
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':upload-status',
+            ])
+            ->name('uploads.multipart.result');
+
+        Route::delete('/{formKey}/uploads/multipart/{session}', [MultipartUploadController::class, 'destroy'])
+            ->middleware([
+                VerifyFormContextToken::class.':resumable_existing',
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':uploads',
+            ])
+            ->name('uploads.multipart.destroy');
+
+        // E07 Address lookup, Geocoding & Payments routes
+        Route::post('/{formKey}/fields/{field}/address/suggest', [AddressLookupController::class, 'suggest'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':address',
+                VerifyBotDetection::class.':address',
+            ])
+            ->name('address.suggest');
+
+        Route::post('/{formKey}/fields/{field}/address/retrieve', [AddressLookupController::class, 'retrieve'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':address',
+                VerifyBotDetection::class.':address',
+            ])
+            ->name('address.retrieve');
+
+        Route::post('/{formKey}/fields/{field}/geocode', [GeocodeController::class, 'forward'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':geocode',
+            ])
+            ->name('geocode.forward');
+
+        Route::post('/{formKey}/fields/{field}/reverse-geocode', [GeocodeController::class, 'reverse'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':geocode',
+            ])
+            ->name('geocode.reverse');
+
+        Route::get('/{formKey}/payments/return', [PaymentController::class, 'returnCallback'])
+            ->middleware([
+                'signed',
+                FormRateLimiter::class.':payment-return',
+            ])
+            ->name('payments.return');
+
+        Route::post('/{formKey}/payments/{field}/quote', [PaymentController::class, 'quote'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':payments',
+                VerifyBotDetection::class.':payments',
+            ])
+            ->name('payments.quote');
+
+        Route::post('/{formKey}/payments/{field}/intent', [PaymentController::class, 'intent'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':payments',
+                VerifyBotDetection::class.':payments',
+            ])
+            ->name('payments.intent');
+
+        // E09 Capacity, Quiz & Timer routes
+        Route::get('/{formKey}/capacity', [CapacityController::class, 'index'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':capacity',
+            ])
+            ->name('capacity.index');
+
+        Route::post('/{formKey}/capacity/holds', [CapacityController::class, 'storeHold'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':capacity',
+                VerifyBotDetection::class.':capacity_hold',
+            ])
+            ->name('capacity.holds.store');
+
+        Route::delete('/{formKey}/capacity/holds/{holdToken}', [CapacityController::class, 'destroyHold'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':capacity',
+            ])
+            ->name('capacity.holds.destroy');
+
+        Route::post('/{formKey}/quiz/attempts', [QuizController::class, 'storeAttempt'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':quiz',
+                VerifyBotDetection::class.':quiz_attempt',
+            ])
+            ->name('quiz.attempts.store');
+
+        Route::post('/{formKey}/quiz/check', [QuizController::class, 'check'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':quiz',
+            ])
+            ->name('quiz.check');
+
+        // Authenticates via X-Form-Context-Token owner OR signed URL OR Gate::allows('form-builder.viewQuizResults').
+        Route::get('/{formKey}/quiz/attempts/{attemptId}/result', [QuizController::class, 'result'])
+            ->middleware([
+                FormRateLimiter::class.':quiz',
+            ])
+            ->name('quiz.attempts.result');
+
+        Route::get('/{formKey}/timer', [TimerController::class, 'index'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':timer',
+            ])
+            ->name('timer.index');
+
+        Route::post('/{formKey}/timer/start', [TimerController::class, 'start'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':timer',
+            ])
+            ->name('timer.start');
+
+        Route::post('/{formKey}/timer/pause', [TimerController::class, 'pause'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':timer',
+            ])
+            ->name('timer.pause');
+
+        Route::post('/{formKey}/timer/resume', [TimerController::class, 'resume'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':timer',
+            ])
+            ->name('timer.resume');
+
+        Route::post('/{formKey}/timer/extend', [TimerController::class, 'extend'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':timer',
+            ])
+            ->name('timer.extend');
+
+        Route::post('/{formKey}/timer/commit-step', [TimerController::class, 'commitStep'])
+            ->middleware([
+                VerifyFormContextToken::class,
+                RunFormMiddleware::class,
+                FormRateLimiter::class.':timer',
+            ])
+            ->name('timer.commit-step');
 
         Route::get('/{formKey}/templates', [TemplateController::class, 'index'])
             ->middleware([

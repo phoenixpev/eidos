@@ -8,6 +8,7 @@ use Carbon\CarbonImmutable;
 use Closure;
 use Eidos\Forms\Conditions\HiddenStateCleaner;
 use Eidos\Forms\Contracts\ContainerContract;
+use Eidos\Forms\Contracts\ContextualNormalizesWireValue;
 use Eidos\Forms\Contracts\FieldContract;
 use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\NormalizesWireValue;
@@ -27,8 +28,11 @@ use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\Fields\Calculated;
 use Eidos\Forms\Fields\CheckboxGroup;
 use Eidos\Forms\Fields\Combobox;
+use Eidos\Forms\Fields\ImageUpload;
 use Eidos\Forms\Fields\MatrixField;
+use Eidos\Forms\Fields\MorphToSelect;
 use Eidos\Forms\Fields\MultiSelect;
+use Eidos\Forms\Fields\PaymentField;
 use Eidos\Forms\Formulas\FormulaAst;
 use Eidos\Forms\Formulas\FormulaEvaluator;
 use Eidos\Forms\Formulas\FormulaParser;
@@ -43,8 +47,17 @@ use Eidos\Forms\Moderation\ModerationAction;
 use Eidos\Forms\Moderation\ModerationContext;
 use Eidos\Forms\Moderation\ModerationOutcome;
 use Eidos\Forms\Moderation\ModerationService;
+use Eidos\Forms\Payments\Models\FormPayment;
+use Eidos\Forms\Payments\PaymentContext;
+use Eidos\Forms\Payments\PaymentManager;
+use Eidos\Forms\Payments\PaymentService;
+use Eidos\Forms\Support\NormalizationContext;
 use Eidos\Forms\Support\PathResolver;
 use Eidos\Forms\Support\Sanitizer;
+use Eidos\Forms\Support\WireNormalizationFailure;
+use Eidos\Forms\Validation\Rules\PaymentSettled;
+use Eidos\Forms\Validation\Rules\UnitBounds;
+use Eidos\Forms\Validation\Rules\ValidAnnotationLayer;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Contracts\Validation\Factory as ValidatorFactory;
@@ -90,6 +103,9 @@ final class FormValidator
      *     positive: array<string, string>,
      *     info: array<string, string>,
      *     actionableErrors: array<string, list<array{message: string, action: array{label: string, url: string|null, method: string, event: string|null, external: bool}|null}>>,
+     *     normalized?: array<string, mixed>,
+     *     verifiedPayments?: array<string, FormPayment>,
+     *     droppedFields?: list<string>,
      * }
      */
     public function validate(
@@ -128,7 +144,21 @@ final class FormValidator
             originalState: $originalState,
             context: $context,
         );
-        $this->normalizeWireValues($nodes, $normalizedInput);
+        /** @var array<string, mixed> $normalizedMap */
+        $normalizedMap = [];
+        /** @var array<string, list<string>> $normalizationErrors */
+        $normalizationErrors = [];
+        /** @var array<string, string> $submittedUnits */
+        $submittedUnits = [];
+        $this->normalizeWireValues(
+            nodes: $nodes,
+            state: $normalizedInput,
+            currentPrefix: null,
+            context: $context,
+            normalizedMap: $normalizedMap,
+            normalizationErrors: $normalizationErrors,
+            submittedUnits: $submittedUnits,
+        );
         $calculatedPaths = $this->stripCalculatedFieldValues($nodes, $normalizedInput);
 
         $hasFormulas = $computedVariables !== [] || $this->hasFormulaFields($nodes);
@@ -218,6 +248,19 @@ final class FormValidator
             }
         }
 
+        /** @var array<string, PaymentSettled> $paymentRules */
+        $paymentRules = [];
+        $this->applyWave4ERules(
+            compiledRules: $compiled['rules'],
+            fields: $compiled['fields'],
+            sanitized: $sanitized,
+            formId: $formId,
+            context: $context,
+            submittedUnits: $submittedUnits,
+            isSubmit: $isSubmit,
+            paymentRules: $paymentRules,
+        );
+
         $validator = $this->resolveValidatorFactory()->make(
             $sanitized,
             $compiled['rules'],
@@ -230,6 +273,20 @@ final class FormValidator
         foreach ($validator->errors()->messages() as $key => $messages) {
             if ($this->matchesOnlyKeys($key, $onlyKeys)) {
                 $errors[$key] = array_values(array_map('strval', $messages));
+            }
+        }
+
+        foreach ($normalizationErrors as $normPath => $normMessages) {
+            if ($this->matchesOnlyKeys($normPath, $onlyKeys)) {
+                $errors[$normPath] = array_values(array_unique([...$normMessages, ...($errors[$normPath] ?? [])]));
+            }
+        }
+
+        /** @var array<string, FormPayment> $verifiedPayments */
+        $verifiedPayments = [];
+        foreach ($paymentRules as $paymentPath => $paymentRule) {
+            if (! isset($errors[$paymentPath]) && $paymentRule->verifiedPayment instanceof FormPayment) {
+                $verifiedPayments[$paymentPath] = $paymentRule->verifiedPayment;
             }
         }
 
@@ -381,7 +438,22 @@ final class FormValidator
             feedbackResolver: $feedbackResolver,
         );
 
-        return [
+        /** @var list<string> $droppedFields */
+        $droppedFields = [];
+        if (($context['timer_auto_submit'] ?? false) === true && $errors !== []) {
+            foreach (array_keys($errors) as $errorPath) {
+                $errorField = $compiled['fields'][$errorPath] ?? null;
+                if ($errorField instanceof PaymentField) {
+                    continue;
+                }
+
+                PathResolver::forget($sanitized, $errorPath);
+                unset($errors[$errorPath]);
+                $droppedFields[] = $errorPath;
+            }
+        }
+
+        $resultPayload = [
             'data' => $sanitized,
             'errors' => $errors,
             'valid' => $errors === [],
@@ -392,6 +464,20 @@ final class FormValidator
             'info' => $feedback['info'],
             'actionableErrors' => $actionableErrors,
         ];
+
+        if ($normalizedMap !== []) {
+            $resultPayload['normalized'] = $normalizedMap;
+        }
+
+        if ($verifiedPayments !== []) {
+            $resultPayload['verifiedPayments'] = $verifiedPayments;
+        }
+
+        if ($droppedFields !== []) {
+            $resultPayload['droppedFields'] = $droppedFields;
+        }
+
+        return $resultPayload;
     }
 
     /**
@@ -744,13 +830,30 @@ final class FormValidator
             }
 
             $allowOther = $field->getAllowOther();
+            $companionOtherSpec = $field->isCompanionOtherEnabled() ? $field->getOtherSpec() : null;
             $exclusiveOptions = $field->getExclusiveOptions();
-            if ($allowOther === null && $exclusiveOptions === []) {
+            if ($allowOther === null && $companionOtherSpec === null && $exclusiveOptions === []) {
                 continue;
             }
 
             $value = PathResolver::get($sanitized, $path);
             if ($value === null || $value === '' || $value === []) {
+                continue;
+            }
+
+            if ($companionOtherSpec !== null) {
+                $this->validateCompanionOtherField(
+                    field: $field,
+                    path: $path,
+                    value: $value,
+                    spec: $companionOtherSpec,
+                    sanitized: $sanitized,
+                    onlyKeys: $onlyKeys,
+                    errors: $errors,
+                );
+            }
+
+            if ($allowOther === null && $exclusiveOptions === []) {
                 continue;
             }
 
@@ -1003,9 +1106,20 @@ final class FormValidator
     /**
      * @param  list<NodeContract>  $nodes
      * @param  array<string, mixed>  $state
+     * @param  array<string, mixed>  $context
+     * @param  array<string, mixed>  $normalizedMap
+     * @param  array<string, list<string>>  $normalizationErrors
+     * @param  array<string, string>  $submittedUnits
      */
-    private function normalizeWireValues(array $nodes, array &$state, ?string $currentPrefix = null): void
-    {
+    private function normalizeWireValues(
+        array $nodes,
+        array &$state,
+        ?string $currentPrefix = null,
+        array $context = [],
+        array &$normalizedMap = [],
+        array &$normalizationErrors = [],
+        array &$submittedUnits = [],
+    ): void {
         foreach ($nodes as $node) {
             if ($node instanceof BlockBuilder) {
                 $builderPath = $this->joinPath($currentPrefix, $node->getName());
@@ -1035,6 +1149,10 @@ final class FormValidator
                         $blocksByType[$itemType]->getSchema(),
                         $state,
                         "{$builderPath}.{$index}.{$dataKey}",
+                        $context,
+                        $normalizedMap,
+                        $normalizationErrors,
+                        $submittedUnits,
                     );
                 }
 
@@ -1054,7 +1172,15 @@ final class FormValidator
                         continue;
                     }
 
-                    $this->normalizeWireValues($repeaterNodes, $state, "{$repeaterPath}.{$index}");
+                    $this->normalizeWireValues(
+                        $repeaterNodes,
+                        $state,
+                        "{$repeaterPath}.{$index}",
+                        $context,
+                        $normalizedMap,
+                        $normalizationErrors,
+                        $submittedUnits,
+                    );
                 }
 
                 continue;
@@ -1066,7 +1192,15 @@ final class FormValidator
                     ? $this->joinPath($currentPrefix, $groupPrefix)
                     : $currentPrefix;
 
-                $this->normalizeWireValues($node->getChildren(), $state, $nextPrefix);
+                $this->normalizeWireValues(
+                    $node->getChildren(),
+                    $state,
+                    $nextPrefix,
+                    $context,
+                    $normalizedMap,
+                    $normalizationErrors,
+                    $submittedUnits,
+                );
 
                 continue;
             }
@@ -1081,12 +1215,20 @@ final class FormValidator
                             continue;
                         }
 
-                        $this->normalizeWireValues($detailNodes, $state, "{$matrixPath}.{$index}");
+                        $this->normalizeWireValues(
+                            $detailNodes,
+                            $state,
+                            "{$matrixPath}.{$index}",
+                            $context,
+                            $normalizedMap,
+                            $normalizationErrors,
+                            $submittedUnits,
+                        );
                     }
                 }
             }
 
-            if (! $node instanceof FieldContract || ! $node instanceof NormalizesWireValue) {
+            if (! $node instanceof FieldContract) {
                 continue;
             }
 
@@ -1099,11 +1241,212 @@ final class FormValidator
             }
 
             $raw = PathResolver::get($state, $path);
+
+            if ($node instanceof ContextualNormalizesWireValue) {
+                $locale = isset($context['locale']) && is_string($context['locale'])
+                    ? $context['locale']
+                    : (app()->bound('translator') ? app()->getLocale() : null);
+
+                $normContext = new NormalizationContext(
+                    fieldPath: $path,
+                    state: $state,
+                    context: $context,
+                    locale: $locale,
+                );
+
+                $normalized = $node->normalizeWireValueWithContext($raw, $normContext);
+                if ($normalized instanceof WireNormalizationFailure) {
+                    $normalizationErrors[$path][] = $this->translateNormalizationFailure($normalized);
+
+                    continue;
+                }
+
+                $submittedUnit = $normContext->getMeta('unit');
+                if (is_string($submittedUnit) && $submittedUnit !== '') {
+                    $submittedUnits[$path] = $submittedUnit;
+                }
+
+                if ($normalized !== $raw) {
+                    PathResolver::set($state, $path, $normalized);
+                    $normalizedMap[$path] = $normalized;
+                }
+
+                continue;
+            }
+
+            if (! $node instanceof NormalizesWireValue) {
+                continue;
+            }
+
             $normalized = $node->normalizeWireValue($raw);
             if ($normalized !== $raw) {
                 PathResolver::set($state, $path, $normalized);
             }
         }
+    }
+
+    /**
+     * Apply Wave 4E context-aware rules (UnitBounds submitted unit, MorphToSelect per-type canSee,
+     * ImageUpload annotation layer validation, and PaymentSettled verification on submit).
+     *
+     * @param  array<string, list<mixed>>  $compiledRules
+     * @param  array<string, FieldContract>  $fields
+     * @param  array<string, mixed>  $sanitized
+     * @param  array<string, mixed>  $context
+     * @param  array<string, string>  $submittedUnits
+     * @param  array<string, PaymentSettled>  $paymentRules
+     */
+    private function applyWave4ERules(
+        array &$compiledRules,
+        array $fields,
+        array $sanitized,
+        string $formId,
+        array $context,
+        array $submittedUnits,
+        bool $isSubmit,
+        array &$paymentRules,
+    ): void {
+        foreach ($fields as $path => $field) {
+            if ($field instanceof MorphToSelect) {
+                $contextRules = $field->getRulesForContext($sanitized, $context);
+                if (isset($compiledRules[$path]) && in_array('required', $compiledRules[$path], true) && ! in_array('required', $contextRules, true)) {
+                    array_unshift($contextRules, 'required');
+                }
+                $compiledRules[$path] = $contextRules;
+            }
+
+            if (isset($submittedUnits[$path], $compiledRules[$path])) {
+                foreach ($compiledRules[$path] as $idx => $rule) {
+                    if ($rule instanceof UnitBounds) {
+                        $compiledRules[$path][$idx] = $rule->withSubmittedUnit($submittedUnits[$path]);
+                    }
+                }
+            }
+
+            if ($field instanceof ImageUpload) {
+                $annotationConfig = $field->getAnnotationConfig();
+                if ($annotationConfig !== null) {
+                    $value = PathResolver::get($sanitized, $path);
+                    if (is_array($value) && array_key_exists('annotation', $value) && $value['annotation'] !== null) {
+                        $annotationRule = new ValidAnnotationLayer(
+                            tools: $annotationConfig['tools'],
+                            colors: $annotationConfig['colors'],
+                            maxShapes: $annotationConfig['maxShapes'],
+                        );
+                        $compiledRules["{$path}.annotation"][] = $annotationRule;
+                    }
+                }
+            }
+
+            if ($isSubmit && $field instanceof PaymentField && ($context['skip_payment_validation'] ?? false) !== true) {
+                $paymentCtx = ($context['payment_context'] ?? null) instanceof PaymentContext
+                    ? $context['payment_context']
+                    : null;
+                $payments = $this->container?->bound(PaymentManager::class)
+                    ? $this->container->make(PaymentManager::class)
+                    : null;
+                $paymentService = $this->container?->bound(PaymentService::class)
+                    ? $this->container->make(PaymentService::class)
+                    : null;
+                $idempotencyKey = isset($context['context_idempotency_key']) && is_string($context['context_idempotency_key'])
+                    ? $context['context_idempotency_key']
+                    : null;
+                $tenantId = $context['tenant_id'] ?? null;
+                $normalizedTenant = is_int($tenantId) || is_string($tenantId) ? $tenantId : null;
+                $ownedDraftId = isset($context['owned_draft_id']) && is_string($context['owned_draft_id'])
+                    ? $context['owned_draft_id']
+                    : null;
+                $engineVersion = isset($context['engine_version']) && is_int($context['engine_version'])
+                    ? $context['engine_version']
+                    : 1;
+
+                $rule = new PaymentSettled(
+                    field: $field,
+                    formKey: $formId,
+                    fieldPath: $path,
+                    contextIdempotencyKey: $idempotencyKey,
+                    tenantId: $normalizedTenant,
+                    ownedDraftId: $ownedDraftId,
+                    validatedData: $sanitized,
+                    engineVersion: $engineVersion,
+                    paymentContext: $paymentCtx,
+                    payments: $payments instanceof PaymentManager ? $payments : null,
+                    paymentService: $paymentService instanceof PaymentService ? $paymentService : null,
+                );
+                $compiledRules[$path][] = $rule;
+                $paymentRules[$path] = $rule;
+            }
+        }
+    }
+
+    /**
+     * Validate E09 companion-path `allowOther` input while leaving Wave 4A inline mode untouched.
+     *
+     * @param  array{value: string|int, label: string, path: string, inputLabel: string, placeholder: string|null, maxLength: int, required: bool}  $spec
+     * @param  array<string, mixed>  $sanitized
+     * @param  list<string>|null  $onlyKeys
+     * @param  array<string, list<string>>  $errors
+     */
+    private function validateCompanionOtherField(
+        AbstractOptionField $field,
+        string $path,
+        mixed $value,
+        array $spec,
+        array $sanitized,
+        ?array $onlyKeys,
+        array &$errors,
+    ): void {
+        $sentinel = (string) $spec['value'];
+        $selected = false;
+        if (is_array($value)) {
+            foreach ($value as $entry) {
+                if ((is_string($entry) || is_int($entry)) && (string) $entry === $sentinel) {
+                    $selected = true;
+                    break;
+                }
+            }
+        } elseif (is_string($value) || is_int($value)) {
+            $selected = (string) $value === $sentinel;
+        }
+
+        if (! $selected) {
+            return;
+        }
+
+        $lastDot = strrpos($path, '.');
+        $parentPrefix = $lastDot !== false ? substr($path, 0, $lastDot) : '';
+        $companionPath = $parentPrefix !== '' ? "{$parentPrefix}.{$spec['path']}" : $spec['path'];
+
+        if (! $this->matchesOnlyKeys($companionPath, $onlyKeys)) {
+            return;
+        }
+
+        $companionValue = PathResolver::get($sanitized, $companionPath);
+        $customMessages = $field->getOtherValidationMessages();
+
+        if (! is_string($companionValue) || trim($companionValue) === '') {
+            if ($spec['required']) {
+                $errors[$companionPath][] = $customMessages['required'] ?? 'Please specify a value for "Other".';
+            }
+
+            return;
+        }
+
+        if (mb_strlen($companionValue, 'UTF-8') > $spec['maxLength']) {
+            $errors[$companionPath][] = $customMessages['max'] ?? "The value may not exceed {$spec['maxLength']} characters.";
+        }
+    }
+
+    private function translateNormalizationFailure(WireNormalizationFailure $failure): string
+    {
+        if (function_exists('trans')) {
+            $translated = trans($failure->messageKey, $failure->replace);
+            if (is_string($translated) && $translated !== '' && $translated !== $failure->messageKey) {
+                return $translated;
+            }
+        }
+
+        return $failure->messageKey;
     }
 
     /**

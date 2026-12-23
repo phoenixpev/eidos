@@ -17,6 +17,7 @@ use Eidos\Forms\Contracts\NodeContract;
 use Eidos\Forms\Contracts\OptionProviderContract;
 use Eidos\Forms\Contracts\PiiCategoryContract;
 use Eidos\Forms\Contracts\ProvidesLintChecks;
+use Eidos\Forms\DataProviders\ScoutOptionProvider;
 use Eidos\Forms\Destinations\Mapping\DestinationLinter;
 use Eidos\Forms\Drivers\Sms\SmsManager;
 use Eidos\Forms\Duplicates\DuplicateCheck;
@@ -25,15 +26,23 @@ use Eidos\Forms\Engine\Engine;
 use Eidos\Forms\Enums\FormMode;
 use Eidos\Forms\Enums\OversizePolicy;
 use Eidos\Forms\Exceptions\FormulaException;
+use Eidos\Forms\Exceptions\InvalidFieldConfigurationException;
 use Eidos\Forms\Exceptions\InvalidInboxProjectionException;
 use Eidos\Forms\Exceptions\NotificationConfigurationException;
 use Eidos\Forms\Fields\AbstractDisplayElement;
 use Eidos\Forms\Fields\AbstractField;
 use Eidos\Forms\Fields\AbstractOptionField;
 use Eidos\Forms\Fields\Calculated;
+use Eidos\Forms\Fields\CheckboxGroup;
+use Eidos\Forms\Fields\Combobox;
 use Eidos\Forms\Fields\DateRangePicker;
 use Eidos\Forms\Fields\FileUpload;
+use Eidos\Forms\Fields\MorphToSelect;
+use Eidos\Forms\Fields\MultiSelect;
 use Eidos\Forms\Fields\OtpInput;
+use Eidos\Forms\Fields\PaymentField;
+use Eidos\Forms\Fields\TreeSelect;
+use Eidos\Forms\Fields\VideoRecorder;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Forms\FormConfig;
 use Eidos\Forms\Formulas\FormulaAst;
@@ -43,7 +52,9 @@ use Eidos\Forms\Layouts\BlockBuilder;
 use Eidos\Forms\Layouts\Columns;
 use Eidos\Forms\Layouts\Grid;
 use Eidos\Forms\Layouts\Group;
+use Eidos\Forms\Layouts\QuestionPool;
 use Eidos\Forms\Layouts\Repeater;
+use Eidos\Forms\Layouts\Step;
 use Eidos\Forms\Logic\FunctionRegistry;
 use Eidos\Forms\Logic\LogicLinter;
 use Eidos\Forms\Logic\ServerConditionDefinition;
@@ -59,6 +70,7 @@ use Eidos\Forms\Verification\SmsVerificationChannel;
 use Illuminate\Container\Container as IlluminateContainer;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Database\Eloquent\Relations\Relation;
 use InvalidArgumentException;
 use ReflectionClass;
 use ReflectionObject;
@@ -299,6 +311,7 @@ final class FormLinter
         $this->lintOutboundDestinations($form, $config, $diagnostics);
         $this->lintNotificationRules($form, $config, $nodes, $diagnostics);
         $this->lintEnterpriseLogic($config, $collectedNodes, $scopes, $diagnostics);
+        $this->lintWave4E($config, $collectedNodes, $diagnostics);
 
         $errors = 0;
         $warnings = 0;
@@ -2571,5 +2584,198 @@ final class FormLinter
             'message' => $message,
             'meta' => $meta === [] ? new stdClass : $meta,
         ];
+    }
+
+    /**
+     * Wave 4E E07/E08/E09 static lint checks.
+     *
+     * @param  list<array{scopeId: string, path: string, graphId: string, node: NodeContract, ancestorHasRestrictedCanSee: bool, inheritedPiiCategories: list<PiiCategoryContract>, inheritedNotPii: bool}>  $collectedNodes
+     * @param  list<array{rule: string, severity: 'error'|'warning', path: string|null, message: string, meta: array<string, mixed>|stdClass}>  $diagnostics
+     */
+    private function lintWave4E(
+        FormConfig $config,
+        array $collectedNodes,
+        array &$diagnostics,
+    ): void {
+        $hasStepJumps = false;
+        foreach ($collectedNodes as $entry) {
+            if ($entry['node'] instanceof Step && $entry['node']->getJumpRules() !== []) {
+                $hasStepJumps = true;
+                break;
+            }
+        }
+
+        $isGuestReachable = $config->allowsGuestLinks() || $config->getGuestResumeConfig()?->enabled === true;
+
+        foreach ($collectedNodes as $entry) {
+            $node = $entry['node'];
+            $path = $entry['path'];
+
+            if ($node instanceof TreeSelect) {
+                try {
+                    $node->assertValidConfiguration();
+                } catch (InvalidFieldConfigurationException $exception) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'invalid_tree_select',
+                        severity: 'error',
+                        path: $path,
+                        message: $exception->getMessage(),
+                    );
+                }
+            }
+
+            if ($node instanceof AbstractOptionField) {
+                $provider = $node->getOptionProvider();
+                if ($provider instanceof ScoutOptionProvider && $provider->hasQueryWithoutEloquentScope()) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'scout_missing_eloquent_scope',
+                        severity: 'warning',
+                        path: $path,
+                        message: "Field [{$path}] uses ScoutOptionProvider::query() without eloquentScope(); selected/submitted validation will not apply the Scout filter.",
+                    );
+                }
+
+                $otherSpec = $node->getOtherSpec();
+                $allowOther = $node->getAllowOther();
+                $isMulti = $node instanceof CheckboxGroup
+                    || $node instanceof MultiSelect
+                    || ($node instanceof Combobox && $node->isMultiple());
+
+                if ($node->getExclusiveOptions() !== [] && ! $isMulti) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'E_EXCLUSIVE_SINGLE',
+                        severity: 'error',
+                        path: $path,
+                        message: "Field [{$path}] configures exclusiveOptions() on a single-select field.",
+                    );
+                }
+
+                if ($otherSpec !== null || $allowOther !== null) {
+                    $sentinel = $otherSpec !== null ? (string) $otherSpec['value'] : $allowOther['sentinel'];
+                    if ($sentinel !== '') {
+                        foreach ($node->getOptions() as $option) {
+                            if ((string) $option->value === $sentinel) {
+                                $diagnostics[] = $this->diagnostic(
+                                    rule: 'E_SENTINEL_COLLISION',
+                                    severity: 'error',
+                                    path: $path,
+                                    message: "Field [{$path}] has an option value colliding with its allowOther sentinel [{$sentinel}].",
+                                );
+                                break;
+                            }
+                        }
+                    }
+
+                    if ($node instanceof Combobox && $node->allowsCustom()) {
+                        $diagnostics[] = $this->diagnostic(
+                            rule: 'E_OTHER_UNSUPPORTED',
+                            severity: 'warning',
+                            path: $path,
+                            message: "Field [{$path}] combines allowOther() with free-text custom options.",
+                        );
+                    }
+                }
+
+                if ($node->shouldShuffleOptions()) {
+                    if ($node->getOptionProvider() !== null) {
+                        $diagnostics[] = $this->diagnostic(
+                            rule: 'E_SHUFFLE_REMOTE',
+                            severity: 'error',
+                            path: $path,
+                            message: "Field [{$path}] cannot enable shuffleOptions() on a remotely loaded option field.",
+                        );
+                    }
+
+                    $knownValues = array_map(static fn ($opt): string => (string) $opt->value, $node->getOptions());
+                    foreach ($node->getPinnedOptionValues() as $pinned) {
+                        if ($knownValues !== [] && ! in_array((string) $pinned, $knownValues, true)) {
+                            $diagnostics[] = $this->diagnostic(
+                                rule: 'E_PIN_UNKNOWN',
+                                severity: 'warning',
+                                path: $path,
+                                message: "Field [{$path}] pins unknown option value [{$pinned}].",
+                            );
+                        }
+                    }
+                }
+            }
+
+            if ($node instanceof QuestionPool) {
+                $availableCount = count($node->getChildren());
+                $draw = $node->getDraw();
+                if (is_int($draw) && $draw > $availableCount) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'E_POOL_TOO_SMALL',
+                        severity: 'error',
+                        path: $path,
+                        message: "QuestionPool [{$path}] draws {$draw} question(s) from only {$availableCount}.",
+                    );
+                } elseif (is_array($draw) && array_sum($draw) > $availableCount) {
+                    $totalRequested = array_sum($draw);
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'E_POOL_TOO_SMALL',
+                        severity: 'error',
+                        path: $path,
+                        message: "QuestionPool [{$path}] draws {$totalRequested} tagged question(s) from only {$availableCount}.",
+                    );
+                }
+            }
+
+            if ($node instanceof AbstractContainer && $node->shouldShuffleChildren() && $hasStepJumps) {
+                $diagnostics[] = $this->diagnostic(
+                    rule: 'E_SHUFFLE_LOGIC_JUMP',
+                    severity: 'error',
+                    path: $path,
+                    message: "Container [{$path}] cannot shuffle children on a form with step jump rules.",
+                );
+            }
+
+            if ($node instanceof MorphToSelect) {
+                $morphMap = Relation::morphMap();
+                foreach ($node->getTypes() as $type) {
+                    $morphKey = $type->getMorphKey();
+                    if ($morphMap === [] || ! array_key_exists($morphKey, $morphMap)) {
+                        $diagnostics[] = $this->diagnostic(
+                            rule: 'morph_map_missing',
+                            severity: 'warning',
+                            path: $path,
+                            message: "MorphToSelect [{$path}] references morph key [{$morphKey}] not registered in Relation::morphMap().",
+                        );
+                    }
+                }
+            }
+
+            if ($node instanceof VideoRecorder) {
+                $accepted = $node->getAcceptedTypes();
+                if ($accepted !== [] && ! in_array('video/*', $accepted, true) && ! in_array('video/mp4', $accepted, true) && ! in_array('video/quicktime', $accepted, true)) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'ios_video_accept_incompatible',
+                        severity: 'warning',
+                        path: $path,
+                        message: "VideoRecorder [{$path}] accepted types omit video/mp4 and video/quicktime, which may break iOS Safari uploads.",
+                    );
+                }
+            }
+
+            if ($node instanceof PaymentField) {
+                if ($isGuestReachable && $config->getBotDetectionStack() === null) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'payment_guest_missing_bot_detection',
+                        severity: 'warning',
+                        path: $path,
+                        message: "PaymentField [{$path}] on a guest-reachable form has no botDetection() stack configured.",
+                    );
+                }
+
+                if ($this->readLinterConfig('form-builder.payments.allow_redirect_methods', false) === true && ! $config->draftsEnabled()) {
+                    $diagnostics[] = $this->diagnostic(
+                        rule: 'payment_redirect_without_drafts',
+                        severity: 'warning',
+                        path: $path,
+                        message: "PaymentField [{$path}] enables redirect payment methods without drafts enabled to preserve user answers.",
+                    );
+                }
+            }
+        }
     }
 }

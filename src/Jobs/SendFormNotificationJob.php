@@ -565,6 +565,7 @@ final class SendFormNotificationJob implements ShouldBeEncrypted, ShouldQueue
             tenantId: $this->tenantId,
             notificationLogId: $this->logId,
             preEscaped: ($this->rendered['preEscaped'] ?? true) === true,
+            unsubscribeOneClickUrl: is_string($this->rendered['unsubscribeOneClickUrl'] ?? null) ? $this->rendered['unsubscribeOneClickUrl'] : null,
         );
     }
 
