@@ -4,7 +4,7 @@ All notable changes to `eidos/laravel-forms` and `@eidos/laravel-forms` are docu
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.4.0] - 2026-12-23
 
 ### Added
 
@@ -42,7 +42,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 
 #### Architecture, Performance & Insights (E12)
 
-- **`@eidos/form-builder-core@0.3.0`:** Pure ES2022, framework-free, DOM-free workspace package with zero runtime dependencies and four subpath exports (`.`, `./browser`, `./testing`, `./embed-protocol`), verified by `node scripts/check-core-boundaries.mjs --require-bundles`.
+- **`@eidos/form-builder-core@0.4.0`:** Pure ES2022, framework-free, DOM-free workspace package with zero runtime dependencies and four subpath exports (`.`, `./browser`, `./testing`, `./embed-protocol`), verified by `node scripts/check-core-boundaries.mjs --require-bundles`.
 - **Headless JSON API (`HeadlessRequestGuard`, `VerifyHeadlessRequest`):** Opt-in (`headless.enabled => false`) stateless JSON endpoints under `/api/_form-builder/v1/*` accepting `X-Form-Context` (with `X-Form-Context-Token` legacy fallback), normalized 40-character guest session IDs mapping `guest_headless:` tokens to `guest:<hmac>`, `X-Form-Schema-Format` negotiation, `201` completed / `202` queued status envelopes, and `form-builder:cache`.
 - **Batched option hydration & cacheable public options:** `BatchResolvesSelected` contract and `POST /_form-builder/{formKey}/options/hydrate` (`OptionsHydrateController`), plus opt-in `GET /_form-builder/{formKey}/fields/{field}/options` (`http_cache.options.get_transport => false`) with `ETag` / `304` handling and `Vary: X-Form-Locale, Accept-Language`.
 - **Observability & Octane:** `OpenTelemetryTracer` (`observability.otel.enabled => false`) emitting sanitized exception events (exception class name only, never raw messages or field values), four Laravel Pulse cards and recorders (`SlowOptionProviders`, `SubmissionThroughput`, `ValidationFailures`, `BotVerdicts`), Octane registry freezing (`octane.freeze_registries => true`), and `scripts/octane-smoke.php`.

@@ -4,7 +4,7 @@ This guide covers stateless integrations: the headless JSON API (`/api/_form-bui
 
 ## `@eidos/form-builder-core`
 
-`@eidos/form-builder-core` (`packages/form-builder-core`, version `0.3.0`) extracts the pure ES2022 form engine from Vue and Inertia with **zero runtime dependencies**.
+`@eidos/form-builder-core` (`packages/form-builder-core`, version `0.4.0`) extracts the pure ES2022 form engine from Vue and Inertia with **zero runtime dependencies**.
 
 | Subpath | Runtime target | Contents |
 | --- | --- | --- |
