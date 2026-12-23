@@ -34,6 +34,7 @@ return new class extends Migration
             $table->unique(['pool_id', 'claimant_ref', 'active'], 'fb_cap_claims_active_uniq');
             $table->index(['pool_id', 'status'], 'fb_cap_claims_pool_status_idx');
             $table->index(['status', 'expires_at'], 'fb_cap_claims_status_exp_idx');
+            $table->index(['claimant_ref', 'active'], 'fb_cap_claims_claimant_act_idx');
         });
     }
 
