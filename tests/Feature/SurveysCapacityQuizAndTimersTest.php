@@ -734,7 +734,7 @@ namespace {
         expect($single)->toBe(['referral' => '__other__', 'referral_other' => 'Billboard']);
 
         $multi = ChoiceMigration::moveUnknownToOther(
-            ['dietary' => ['vegan', 'Raw food', '__other__', 'Paleo'], 'dietary_other' => 'Existing'],
+            ['dietary' => ['vegan', 'Raw food', '__other__', 'Paleo'], 'custom_other' => 'Existing'],
             'dietary',
             ['vegan', 'vegetarian'],
             otherPath: 'custom_other',
@@ -1221,6 +1221,7 @@ namespace {
             ->getJson(route('form-builder.quiz.attempts.result', ['formKey' => 'e09-suite-quiz', 'attemptId' => $attemptId]))
             ->assertOk();
 
+        $this->flushHeaders();
         $signedUrl = URL::temporarySignedRoute(
             'form-builder.quiz.attempts.result',
             CarbonImmutable::now('UTC')->addMinutes(10),
@@ -1228,6 +1229,7 @@ namespace {
         );
         $this->getJson($signedUrl)->assertOk();
 
+        $this->flushHeaders();
         $this->actingAs($reviewer)
             ->getJson(route('form-builder.quiz.attempts.result', ['formKey' => 'e09-suite-quiz', 'attemptId' => $attemptId]))
             ->assertOk();
@@ -1255,6 +1257,8 @@ namespace {
 
         Carbon::setTestNow(CarbonImmutable::now('UTC')->addMinutes(31));
         CarbonImmutable::setTestNow(CarbonImmutable::now('UTC'));
+        // Refresh token after advancing past its 60-minute TTL.
+        $ownerToken = e09IssueToken(E09SuiteQuizForm::class, 'e09-suite-quiz', 'user:'.$owner->id);
         $this->actingAs($owner)
             ->withHeader('X-Form-Context-Token', $ownerToken)
             ->postJson(route('form-builder.quiz.attempts.store', ['formKey' => 'e09-suite-quiz']))

@@ -1187,7 +1187,7 @@ namespace {
         'Ancestors collapses full subtree' => [TreeStoreStrategy::Ancestors, ['ldn', 'man'], ['uk']],
         'Ancestors collapses parent + child' => [TreeStoreStrategy::Ancestors, ['uk', 'ldn'], ['uk']],
         'Ancestors collapses root' => [TreeStoreStrategy::Ancestors, ['ldn', 'man', 'par'], ['eu']],
-        'Ancestors keeps partial subtree' => [TreeStoreStrategy::Ancestors, ['ldn', 'par'], ['ldn', 'par']],
+        'Ancestors keeps partial subtree and collapses single-child branch' => [TreeStoreStrategy::Ancestors, ['ldn', 'par'], ['ldn', 'fr']],
         'All expands branch to descendants' => [TreeStoreStrategy::All, ['uk'], ['uk', 'ldn', 'man']],
         'All includes full ancestor when all leaves picked' => [TreeStoreStrategy::All, ['ldn', 'man'], ['uk', 'ldn', 'man']],
     ]);
