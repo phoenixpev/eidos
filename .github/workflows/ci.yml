@@ -113,11 +113,11 @@ jobs:
       - name: Typecheck
         run: pnpm exec vue-tsc --noEmit
 
-      - name: Run frontend tests
-        run: pnpm exec vitest run
-
       - name: Build package
         run: pnpm run build
+
+      - name: Run frontend tests
+        run: pnpm exec vitest run
 
   demo:
     name: Demo Frontend
