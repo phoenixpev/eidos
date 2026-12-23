@@ -22,7 +22,6 @@ use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Http\Middleware\RunFormMiddleware;
 use Eidos\Forms\Http\Middleware\VerifyFormContextToken;
 use Eidos\Forms\Layouts\BlockBuilder;
-use Eidos\Forms\Layouts\Group;
 use Eidos\Forms\Layouts\Repeater;
 use Eidos\Forms\Support\CapabilityAllowlistCollector;
 use Eidos\Forms\Support\ContextTokenPayload;
@@ -367,7 +366,7 @@ final class OptionsController
                     continue;
                 }
 
-                $groupPrefix = $node instanceof Group ? $node->getPrefix() : null;
+                $groupPrefix = $node->getPrefix();
                 $nextPrefix = $groupPrefix !== null && $groupPrefix !== ''
                     ? CapabilityAllowlistCollector::joinPath($prefix, $groupPrefix)
                     : $prefix;
