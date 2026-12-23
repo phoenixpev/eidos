@@ -224,9 +224,41 @@ const resumableConfig = computed<Record<string, unknown> | null>(() => {
           : null;
 });
 
-const annotatorComponent = computed(() => registry.resolveComponent('image-annotator') ?? null);
+interface LocalImageAnnotationMeta {
+    width: number;
+    height: number;
+    sha256: string;
+}
+
+interface LocalAnnotationLayer {
+    version: 1;
+    image: LocalImageAnnotationMeta;
+    shapes: unknown[];
+}
+
+interface LocalAnnotatedImageWire {
+    original?: string;
+    token?: string;
+    layer?: LocalAnnotationLayer | null;
+    annotation?: LocalAnnotationLayer | null;
+}
+
+type AnnotatedUploadedItem = UploadedFilePayload & {
+    annotation?: LocalAnnotationLayer | null;
+    sha256?: string | null;
+};
+
+const annotatorComponent = computed(
+    () =>
+        registry.resolveComponent('image-annotator') ??
+        registry.resolveField('image-annotator') ??
+        null,
+);
 const annotationConfig = computed<Record<string, unknown> | null>(() => {
-    const raw = props.field.annotation ?? props.field.props.annotatable;
+    const raw =
+        props.field.annotation ??
+        props.field.props.annotation ??
+        props.field.props.annotatable;
     return raw && typeof raw === 'object' && !Array.isArray(raw)
         ? (raw as Record<string, unknown>)
         : raw === true
@@ -235,6 +267,26 @@ const annotationConfig = computed<Record<string, unknown> | null>(() => {
 });
 const annotatorOpen = shallowRef(false);
 const annotatingItem = shallowRef<UploadedFilePayload | null>(null);
+const annotatingIndex = shallowRef(0);
+
+function resolveImageMeta(item: UploadedFilePayload): LocalImageAnnotationMeta | null {
+    const annotated = item as AnnotatedUploadedItem;
+    if (annotated.annotation?.image) {
+        return annotated.annotation.image;
+    }
+    const width = typeof item.width === 'number' && item.width > 0 ? item.width : 0;
+    const height = typeof item.height === 'number' && item.height > 0 ? item.height : 0;
+    const sha256 = typeof annotated.sha256 === 'string' ? annotated.sha256.trim() : '';
+    if (width > 0 && height > 0 && sha256.length === 64) {
+        return { width, height, sha256 };
+    }
+    return null;
+}
+
+function resolveInitialLayer(item: UploadedFilePayload): LocalAnnotationLayer | null {
+    const annotated = item as AnnotatedUploadedItem;
+    return annotated.annotation ?? null;
+}
 
 function canAnnotateItem(item: UploadedFilePayload): boolean {
     if (!annotationConfig.value || !annotatorComponent.value || isControlDisabled.value) {
@@ -246,21 +298,40 @@ function canAnnotateItem(item: UploadedFilePayload): boolean {
     return item.status === 'clean';
 }
 
-function openAnnotator(item: UploadedFilePayload): void {
+function openAnnotator(item: UploadedFilePayload, index = 0): void {
     if (!canAnnotateItem(item)) {
         return;
     }
     annotatingItem.value = item;
+    annotatingIndex.value = index;
     annotatorOpen.value = true;
 }
 
-function handleAnnotationSaved(payload: { layer?: unknown; layerHash?: string | null }): void {
+function handleAnnotationSaved(payload: LocalAnnotatedImageWire): void {
     const target = annotatingItem.value;
     if (target) {
+        const savedToken =
+            typeof payload?.token === 'string' && payload.token.length > 0
+                ? payload.token
+                : typeof payload?.original === 'string' && payload.original.length > 0
+                  ? payload.original
+                  : target.token;
+        const savedAnnotation =
+            payload?.annotation !== undefined
+                ? payload.annotation
+                : (payload?.layer ?? null);
+        const updatedItem: AnnotatedUploadedItem = {
+            ...target,
+            token: savedToken,
+            annotation: savedAnnotation,
+        };
+        commitList(
+            items.value.map((entry) => (entry.token === target.token ? updatedItem : entry)),
+        );
         runtime?.emitEvent?.('annotation-saved', {
             path: uploadFieldPath.value,
-            token: target.token,
-            layerHash: payload?.layerHash ?? null,
+            token: savedToken,
+            layerHash: savedAnnotation?.image?.sha256 ?? null,
         });
     }
     annotatorOpen.value = false;
@@ -1222,6 +1293,68 @@ async function deleteTempUploadBestEffort(token: string): Promise<void> {
     }
 }
 
+async function handleResumableUploaded(result: UploadedFilePayload): Promise<void> {
+    if (isUnmounted || isControlDisabled.value || !result?.token) {
+        return;
+    }
+    uploadError.value = null;
+    runtime?.emitEvent?.('upload-status', {
+        path: uploadFieldPath.value,
+        token: result.token,
+        status: result.status ?? 'uploaded',
+        progress: 100,
+    });
+    if (!isMultiple.value) {
+        const previous = items.value[0];
+        if (scanningEnabled.value && isBlockedUploadPayload(result.status, result.scan)) {
+            clearRetainedItems(result.token);
+            if (previous?.token && previous.token !== result.token) {
+                disposeScanEntry(previous.token);
+            }
+            retainBlockedItem(result);
+            if (previous) {
+                commitList([]);
+                if (previous.token && previous.token !== result.token && uploadEndpoint.value) {
+                    void deleteTempUploadBestEffort(previous.token);
+                }
+            }
+            return;
+        }
+        if (scanningEnabled.value) {
+            clearRetainedItems(result.token);
+            if (previous?.token && previous.token !== result.token) {
+                disposeScanEntry(previous.token);
+            }
+        }
+        commitList([result]);
+        if (previous?.token && previous.token !== result.token && uploadEndpoint.value) {
+            void deleteTempUploadBestEffort(previous.token);
+        }
+        await nextTick();
+        if (!isUnmounted && scanningEnabled.value && shouldManageScanEntry(result)) {
+            ensureScanEntry(result);
+        }
+        return;
+    }
+    if (maxFiles.value !== null && items.value.length >= maxFiles.value) {
+        void deleteTempUploadBestEffort(result.token);
+        uploadError.value = `Maximum of ${maxFiles.value} images reached.`;
+        return;
+    }
+    if (scanningEnabled.value && isBlockedUploadPayload(result.status, result.scan)) {
+        retainBlockedItem(result);
+        return;
+    }
+    if (items.value.some((entry) => entry.token === result.token)) {
+        return;
+    }
+    commitList([...items.value, result]);
+    await nextTick();
+    if (!isUnmounted && scanningEnabled.value && shouldManageScanEntry(result)) {
+        ensureScanEntry(result);
+    }
+}
+
 function handleFileInputChange(event: Event): void {
     const target = event.target as HTMLInputElement;
     if (target.files) {
@@ -1821,7 +1954,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                                             data-slot="annotate-button"
                                             :aria-label="`Annotate ${entry.item.name}`"
                                             class="fb-touch-target text-fb-primary hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center justify-center rounded-sm px-1.5 py-0.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2"
-                                            @click="openAnnotator(entry.item)"
+                                            @click="openAnnotator(entry.item, idx)"
                                         >
                                             Annotate
                                         </button>
@@ -1939,7 +2072,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                                         data-slot="annotate-button"
                                         :aria-label="`Annotate ${item.name}`"
                                         class="fb-touch-target text-fb-primary hover:bg-fb-surface-muted focus-visible:ring-fb-ring inline-flex items-center justify-center rounded-sm px-1.5 py-0.5 text-[11px] font-medium focus-visible:outline-none focus-visible:ring-2"
-                                        @click="openAnnotator(item)"
+                                        @click="openAnnotator(item, idx)"
                                     >
                                         Annotate
                                     </button>
@@ -1977,6 +2110,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                     :upload-endpoint="uploadEndpoint"
                     :context-token="runtime?.contextToken.value ?? ''"
                     :disabled="isControlDisabled"
+                    :on-uploaded="handleResumableUploaded"
                 >
                     <component
                         :is="resumableComponent"
@@ -1986,6 +2120,7 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                         :upload-endpoint="uploadEndpoint"
                         :context-token="runtime?.contextToken.value ?? ''"
                         :disabled="isControlDisabled"
+                        :on-uploaded="handleResumableUploaded"
                     />
                 </slot>
 
@@ -1996,6 +2131,16 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                     :config="annotationConfig"
                     :item="annotatingItem"
                     :open="annotatorOpen"
+                    :field-path="uploadFieldPath"
+                    :index="annotatingIndex"
+                    :token="annotatingItem?.token ?? ''"
+                    :filename="annotatingItem?.name ?? ''"
+                    :image-src="annotatingItem ? safePreviewUrl(annotatingItem) : null"
+                    :image-meta="annotatingItem ? resolveImageMeta(annotatingItem) : null"
+                    :upload-status="annotatingItem?.status ?? null"
+                    :initial-layer="annotatingItem ? resolveInitialLayer(annotatingItem) : null"
+                    :annotation="annotationConfig"
+                    :hide-trigger="true"
                     :on-save="handleAnnotationSaved"
                     :on-open-change="handleAnnotatorOpenChange"
                 >
@@ -2003,8 +2148,16 @@ function mergeDescribedBy(base: string | undefined): string | undefined {
                         :is="annotatorComponent"
                         v-if="annotatorComponent && annotatingItem"
                         :open="annotatorOpen"
-                        :image-url="safePreviewUrl(annotatingItem) ?? ''"
-                        :config="annotationConfig"
+                        :field-path="uploadFieldPath"
+                        :index="annotatingIndex"
+                        :token="annotatingItem.token"
+                        :filename="annotatingItem.name"
+                        :image-src="safePreviewUrl(annotatingItem)"
+                        :image-meta="resolveImageMeta(annotatingItem)"
+                        :upload-status="annotatingItem.status ?? null"
+                        :initial-layer="resolveInitialLayer(annotatingItem)"
+                        :annotation="annotationConfig"
+                        :hide-trigger="true"
                         @update:open="handleAnnotatorOpenChange"
                         @save="handleAnnotationSaved"
                     />

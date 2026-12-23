@@ -295,6 +295,11 @@ export function useMorphToSelect(options: UseMorphToSelectOptions) {
                 : null;
 
         if (normalized === activeType.value) {
+            if (normalized === null && currentValue.value !== null) {
+                selectedOption.value = null;
+                options.onUpdateModelValue(null);
+                options.onTypeChanged?.(null);
+            }
             return;
         }
 

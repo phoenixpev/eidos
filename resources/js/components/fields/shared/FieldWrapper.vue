@@ -994,6 +994,7 @@ async function handleCopy(): Promise<void> {
         <!-- Keep <legend> as a direct child of <fieldset> for WCAG / screen-reader compatibility -->
         <legend
             v-if="useFieldset && showHeaderLabel"
+            :id="labelId"
             :data-slot="DATA_SLOT.fieldLabel"
             :class="
                 cn(
@@ -1097,6 +1098,7 @@ async function handleCopy(): Promise<void> {
                     </span>
                     <label
                         v-else
+                        :id="labelId"
                         :for="id"
                         :data-slot="DATA_SLOT.fieldLabel"
                         :class="labelClasses"

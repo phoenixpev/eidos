@@ -176,6 +176,7 @@ const selectedScalarValue = computed<string | number | null>(() =>
     extractSingleScalar(props.modelValue),
 );
 const choice = useChoice(props.field.path, {
+    fieldPath: () => fieldModelPath.value,
     field: () => props.field,
     value: () => selectedScalarValue.value,
     multiple: false,
@@ -1884,6 +1885,26 @@ watch(selectedScalarValue, (next) => {
                     @focus="emit('focus', $event)"
                 />
             </div>
+
+            <p
+                v-if="capacityController?.warningMessage.value"
+                data-slot="capacity-warning"
+                role="alert"
+                class="text-fb-warning mt-2 text-start text-xs font-medium"
+            >
+                {{ capacityController.warningMessage.value }}
+            </p>
+
+            <span
+                v-if="props.field.capacity || capacityController"
+                data-slot="capacity-hold-status"
+                class="sr-only"
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+            >
+                {{ capacityController?.holdAnnouncement.value ?? '' }}
+            </span>
 
             <span
                 v-if="companionOtherSpec"

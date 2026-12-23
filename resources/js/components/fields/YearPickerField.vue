@@ -12,7 +12,15 @@ import {
     ComboboxTrigger,
     ComboboxViewport,
 } from 'reka-ui';
-import { computed, inject, shallowRef, useTemplateRef, type CSSProperties, type InjectionKey } from 'vue';
+import {
+    computed,
+    inject,
+    shallowRef,
+    useTemplateRef,
+    type ComponentPublicInstance,
+    type CSSProperties,
+    type InjectionKey,
+} from 'vue';
 import { useOptionalFormRuntime } from '../../composables/context';
 import { useVirtualOptions, type VirtualItemSlice } from '../../composables/useVirtualOptions';
 import { buildYearOptions, filterYearOptions } from '../../engine/calendarUnits';
@@ -45,13 +53,17 @@ function readYearConfig(field: FieldSchema): YearConfig {
             ? raw.min
             : typeof field.props.minYear === 'number' && Number.isInteger(field.props.minYear)
               ? field.props.minYear
-              : nowYear - 100;
+              : typeof field.props.min === 'number' && Number.isInteger(field.props.min)
+                ? field.props.min
+                : nowYear - 100;
     const max =
         typeof raw?.max === 'number' && Number.isInteger(raw.max)
             ? raw.max
             : typeof field.props.maxYear === 'number' && Number.isInteger(field.props.maxYear)
               ? field.props.maxYear
-              : nowYear + 10;
+              : typeof field.props.max === 'number' && Number.isInteger(field.props.max)
+                ? field.props.max
+                : nowYear + 10;
     return {
         min,
         max,
@@ -66,7 +78,17 @@ const isClearable = computed(() => props.field.props.clearable !== false);
 
 const open = shallowRef(false);
 const searchText = shallowRef('');
-const viewportRef = useTemplateRef<HTMLElement>('viewportEl');
+const viewportRef = useTemplateRef<ComponentPublicInstance | HTMLElement>('viewportEl');
+const viewportElement = computed<HTMLElement | null>(() => {
+    const target = viewportRef.value;
+    if (!target) {
+        return null;
+    }
+    if (target instanceof HTMLElement) {
+        return target;
+    }
+    return '$el' in target && target.$el instanceof HTMLElement ? target.$el : null;
+});
 
 const allYears = computed<number[]>(() =>
     buildYearOptions(config.value.min, config.value.max, config.value.descending),
@@ -86,8 +108,11 @@ const numericValue = computed<number | undefined>(() => {
 
 const virtual = useVirtualOptions({
     count: () => filteredYears.value.length,
-    scrollElement: () => viewportRef.value,
-    enabled: () => open.value && filteredYears.value.length > VIRTUALIZE_THRESHOLD,
+    scrollElement: () => viewportElement.value,
+    enabled: () =>
+        open.value &&
+        viewportElement.value !== null &&
+        filteredYears.value.length > VIRTUALIZE_THRESHOLD,
     estimateSize: () => 36,
 });
 

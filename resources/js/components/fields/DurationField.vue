@@ -47,12 +47,19 @@ function readDurationConfig(field: FieldSchema): DurationConfig {
     const validUnits = Array.isArray(rawUnits)
         ? rawUnits.filter((u): u is DurationUnit => DURATION_UNITS.includes(u))
         : (['hours', 'minutes'] as DurationUnit[]);
+    const rawStoreAs = raw?.storeAs ?? field.props.storeAs;
+    const rawMin = raw?.min ?? field.props.min;
+    const rawMax = raw?.max ?? field.props.max;
+    const rawSteps = raw?.steps ?? field.props.steps;
     return {
         units: validUnits.length > 0 ? validUnits : ['hours', 'minutes'],
-        storeAs: raw?.storeAs === 'iso8601' ? 'iso8601' : 'seconds',
-        min: raw?.min ?? null,
-        max: raw?.max ?? null,
-        steps: raw?.steps ?? {},
+        storeAs: rawStoreAs === 'iso8601' ? 'iso8601' : 'seconds',
+        min: typeof rawMin === 'number' || typeof rawMin === 'string' ? rawMin : null,
+        max: typeof rawMax === 'number' || typeof rawMax === 'string' ? rawMax : null,
+        steps:
+            rawSteps && typeof rawSteps === 'object' && !Array.isArray(rawSteps)
+                ? (rawSteps as DurationConfig['steps'])
+                : {},
         normalizeOnBlur: raw?.normalizeOnBlur ?? field.props.normalizeOnBlur === true,
     };
 }
@@ -154,6 +161,7 @@ const viewDisplay = computed<string>(() => {
         :readonly="readonly"
         :required="required"
         :loading="loading"
+        :use-fieldset="true"
         :hide-chrome="true"
     >
         <template #default="{ describedBy, invalid, required: ariaRequired, inputClasses }">

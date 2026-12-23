@@ -51,6 +51,7 @@ const resolvedHeadingLevel = computed<number>(() =>
         : clampHeadingLevel(inheritedHeadingLevel.value),
 );
 const headingTag = computed<string>(() => `h${resolvedHeadingLevel.value}`);
+const subHeadingTag = computed<string>(() => `h${Math.min(6, resolvedHeadingLevel.value + 1)}`);
 
 const clampedPercent = computed<number>(() => {
     if (!Number.isFinite(props.result.scorePercent)) {
@@ -340,7 +341,9 @@ const buttonBase =
         </div>
 
         <section v-if="showSections" data-slot="quiz-result-sections" class="space-y-2">
-            <h3 class="text-sm font-semibold text-fb-foreground">Section breakdown</h3>
+            <component :is="subHeadingTag" class="text-sm font-semibold text-fb-foreground">
+                Section breakdown
+            </component>
             <div class="overflow-x-auto rounded-[var(--radius-fb-input)] border border-fb-border-subtle">
                 <table class="w-full border-collapse text-start text-sm">
                     <thead class="bg-fb-surface-muted text-xs font-medium text-fb-muted">
@@ -362,7 +365,9 @@ const buttonBase =
         </section>
 
         <section v-if="showQuestions" data-slot="quiz-result-questions" class="space-y-3">
-            <h3 class="text-sm font-semibold text-fb-foreground">Question review</h3>
+            <component :is="subHeadingTag" class="text-sm font-semibold text-fb-foreground">
+                Question review
+            </component>
             <ol class="space-y-3">
                 <li
                     v-for="(question, idx) in props.result.questions"
