@@ -80,6 +80,39 @@ final class HeadlessRequestGuard
             );
         }
 
+        $formClass = $this->headlessRegistry->resolve($formKey);
+        if ($formClass === null) {
+            return HeadlessErrorResponse::make(
+                FormErrorCode::FormNotFound,
+                'The requested form could not be found.',
+                404,
+                schemaFormat: HeadlessSchemaFormat::CURRENT,
+            );
+        }
+
+        $form = $this->container->make($formClass);
+        if (! $form instanceof AbstractForm) {
+            return HeadlessErrorResponse::make(
+                FormErrorCode::FormNotFound,
+                'The requested form could not be found.',
+                404,
+                schemaFormat: HeadlessSchemaFormat::CURRENT,
+            );
+        }
+
+        $headlessConfig = HeadlessConfig::fromForm($form, $config);
+        $explicitlyListed = $this->headlessRegistry instanceof HeadlessFormRegistry
+            && $this->headlessRegistry->isExplicitlyRegistered($formKey);
+
+        if (! $headlessConfig->enabled && ! $explicitlyListed) {
+            return HeadlessErrorResponse::make(
+                FormErrorCode::FormNotFound,
+                'The requested form could not be found.',
+                404,
+                schemaFormat: HeadlessSchemaFormat::CURRENT,
+            );
+        }
+
         $schemaFormat = HeadlessSchemaFormat::negotiate($request, $config);
         if ($schemaFormat === null) {
             return HeadlessErrorResponse::make(
@@ -95,39 +128,6 @@ final class HeadlessRequestGuard
             if ($oversized !== null) {
                 return $oversized;
             }
-        }
-
-        $formClass = $this->headlessRegistry->resolve($formKey);
-        if ($formClass === null) {
-            return HeadlessErrorResponse::make(
-                FormErrorCode::FormNotFound,
-                'The requested form could not be found.',
-                404,
-                schemaFormat: $schemaFormat,
-            );
-        }
-
-        $form = $this->container->make($formClass);
-        if (! $form instanceof AbstractForm) {
-            return HeadlessErrorResponse::make(
-                FormErrorCode::FormNotFound,
-                'The requested form could not be found.',
-                404,
-                schemaFormat: $schemaFormat,
-            );
-        }
-
-        $headlessConfig = HeadlessConfig::fromForm($form, $config);
-        $explicitlyListed = $this->headlessRegistry instanceof HeadlessFormRegistry
-            && $this->headlessRegistry->isExplicitlyRegistered($formKey);
-
-        if (! $headlessConfig->enabled && ! $explicitlyListed) {
-            return HeadlessErrorResponse::make(
-                FormErrorCode::FormNotFound,
-                'The requested form could not be found.',
-                404,
-                schemaFormat: $schemaFormat,
-            );
         }
 
         $user = $this->resolveAuthenticatedUser($request, $headlessConfig->guard);
@@ -592,7 +592,16 @@ final class HeadlessRequestGuard
             }
         }
 
-        $requestUser = $request->user($guard) ?? $request->user();
+        try {
+            $requestUser = $request->user($guard);
+            if ($requestUser instanceof Authenticatable) {
+                return $requestUser;
+            }
+        } catch (Throwable) {
+            // Fall through to default request user resolver when the configured guard is undefined.
+        }
+
+        $requestUser = $request->user();
 
         return $requestUser instanceof Authenticatable ? $requestUser : null;
     }

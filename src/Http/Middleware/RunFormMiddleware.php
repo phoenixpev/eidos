@@ -6,6 +6,7 @@ namespace Eidos\Forms\Http\Middleware;
 
 use Closure;
 use Eidos\Forms\Exceptions\InvalidContextTokenException;
+use Eidos\Forms\FormBuilderRegistry;
 use Eidos\Forms\Forms\AbstractForm;
 use Eidos\Forms\Support\ContextSigner;
 use Eidos\Forms\Support\ContextTokenPayload;
@@ -29,10 +30,17 @@ final class RunFormMiddleware
     /**
      * @param  Closure(Request): Response  $next
      */
-    public function handle(Request $request, Closure $next): Response
+    public function handle(Request $request, Closure $next, string ...$options): Response
     {
+        $allowMissingSubject = in_array('allow_missing_subject', $options, true);
+        $optionalContext = in_array('optional_context', $options, true);
+
         $payload = $request->attributes->get(VerifyFormContextToken::CONTEXT_ATTRIBUTE);
         if (! $payload instanceof ContextTokenPayload) {
+            if ($optionalContext) {
+                return self::runForRouteForm($request, $this->container, $next);
+            }
+
             return new JsonResponse([
                 'error' => InvalidContextTokenException::ERROR_CODE,
                 'code' => InvalidContextTokenException::ERROR_CODE,
@@ -40,7 +48,13 @@ final class RunFormMiddleware
             ], InvalidContextTokenException::STATUS_CODE);
         }
 
-        return self::runWithPayload($request, $payload, $this->container, $next);
+        return self::runWithPayload(
+            $request,
+            $payload,
+            $this->container,
+            $next,
+            allowMissingSubject: $allowMissingSubject,
+        );
     }
 
     /**
@@ -58,6 +72,7 @@ final class RunFormMiddleware
         Closure $next,
         array $responseHeaders = [],
         ?Closure $allowsGuestLinks = null,
+        bool $allowMissingSubject = false,
     ): Response {
         $form = $container->make($payload->formClass);
         if (! $form instanceof AbstractForm) {
@@ -80,22 +95,56 @@ final class RunFormMiddleware
 
         if ($payload->subjectType !== null && $payload->subjectId !== null) {
             if (! class_exists($payload->subjectType) || ! is_subclass_of($payload->subjectType, Model::class)) {
-                return self::recordNotFoundResponse($responseHeaders);
+                if (! $allowMissingSubject) {
+                    return self::recordNotFoundResponse($responseHeaders);
+                }
+            } else {
+                /** @var class-string<Model> $subjectClass */
+                $subjectClass = $payload->subjectType;
+                $record = $subjectClass::query()->find($payload->subjectId);
+                if ($record instanceof Model) {
+                    $form->forRecord($record);
+                } elseif (! $allowMissingSubject) {
+                    return self::recordNotFoundResponse($responseHeaders);
+                }
             }
-
-            /** @var class-string<Model> $subjectClass */
-            $subjectClass = $payload->subjectType;
-            $record = $subjectClass::query()->find($payload->subjectId);
-            if (! $record instanceof Model) {
-                return self::recordNotFoundResponse($responseHeaders);
-            }
-
-            $form->forRecord($record);
         }
 
         $request->attributes->set(VerifyFormContextToken::CONTEXT_ATTRIBUTE, $payload);
         $request->attributes->set(self::FORM_ATTRIBUTE, $form);
 
+        return self::throughFormMiddleware($request, $form, $container, $next);
+    }
+
+    /**
+     * Resolve the form from the route `{formKey}` for pre-token routes (e.g. submission lookup)
+     * and run its effective middleware pipeline without requiring a context token.
+     *
+     * @param  Closure(Request): Response  $next
+     */
+    private static function runForRouteForm(Request $request, Container $container, Closure $next): Response
+    {
+        $formKey = $request->route('formKey');
+        if (! is_string($formKey) || $formKey === '' || ! $container->bound(FormBuilderRegistry::class)) {
+            return $next($request);
+        }
+
+        $registry = $container->make(FormBuilderRegistry::class);
+        if (! $registry->hasForm($formKey)) {
+            return $next($request);
+        }
+
+        $form = $registry->resolve($formKey);
+        $request->attributes->set(self::FORM_ATTRIBUTE, $form);
+
+        return self::throughFormMiddleware($request, $form, $container, $next);
+    }
+
+    /**
+     * @param  Closure(Request): Response  $next
+     */
+    private static function throughFormMiddleware(Request $request, AbstractForm $form, Container $container, Closure $next): Response
+    {
         $middleware = self::resolveAliases($form->getEffectiveMiddleware(), $container);
         if ($middleware === []) {
             return $next($request);

@@ -837,13 +837,13 @@ return [
             ],
             'hubspot' => [
                 'base_url' => env('FORM_BUILDER_HUBSPOT_BASE_URL', 'https://api.hubapi.com'),
-                'api_version' => env('FORM_BUILDER_HUBSPOT_API_VERSION', 'v3'),
+                'api_version' => env('FORM_BUILDER_HUBSPOT_API_VERSION', '2026-09'),
                 'allowed_hosts' => ['api.hubapi.com'],
-                'path_template' => '/crm/{api_version}/objects/{object_type}/batch/upsert',
-                'create_path_template' => '/crm/{api_version}/objects/{object_type}',
+                'path_template' => '/crm/objects/{version}/{object}/batch/upsert',
+                'create_path_template' => '/crm/objects/{version}/{object}',
             ],
             'salesforce' => [
-                'api_version' => env('FORM_BUILDER_SALESFORCE_API_VERSION', 'v61.0'),
+                'api_version' => env('FORM_BUILDER_SALESFORCE_API_VERSION', '64.0'),
                 'pause_at_usage_ratio' => 0.9,
             ],
         ],
