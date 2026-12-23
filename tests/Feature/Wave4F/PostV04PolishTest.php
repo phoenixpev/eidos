@@ -383,7 +383,7 @@ it('accepts promoted tenant-prefixed paths for the matching tenant and rejects c
 it('generates temporary URLs for matching promoted tenant-prefixed paths and suppresses cross-tenant URLs in SubmissionExporter', function (): void {
     $requestedPaths = [];
     Storage::disk('local')->buildTemporaryUrlsUsing(
-        static function (string $path, DateTimeInterface $expiration, array $options = []) use (&$requestedPaths): string {
+        function (string $path, DateTimeInterface $expiration, array $options = []) use (&$requestedPaths): string {
             $requestedPaths[] = $path;
 
             return "https://files.test/{$path}?expires={$expiration->getTimestamp()}";
