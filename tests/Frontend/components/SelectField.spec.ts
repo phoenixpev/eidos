@@ -427,6 +427,185 @@ describe('SelectField', () => {
         expect(wrapper.emitted('update:modelValue')?.[0]).toEqual([2]);
     });
 
+    it('renders visible outline focus classes without bare outline-none in native mode', () => {
+        const wrapper = track(
+            mount(SelectField, {
+                props: {
+                    field: makeSelectField({
+                        props: { native: true },
+                        options: [
+                            { value: 1, label: 'One' },
+                            { value: 2, label: 'Two' },
+                        ],
+                    }),
+                    modelValue: null,
+                    id: 'fb-demo-native-focus',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        const select = wrapper.get('select#fb-demo-native-focus');
+        const classes = select.classes();
+        expect(classes).toContain('focus-visible:outline-solid');
+        expect(classes).toContain('focus-visible:outline-2');
+        expect(classes).toContain('focus-visible:outline-offset-2');
+        expect(classes).toContain('focus-visible:outline-fb-ring');
+        expect(classes).toContain('focus-visible:ring-0');
+        expect(classes).not.toContain('focus-visible:outline-none');
+        expect(classes).not.toContain('focus-visible:ring-2');
+    });
+
+    it('renders danger outline focus classes for invalid native select', () => {
+        const wrapper = track(
+            mount(SelectField, {
+                props: {
+                    field: makeSelectField({
+                        props: { native: true },
+                        options: [
+                            { value: 1, label: 'One' },
+                            { value: 2, label: 'Two' },
+                        ],
+                    }),
+                    modelValue: null,
+                    id: 'fb-demo-native-invalid-focus',
+                    errors: ['Required'],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        const select = wrapper.get('select#fb-demo-native-invalid-focus');
+        const classes = select.classes();
+        expect(classes).toContain('focus-visible:outline-fb-danger');
+        expect(classes).toContain('focus-visible:outline-solid');
+        expect(classes).toContain('focus-visible:outline-2');
+        expect(classes).toContain('focus-visible:outline-offset-2');
+        expect(classes).toContain('focus-visible:ring-0');
+        expect(classes).not.toContain('focus-visible:outline-fb-ring');
+        expect(classes).not.toContain('focus-visible:outline-fb-warning');
+        expect(classes).not.toContain('focus-visible:outline-none');
+        expect(classes).not.toContain('focus-visible:ring-2');
+    });
+
+    it('renders warning outline focus classes for soft-warning native select and lets errors take precedence', async () => {
+        const wrapper = track(
+            mount(SelectField, {
+                props: {
+                    field: makeSelectField({
+                        props: { native: true },
+                        options: [
+                            { value: 1, label: 'One' },
+                            { value: 2, label: 'Two' },
+                        ],
+                    }),
+                    modelValue: null,
+                    id: 'fb-demo-native-warning-focus',
+                    errors: [],
+                    warnings: ['Soft check'],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        const select = wrapper.get('select#fb-demo-native-warning-focus');
+        const warningClasses = select.classes();
+        expect(warningClasses).toContain('focus-visible:outline-fb-warning');
+        expect(warningClasses).toContain('focus-visible:outline-solid');
+        expect(warningClasses).toContain('focus-visible:outline-2');
+        expect(warningClasses).toContain('focus-visible:outline-offset-2');
+        expect(warningClasses).toContain('focus-visible:ring-0');
+        expect(warningClasses).not.toContain('focus-visible:outline-fb-ring');
+        expect(warningClasses).not.toContain('focus-visible:outline-fb-danger');
+        expect(warningClasses).not.toContain('focus-visible:outline-none');
+        expect(warningClasses).not.toContain('focus-visible:ring-2');
+
+        await wrapper.setProps({ errors: ['Required'] });
+        const errorClasses = select.classes();
+        expect(errorClasses).toContain('focus-visible:outline-fb-danger');
+        expect(errorClasses).not.toContain('focus-visible:outline-fb-warning');
+        expect(errorClasses).not.toContain('focus-visible:outline-fb-ring');
+    });
+
+    it('retains focus-visible:outline-none and ring-0 on inner native select inside addon chrome', () => {
+        const wrapper = track(
+            mount(SelectField, {
+                props: {
+                    field: makeSelectField({
+                        prefix: '$',
+                        props: { native: true },
+                        options: [
+                            { value: 1, label: 'One' },
+                            { value: 2, label: 'Two' },
+                        ],
+                    }),
+                    modelValue: null,
+                    id: 'fb-demo-native-chrome-focus',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        const select = wrapper.get('select#fb-demo-native-chrome-focus');
+        const classes = select.classes();
+        expect(classes).toContain('focus-visible:outline-none');
+        expect(classes).toContain('focus-visible:ring-0');
+        expect(classes).not.toContain('focus-visible:outline-solid');
+        expect(classes).not.toContain('focus-visible:outline-2');
+        expect(classes).not.toContain('focus-visible:outline-offset-2');
+        expect(classes).not.toContain('focus-visible:outline-fb-ring');
+    });
+
+    it('lets consumer field.inputClass override default native select outline focus class last in cn', () => {
+        const wrapper = track(
+            mount(SelectField, {
+                props: {
+                    field: makeSelectField({
+                        inputClass: 'focus-visible:outline-fb-primary',
+                        props: { native: true },
+                        options: [
+                            { value: 1, label: 'One' },
+                            { value: 2, label: 'Two' },
+                        ],
+                    }),
+                    modelValue: null,
+                    id: 'fb-demo-native-custom-focus',
+                    errors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: false,
+                    loading: false,
+                },
+            }),
+        );
+
+        const select = wrapper.get('select#fb-demo-native-custom-focus');
+        const classes = select.classes();
+        expect(classes).toContain('focus-visible:outline-fb-primary');
+        expect(classes.at(-1)).toBe('focus-visible:outline-fb-primary');
+        expect(classes).toContain('focus-visible:outline-solid');
+        expect(classes).toContain('focus-visible:outline-2');
+        expect(classes).toContain('focus-visible:outline-offset-2');
+        expect(classes).toContain('focus-visible:ring-0');
+        expect(classes).not.toContain('focus-visible:outline-fb-ring');
+        expect(classes).not.toContain('focus-visible:outline-none');
+        expect(classes).not.toContain('focus-visible:ring-2');
+    });
+
     it('fetches remote options on open and keeps sentinel out of emitted values and DOM values', async () => {
         const fetchMock = vi.fn<typeof fetch>().mockResolvedValue(
             new Response(

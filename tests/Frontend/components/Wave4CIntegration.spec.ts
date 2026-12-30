@@ -1420,7 +1420,7 @@ describe('Wave4CIntegration', () => {
         type InertiaOpts = NonNullable<Parameters<typeof router.post>[2]>;
         type InertiaActiveVisit = Parameters<NonNullable<InertiaOpts['onFinish']>>[0];
         const noop = (): void => {};
-        const fakeVisit: InertiaActiveVisit = {
+        const fakeVisitData: Partial<InertiaActiveVisit> = {
             method: 'post',
             data: {},
             replace: false,
@@ -1457,6 +1457,7 @@ describe('Wave4CIntegration', () => {
             onPrefetched: noop,
             onPrefetching: noop,
         };
+        const fakeVisit = fakeVisitData as InertiaActiveVisit;
 
         const dispatchInvalid = (status: number, data: unknown): CustomEvent => {
             const ev = new CustomEvent('inertia:invalid', {
@@ -2242,7 +2243,7 @@ describe('Wave4CIntegration', () => {
         type InertiaOpts = NonNullable<Parameters<typeof router.post>[2]>;
         type InertiaActiveVisit = Parameters<NonNullable<InertiaOpts['onFinish']>>[0];
         const noop = (): void => {};
-        const fakeVisit: InertiaActiveVisit = {
+        const fakeVisitData: Partial<InertiaActiveVisit> = {
             method: 'post',
             data: {},
             replace: false,
@@ -2279,6 +2280,7 @@ describe('Wave4CIntegration', () => {
             onPrefetched: noop,
             onPrefetching: noop,
         };
+        const fakeVisit = fakeVisitData as InertiaActiveVisit;
         vi.spyOn(router, 'post').mockImplementation((_url, _data, opts) => {
             opts?.onStart?.(fakeVisit);
         });

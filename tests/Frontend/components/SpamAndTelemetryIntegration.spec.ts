@@ -18,6 +18,7 @@ interface CapturedXhrRequest {
 }
 
 type InertiaPostOptions = NonNullable<Parameters<typeof router.post>[2]>;
+type InertiaPage = Parameters<NonNullable<InertiaPostOptions['onSuccess']>>[0];
 type InertiaActiveVisit = Parameters<NonNullable<InertiaPostOptions['onFinish']>>[0];
 
 const mockedState = vi.hoisted(() => ({
@@ -725,7 +726,7 @@ describe('Spam and Telemetry Integration', () => {
         fetchMock.mockClear();
         runtime.setCaptchaToken?.('single-use-captcha-token');
         postSpy.mockImplementationOnce((_url, _data, options) => {
-            options?.onSuccess?.({
+            const page: Partial<InertiaPage> = {
                 component: 'Test',
                 url: '/submit',
                 version: null,
@@ -743,7 +744,8 @@ describe('Spam and Telemetry Integration', () => {
                 },
                 flash: {},
                 rememberedState: {},
-            });
+            };
+            options?.onSuccess?.(page as InertiaPage);
             options?.onFinish?.({} as InertiaActiveVisit);
         });
 

@@ -1,6 +1,6 @@
 import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { defineComponent, h, nextTick, shallowRef } from 'vue';
+import { defineComponent, effectScope, h, nextTick, shallowRef } from 'vue';
 import {
     addressPluginComponents,
     FormAddressSearch,
@@ -11,6 +11,7 @@ import {
     FormCodeEditor,
     useCodeEditor,
     type CodeMirrorBundle,
+    type CodeMirrorEditorViewLike,
 } from '@/plugins/code-editor';
 import {
     FormLocationPicker,
@@ -92,11 +93,14 @@ function makeField(overrides: Partial<FieldSchema> = {}): FieldSchema {
     };
 }
 
-function makePasteEvent(text: string): ClipboardEvent {
+function makePasteEvent(
+    text: string,
+    allowedTypes: readonly string[] = ['text', 'text/plain'],
+): ClipboardEvent {
     const event = new Event('paste', { bubbles: true, cancelable: true });
     Object.defineProperty(event, 'clipboardData', {
         value: {
-            getData: (type: string) => (type === 'text' || type === 'text/plain' ? text : ''),
+            getData: (type: string) => (allowedTypes.includes(type) ? text : ''),
         },
     });
     return event as ClipboardEvent;
@@ -209,6 +213,31 @@ describe('Wave 4E E07 isolated field plugins', () => {
             await input.trigger('blur');
             await flush();
             expect(wrapper.get('[data-state="warning"]').text()).toContain('incomplete');
+        });
+
+        it('falls back to legacy clipboard text format when text/plain is empty in usePhoneInput', () => {
+            const onUpdate = vi.fn();
+            const scope = effectScope();
+            try {
+                const phone = scope.run(() =>
+                    usePhoneInput({
+                        defaultCountry: 'GB',
+                        preferredCountries: ['GB', 'US'],
+                        onUpdateModelValue: onUpdate,
+                    }),
+                )!;
+                const pasteEvt = makePasteEvent('+1 415 555 2671', ['text']);
+                phone.onPaste(pasteEvt);
+
+                expect(pasteEvt.defaultPrevented).toBe(true);
+                expect(phone.country.value).toBe('US');
+                expect(onUpdate).toHaveBeenCalledWith({
+                    input: '+1 415 555 2671',
+                    country: 'US',
+                });
+            } finally {
+                scope.stop();
+            }
         });
     });
 
@@ -850,6 +879,77 @@ describe('Wave 4E E07 isolated field plugins', () => {
             expect(wrapper.get('[data-slot="code-editor-byte-error"]').text()).toContain(
                 'Paste rejected',
             );
+        });
+
+        it('falls back to legacy clipboard text format when text/plain is empty in useCodeEditor', async () => {
+            let capturedHandlers: Record<
+                string,
+                (event: Event, view: CodeMirrorEditorViewLike) => boolean | void
+            > = {};
+            const fakeBundle: CodeMirrorBundle = {
+                EditorState: {
+                    create: ({ doc }) => ({ doc: { toString: () => doc, length: doc.length } }),
+                },
+                EditorView: Object.assign(
+                    class MockEditorView {
+                        public state: { doc: { toString: () => string; length: number } };
+                        constructor(cfg: {
+                            state: { doc: { toString: () => string; length: number } };
+                        }) {
+                            this.state = cfg.state;
+                        }
+                        focus(): void {}
+                        destroy(): void {}
+                        dispatch(): void {}
+                    },
+                    {
+                        domEventHandlers: (
+                            handlers: Record<
+                                string,
+                                (event: Event, view: CodeMirrorEditorViewLike) => boolean | void
+                            >,
+                        ) => {
+                            capturedHandlers = handlers;
+                            return handlers;
+                        },
+                    },
+                ),
+            };
+
+            const host = document.createElement('div');
+            document.body.appendChild(host);
+            const scope = effectScope();
+            try {
+                const editor = scope.run(() =>
+                    useCodeEditor({
+                        language: 'plaintext',
+                        maxBytes: 5,
+                        loadCodeMirror: async () => fakeBundle,
+                    }),
+                )!;
+
+                const plainPasteEvt = makePasteEvent('123456', ['text']);
+                const accepted = editor.handlePlainPaste(plainPasteEvt, 'ok', 2, 2);
+                expect(accepted).toBe(false);
+                expect(plainPasteEvt.defaultPrevented).toBe(true);
+                expect(editor.byteError.value).toContain('Paste rejected');
+
+                // Clear byteError using a valid legacy 'text' paste before testing the enhanced handler.
+                expect(editor.handlePlainPaste(makePasteEvent('a', ['text']), 'ok', 2, 2)).toBe(true);
+                expect(editor.byteError.value).toBeNull();
+
+                await editor.mount(host, 'ok');
+                const view = editor.view.value;
+                expect(view).not.toBeNull();
+                const enhancedPasteEvt = makePasteEvent('123456', ['text']);
+                const handled = capturedHandlers.paste?.(enhancedPasteEvt, view!);
+                expect(handled).toBe(true);
+                expect(enhancedPasteEvt.defaultPrevented).toBe(true);
+                expect(editor.byteError.value).toContain('Paste rejected');
+            } finally {
+                scope.stop();
+                host.remove();
+            }
         });
     });
 

@@ -166,7 +166,7 @@ function handlePaste(index: number, event: ClipboardEvent): void {
         event.preventDefault();
         return;
     }
-    const pasted = event.clipboardData?.getData('text') ?? '';
+    const pasted = event.clipboardData?.getData('text/plain') || event.clipboardData?.getData('text') || '';
     if (!pasted) {
         return;
     }

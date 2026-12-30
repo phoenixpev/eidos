@@ -154,6 +154,7 @@ defineSlots<{
         required: 'true' | undefined;
         inputClasses: string;
         inChrome: boolean;
+        hasWarning: boolean;
     }) => unknown;
     error?: (props: {
         errors: string[];
@@ -1481,6 +1482,7 @@ async function handleCopy(): Promise<void> {
                             :required="required ? 'true' : undefined"
                             :input-classes="inputClasses"
                             :in-chrome="true"
+                            :has-warning="hasWarning"
                         />
                     </div>
 
@@ -1536,6 +1538,7 @@ async function handleCopy(): Promise<void> {
                     :required="required ? 'true' : undefined"
                     :input-classes="inputClasses"
                     :in-chrome="false"
+                    :has-warning="hasWarning"
                 />
                 </div>
 

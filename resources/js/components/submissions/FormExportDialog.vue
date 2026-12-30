@@ -147,7 +147,7 @@ function handleSubmit(): void {
                         <select
                             :id="`${idBase}-repeater`"
                             v-model="repeaterStrategy"
-                            class="w-full rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 text-sm text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                            class="w-full rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 text-sm text-fb-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fb-ring"
                         >
                             <option value="json">JSON column (default)</option>
                             <option value="columns">Separate columns (max 50)</option>

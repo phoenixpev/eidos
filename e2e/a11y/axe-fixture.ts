@@ -380,12 +380,14 @@ export async function assertVisibleFocusIndicator(locator: Locator): Promise<voi
             boxShadow: style.boxShadow,
             hasVisibleOutline,
             hasVisibleBoxShadowRing,
+            matchesFocusVisible: el.matches(':focus-visible'),
+            appearance: style.appearance || style.getPropertyValue('-webkit-appearance'),
         };
     });
 
     expect(
         indicator.hasVisibleOutline || indicator.hasVisibleBoxShadowRing,
-        `Expected visible focus indicator on <${indicator.tagName}>, got outline="${indicator.outlineWidth} ${indicator.outlineStyle} ${indicator.outlineColor}" box-shadow="${indicator.boxShadow}".`,
+        `Expected visible focus indicator on <${indicator.tagName}>, got outline="${indicator.outlineWidth} ${indicator.outlineStyle} ${indicator.outlineColor}" box-shadow="${indicator.boxShadow}" focusVisible=${indicator.matchesFocusVisible} appearance="${indicator.appearance}".`,
     ).toBe(true);
 }
 

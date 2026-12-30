@@ -189,7 +189,7 @@ function applyFilters(): void {
                     <select
                         :id="`${idBase}-version`"
                         v-model="localVersion"
-                        class="rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                        class="rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fb-ring"
                     >
                         <option v-for="ver in props.availableVersions" :key="ver" :value="String(ver)">
                             v{{ ver }}
@@ -201,7 +201,7 @@ function applyFilters(): void {
                     <select
                         :id="`${idBase}-variant`"
                         v-model="localVariant"
-                        class="rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                        class="rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fb-ring"
                     >
                         <option value="">All variants</option>
                         <option v-for="variant in props.report.variants" :key="variant" :value="variant">

@@ -432,8 +432,8 @@ export function useCodeEditor(
         selectionEnd: number,
     ): boolean {
         const pasted =
-            event.clipboardData?.getData('text/plain') ??
-            event.clipboardData?.getData('text') ??
+            event.clipboardData?.getData('text/plain') ||
+            event.clipboardData?.getData('text') ||
             '';
         const candidate = `${currentValue.slice(0, selectionStart)}${pasted}${currentValue.slice(selectionEnd)}`;
         if (getUtf8ByteLength(candidate) > resolvedMaxBytes.value) {
@@ -626,8 +626,8 @@ export function useCodeEditor(
                     paste: (evt) => {
                         const clipEvt = evt as ClipboardEvent;
                         const pasted =
-                            clipEvt.clipboardData?.getData('text/plain') ??
-                            clipEvt.clipboardData?.getData('text') ??
+                            clipEvt.clipboardData?.getData('text/plain') ||
+                            clipEvt.clipboardData?.getData('text') ||
                             '';
                         if (getUtf8ByteLength(`${lastKnownDoc}${pasted}`) > resolvedMaxBytes.value) {
                             evt.preventDefault();

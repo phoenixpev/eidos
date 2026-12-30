@@ -1204,13 +1204,14 @@ watch(selectedScalarValue, (next) => {
         :field="field"
         :id="id"
         :errors="errors"
+        :warnings="warnings"
         :disabled="isControlDisabled"
         :readonly="readonly"
         :required="required"
         :loading="loading || remote.loading.value"
         :hide-chrome="!isNative"
     >
-        <template #default="{ describedBy, invalid, required: ariaRequired, inputClasses }">
+        <template #default="{ describedBy, invalid, required: ariaRequired, inputClasses, inChrome, hasWarning }">
             <div v-if="isNative" class="space-y-1.5">
                 <select
                     :id="id"
@@ -1222,7 +1223,20 @@ watch(selectedScalarValue, (next) => {
                     :aria-invalid="invalid"
                     :aria-required="ariaRequired"
                     data-slot="field-input"
-                    :class="inputClasses"
+                    :class="
+                        inChrome
+                            ? inputClasses
+                            : cn(
+                                  inputClasses,
+                                  'focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:ring-0',
+                                  invalid
+                                      ? 'focus-visible:outline-fb-danger'
+                                      : hasWarning
+                                        ? 'focus-visible:outline-fb-warning'
+                                        : 'focus-visible:outline-fb-ring',
+                                  field.inputClass,
+                              )
+                    "
                     @change="handleNativeChange"
                     @blur="emit('blur', $event)"
                     @focus="emit('focus', $event)"

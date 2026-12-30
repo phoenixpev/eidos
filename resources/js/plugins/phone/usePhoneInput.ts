@@ -334,8 +334,8 @@ export function usePhoneInput(
         const pastedText =
             typeof event === 'string'
                 ? event
-                : (event.clipboardData?.getData('text/plain') ??
-                  event.clipboardData?.getData('text') ??
+                : (event.clipboardData?.getData('text/plain') ||
+                  event.clipboardData?.getData('text') ||
                   '');
         if (pastedText === '') {
             return;

@@ -308,7 +308,7 @@ const previewSurfaceClasses = computed<string>(() =>
                     <select
                         v-model="selectedCategory"
                         data-slot="playground-category"
-                        class="fb-touch-target rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-2.5 py-1.5 text-sm text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                        class="fb-touch-target rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-2.5 py-1.5 text-sm text-fb-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fb-ring"
                     >
                         <option value="all">All categories</option>
                         <option value="built_in">Built-in</option>
@@ -321,7 +321,7 @@ const previewSurfaceClasses = computed<string>(() =>
                     <select
                         v-model="selectedState"
                         data-slot="playground-state-filter"
-                        class="fb-touch-target rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-2.5 py-1.5 text-sm text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                        class="fb-touch-target rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-2.5 py-1.5 text-sm text-fb-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fb-ring"
                     >
                         <option value="all">All states</option>
                         <option v-for="state in availableStates" :key="state" :value="state">

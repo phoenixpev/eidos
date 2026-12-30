@@ -1226,7 +1226,12 @@ const iconButtonClasses =
                                             :value="getStringCellValue(item.row, col.key)"
                                             :disabled="isColumnDisabled(col)"
                                             :required="Boolean(col.required)"
-                                            :class="cellInputClasses"
+                                            :class="
+                                                cn(
+                                                    cellInputClasses,
+                                                    'focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fb-ring focus-visible:ring-0',
+                                                )
+                                            "
                                             @change="handleSelectChange(item.index, col, $event)"
                                             @blur="emit('blur', $event)"
                                             @focus="emit('focus', $event)"
@@ -1434,7 +1439,12 @@ const iconButtonClasses =
                                                             :value="getStringCellValue(item.row, detailField.name)"
                                                             :disabled="disabled || readonly || detailField.disabled || detailField.readonly"
                                                             :required="detailField.required"
-                                                            :class="cellInputClasses"
+                                                            :class="
+                                                                cn(
+                                                                    cellInputClasses,
+                                                                    'focus-visible:outline-solid focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fb-ring focus-visible:ring-0',
+                                                                )
+                                                            "
                                                             @change="handleFallbackDetailInput(item.index, detailField, $event)"
                                                         >
                                                             <option value="">

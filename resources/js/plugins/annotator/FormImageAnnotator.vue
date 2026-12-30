@@ -971,7 +971,7 @@ function handleColorChange(value: unknown): void {
                             <select
                                 :id="strokeWidthId"
                                 :value="annotator.strokeWidth.value"
-                                class="rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-2 py-1 text-xs text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                                class="rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-2 py-1 text-xs text-fb-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fb-ring"
                                 @change="handleStrokeWidthChange"
                             >
                                 <option :value="2">2 px</option>

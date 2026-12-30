@@ -477,7 +477,7 @@ const currentFreqPlural = computed(
                                 aria-label="Ordinal week"
                                 :value="recurrence.state.value.monthlyOrdinal"
                                 :disabled="isControlDisabled || recurrence.state.value.monthlyMode !== 'weekday'"
-                                class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs focus-visible:outline-none focus-visible:ring-2"
+                                class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:outline-fb-ring rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs focus-visible:outline-2 focus-visible:outline-offset-2"
                                 @change="handleMonthlyOrdinalChange"
                             >
                                 <option v-for="ord in ORDINAL_OPTIONS" :key="ord.value" :value="ord.value">
@@ -488,7 +488,7 @@ const currentFreqPlural = computed(
                                 aria-label="Weekday"
                                 :value="recurrence.state.value.monthlyWeekday"
                                 :disabled="isControlDisabled || recurrence.state.value.monthlyMode !== 'weekday'"
-                                class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs focus-visible:outline-none focus-visible:ring-2"
+                                class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:outline-fb-ring rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs focus-visible:outline-2 focus-visible:outline-offset-2"
                                 @change="handleMonthlyWeekdayChange"
                             >
                                 <option v-for="wd in WEEKDAY_META" :key="wd.code" :value="wd.code">
@@ -519,7 +519,7 @@ const currentFreqPlural = computed(
                             aria-label="Month"
                             :value="recurrence.state.value.yearlyMonth"
                             :disabled="isControlDisabled"
-                            class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:ring-fb-ring rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs focus-visible:outline-none focus-visible:ring-2"
+                            class="border-fb-border bg-fb-surface text-fb-foreground focus-visible:outline-fb-ring rounded-[var(--radius-fb-input)] border px-2 py-1 text-xs focus-visible:outline-2 focus-visible:outline-offset-2"
                             @change="handleYearlyMonthChange"
                         >
                             <option v-for="m in MONTH_OPTIONS" :key="m.value" :value="m.value">

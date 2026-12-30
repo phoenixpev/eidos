@@ -160,9 +160,12 @@ function makeJsonResponse(body: unknown, status = 200): Response {
     });
 }
 
-function makeCompletedVisit() {
-    return {
-        method: 'post' as const,
+type InertiaPostOptions = NonNullable<Parameters<typeof router.post>[2]>;
+type InertiaActiveVisit = Parameters<NonNullable<InertiaPostOptions['onFinish']>>[0];
+
+function makeCompletedVisit(): InertiaActiveVisit {
+    const visit: Partial<InertiaActiveVisit> = {
+        method: 'post',
         data: {},
         replace: false,
         preserveScroll: true,
@@ -172,7 +175,7 @@ function makeCompletedVisit() {
         headers: {},
         errorBag: null,
         forceFormData: false,
-        queryStringArrayFormat: 'brackets' as const,
+        queryStringArrayFormat: 'brackets',
         async: false,
         showProgress: true,
         prefetch: false,
@@ -198,6 +201,7 @@ function makeCompletedVisit() {
         onPrefetched: () => {},
         onPrefetching: () => {},
     };
+    return visit as InertiaActiveVisit;
 }
 
 function findElementByZIndex(zIndex: string): HTMLElement | undefined {

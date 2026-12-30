@@ -183,7 +183,7 @@ type InertiaActiveVisit = Parameters<NonNullable<InertiaPostOptions['onFinish']>
 
 function makeCompletedVisit(): InertiaActiveVisit {
     const noop = (): void => {};
-    return {
+    const visit: Partial<InertiaActiveVisit> = {
         method: 'post',
         data: {},
         replace: false,
@@ -220,6 +220,7 @@ function makeCompletedVisit(): InertiaActiveVisit {
         onPrefetched: noop,
         onPrefetching: noop,
     };
+    return visit as InertiaActiveVisit;
 }
 
 async function flush(): Promise<void> {

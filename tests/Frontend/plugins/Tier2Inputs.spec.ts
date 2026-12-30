@@ -76,11 +76,14 @@ function makeDragEvent(type: string, initialData = ''): Event {
     return event;
 }
 
-function makePasteEvent(text: string): Event {
+function makePasteEvent(
+    text: string,
+    allowedTypes: readonly string[] = ['text', 'text/plain'],
+): Event {
     const event = new Event('paste', { bubbles: true, cancelable: true });
     Object.defineProperty(event, 'clipboardData', {
         value: {
-            getData: (type: string) => (type === 'text' || type === 'text/plain' ? text : ''),
+            getData: (type: string) => (allowedTypes.includes(type) ? text : ''),
         },
     });
     return event;
@@ -889,6 +892,84 @@ describe('Tier 2 plugin inputs subpath', () => {
             await inputs[0]!.setValue('76');
             await flush();
             expect(wrapper.emitted('update:modelValue')?.[2]).toEqual(['763456']);
+        });
+
+        it('reads clipboard text/plain when legacy text format is empty', async () => {
+            const wrapper = track(
+                mount(OtpInputField, {
+                    attachTo: document.body,
+                    props: {
+                        field: makeField({
+                            component: 'otp',
+                            label: 'Verification Code',
+                            props: { length: 6, alphanumeric: false, maskInput: false },
+                        }),
+                        modelValue: null,
+                        id: 'fb-otp-plain-mime',
+                        errors: [],
+                        disabled: false,
+                        readonly: false,
+                        required: false,
+                        loading: false,
+                    },
+                }),
+            );
+
+            const inputs = wrapper.findAll('input');
+            const pasteEvt = makePasteEvent('482913', ['text/plain']);
+            inputs[0]!.element.dispatchEvent(pasteEvt);
+            await flush();
+
+            expect(pasteEvt.defaultPrevented).toBe(true);
+            expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['482913']);
+            expect(inputs.map((input) => (input.element as HTMLInputElement).value)).toEqual([
+                '4',
+                '8',
+                '2',
+                '9',
+                '1',
+                '3',
+            ]);
+            expect(document.activeElement).toBe(inputs[5]?.element);
+        });
+
+        it('falls back to legacy clipboard text format when text/plain is empty', async () => {
+            const wrapper = track(
+                mount(OtpInputField, {
+                    attachTo: document.body,
+                    props: {
+                        field: makeField({
+                            component: 'otp',
+                            label: 'Verification Code',
+                            props: { length: 6, alphanumeric: false, maskInput: false },
+                        }),
+                        modelValue: null,
+                        id: 'fb-otp-legacy-mime',
+                        errors: [],
+                        disabled: false,
+                        readonly: false,
+                        required: false,
+                        loading: false,
+                    },
+                }),
+            );
+
+            const inputs = wrapper.findAll('input');
+            const pasteEvt = makePasteEvent('987654', ['text']);
+            inputs[0]!.element.dispatchEvent(pasteEvt);
+            await flush();
+
+            expect(pasteEvt.defaultPrevented).toBe(true);
+            expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['987654']);
+            expect(inputs.map((input) => (input.element as HTMLInputElement).value)).toEqual([
+                '9',
+                '8',
+                '7',
+                '6',
+                '5',
+                '4',
+            ]);
+            expect(document.activeElement).toBe(inputs[5]?.element);
         });
     });
 

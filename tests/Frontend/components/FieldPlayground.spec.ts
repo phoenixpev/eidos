@@ -237,4 +237,21 @@ describe('FieldPlayground', () => {
         expect(surface.classes()).toContain('dark');
         expect(document.documentElement.classList.contains('dark')).toBe(false);
     });
+
+    it('uses visible outline focus classes without bare outline-none on standalone select filters', () => {
+        const wrapper = mount(FieldPlayground, {
+            props: { payload: makePayload() },
+            global: { plugins: [createFormBuilder()] },
+        });
+
+        for (const selector of [
+            '[data-slot="playground-category"]',
+            '[data-slot="playground-state-filter"]',
+        ]) {
+            const select = wrapper.get(selector);
+            expect(select.classes()).toContain('focus-visible:outline-2');
+            expect(select.classes()).toContain('focus-visible:outline-offset-2');
+            expect(select.classes()).not.toContain('focus-visible:outline-none');
+        }
+    });
 });

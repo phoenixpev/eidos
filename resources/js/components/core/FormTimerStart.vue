@@ -192,7 +192,7 @@ function handleStart(): void {
                 :id="multiplierSelectId"
                 :value="selectedMultiplier"
                 :disabled="props.pending"
-                class="w-full max-w-xs rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 text-sm text-fb-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring disabled:cursor-not-allowed disabled:opacity-60"
+                class="w-full max-w-xs rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-2 text-sm text-fb-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fb-ring disabled:cursor-not-allowed disabled:opacity-60"
                 @change="handleMultiplierChange"
             >
                 <option

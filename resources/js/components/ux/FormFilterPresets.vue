@@ -402,7 +402,7 @@ function confirmDelete(): void {
                             <select
                                 :id="saveVisId"
                                 v-model="saveVisibility"
-                                class="w-full rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-fb-ring"
+                                class="w-full rounded-[var(--radius-fb-input)] border border-fb-border bg-fb-surface px-3 py-1.5 text-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-fb-ring"
                             >
                                 <option value="private">Private</option>
                                 <option value="shared">Shared with team</option>

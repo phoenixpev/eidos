@@ -1,4 +1,4 @@
-import { expect, test, type Page } from '@playwright/test';
+import { expect, test, type Locator, type Page } from '@playwright/test';
 
 const FORM_ID = 'plugin-showcase-form';
 
@@ -32,6 +32,33 @@ function trackBrowserErrors(page: Page): { pageErrors: string[]; consoleErrors: 
     });
 
     return { pageErrors, consoleErrors };
+}
+
+async function dispatchSyntheticPaste(
+    locator: Locator,
+    mime: string,
+    payload: string,
+): Promise<void> {
+    await locator.evaluate(
+        (el, { type, data }) => {
+            const dt = new DataTransfer();
+            dt.setData(type, data);
+            const clipboardEvent = new ClipboardEvent('paste', {
+                clipboardData: dt,
+                bubbles: true,
+                cancelable: true,
+            });
+            if (clipboardEvent.clipboardData?.getData(type) === data) {
+                el.dispatchEvent(clipboardEvent);
+                return;
+            }
+            // Firefox 162 Gecko ignores ClipboardEventInit.clipboardData on synthetic ClipboardEvent.
+            const fallbackEvent = new Event('paste', { bubbles: true, cancelable: true });
+            Object.defineProperty(fallbackEvent, 'clipboardData', { value: dt });
+            el.dispatchEvent(fallbackEvent);
+        },
+        { type: mime, data: payload },
+    );
 }
 
 test.describe('Tier 2 plugin fields showcase and Phase 3 home navigation', () => {
@@ -163,11 +190,7 @@ test.describe('Tier 2 plugin fields showcase and Phase 3 home navigation', () =>
         await expect(digit2).toBeFocused();
 
         await digit1.focus();
-        await digit1.evaluate((el) => {
-            const dt = new DataTransfer();
-            dt.setData('text/plain', '482913');
-            el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-        });
+        await dispatchSyntheticPaste(digit1, 'text/plain', '482913');
         for (const [idx, expected] of ['4', '8', '2', '9', '1', '3'].entries()) {
             await expect(form.getByLabel(`Digit ${idx + 1} of 6`)).toHaveValue(expected);
         }
@@ -250,14 +273,11 @@ test.describe('Tier 2 plugin fields showcase and Phase 3 home navigation', () =>
         // RichText rejects <img src=x onerror="window.__xss=true">
         const richTextEditor = form.getByRole('textbox', { name: 'Formatted Brief (Rich Text)' });
         await richTextEditor.click();
-        await richTextEditor.evaluate((el) => {
-            const dt = new DataTransfer();
-            dt.setData(
-                'text/html',
-                '<p>Safe rich content</p><img src=x onerror="window.__xss=true">',
-            );
-            el.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
-        });
+        await dispatchSyntheticPaste(
+            richTextEditor,
+            'text/html',
+            '<p>Safe rich content</p><img src=x onerror="window.__xss=true">',
+        );
         await richTextEditor.blur();
 
         await expect(richTextEditor).toContainText('Safe rich content');

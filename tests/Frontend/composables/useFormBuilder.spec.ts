@@ -355,7 +355,7 @@ type InertiaPage = Parameters<NonNullable<InertiaPostOptions['onSuccess']>>[0];
 type InertiaActiveVisit = Parameters<NonNullable<InertiaPostOptions['onFinish']>>[0];
 
 function makeInertiaPage(overrides: Partial<InertiaPage> = {}): InertiaPage {
-    return {
+    const page: Partial<InertiaPage> = {
         component: 'Test',
         url: '/profile',
         version: null,
@@ -366,11 +366,12 @@ function makeInertiaPage(overrides: Partial<InertiaPage> = {}): InertiaPage {
         rememberedState: {},
         ...overrides,
     };
+    return page as InertiaPage;
 }
 
 function makeInertiaVisit(overrides: Partial<InertiaActiveVisit> = {}): InertiaActiveVisit {
     const noop = (): void => {};
-    return {
+    const visit: Partial<InertiaActiveVisit> = {
         method: 'post',
         data: {},
         replace: false,
@@ -408,6 +409,7 @@ function makeInertiaVisit(overrides: Partial<InertiaActiveVisit> = {}): InertiaA
         onPrefetching: noop,
         ...overrides,
     };
+    return visit as InertiaActiveVisit;
 }
 
 function make204(): MockXhrResponse {

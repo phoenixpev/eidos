@@ -1063,4 +1063,58 @@ describe('MatrixField component', () => {
 
         wrapper.unmount();
     });
+
+    it('renders visible outline focus classes on inline table and expanded detail selects', async () => {
+        const wrapper = mountMatrix(
+            {
+                columns: [
+                    {
+                        key: 'tier',
+                        label: 'Tier',
+                        type: 'select',
+                        options: [
+                            { value: 'gold', label: 'Gold' },
+                            { value: 'platinum', label: 'Platinum' },
+                        ],
+                    },
+                ],
+                rows: [{ key: 'r0', label: 'Row 1' }],
+                allowAddRows: false,
+                expandableDetailSchema: [
+                    makeField({
+                        component: 'select',
+                        name: 'region',
+                        path: 'region',
+                        label: 'Region',
+                        options: [
+                            { value: 'us', label: 'United States' },
+                            { value: 'eu', label: 'Europe' },
+                        ],
+                    }),
+                ],
+            },
+            [{ tier: 'gold', region: 'us' }],
+        );
+
+        const assertVisibleSelectOutlineClasses = (classes: string[]): void => {
+            expect(classes).toContain('focus-visible:outline-solid');
+            expect(classes).toContain('focus-visible:outline-2');
+            expect(classes).toContain('focus-visible:outline-offset-2');
+            expect(classes).toContain('focus-visible:outline-fb-ring');
+            expect(classes).toContain('focus-visible:ring-0');
+            expect(classes).not.toContain('focus-visible:outline-none');
+            expect(classes).not.toContain('focus-visible:ring-2');
+        };
+
+        const inlineSelect = wrapper.get('[data-matrix-row="0"] select');
+        assertVisibleSelectOutlineClasses(inlineSelect.classes());
+
+        await wrapper.get('button[data-matrix-action="toggle-detail"]').trigger('click');
+        expect(wrapper.get('[data-matrix-detail="0"]').attributes('hidden')).toBeUndefined();
+
+        const detailSelect = wrapper.get('[data-matrix-detail="0"] select');
+        assertVisibleSelectOutlineClasses(detailSelect.classes());
+
+        wrapper.unmount();
+    });
 });
