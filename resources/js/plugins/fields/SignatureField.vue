@@ -93,8 +93,31 @@ const strokes = ref<Stroke[]>([]);
 const typedName = shallowRef<string>(props.modelValue?.typedName ?? '');
 const isDrawing = shallowRef(false);
 const isMounted = shallowRef(false);
+const isDarkMode = shallowRef(false);
 let activePointerId: number | null = null;
 let isUnmounted = false;
+let themeObserver: MutationObserver | null = null;
+let colorSchemeQuery: MediaQueryList | null = null;
+
+function detectDarkMode(): boolean {
+    if (typeof document !== 'undefined') {
+        const root = document.documentElement;
+        if (root.classList.contains('dark') || root.dataset.theme === 'dark') {
+            return true;
+        }
+        if (root.classList.contains('light') || root.dataset.theme === 'light') {
+            return false;
+        }
+    }
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        return window.matchMedia('(prefers-color-scheme: dark)').matches;
+    }
+    return false;
+}
+
+function syncDarkMode(): void {
+    isDarkMode.value = detectDarkMode();
+}
 
 const labelId = computed(() => `${props.id}-label`);
 const drawTabId = computed(() => `${props.id}-tab-draw`);
@@ -110,7 +133,7 @@ const outputFormat = computed<SignatureFormat>(() =>
 
 const canvasWidth = computed<number>(() => {
     const raw = props.field.props.width;
-    const value = typeof raw === 'number' && Number.isFinite(raw) ? Math.round(raw) : 400;
+    const value = typeof raw === 'number' && Number.isFinite(raw) ? Math.round(raw) : 800;
     return Math.min(1200, Math.max(120, value));
 });
 
@@ -120,21 +143,35 @@ const canvasHeight = computed<number>(() => {
     return Math.min(600, Math.max(60, value));
 });
 
-const penColor = computed<string>(() => {
+const explicitPenColor = computed<string | null>(() => {
     const raw = props.field.props.penColor;
-    if (typeof raw === 'string' && SAFE_COLOR_RE.test(raw.trim())) {
-        return raw.trim();
-    }
-    return '#111827';
+    return typeof raw === 'string' && SAFE_COLOR_RE.test(raw.trim()) ? raw.trim() : null;
 });
 
-const backgroundColor = computed<string>(() => {
+const explicitBackgroundColor = computed<string | null>(() => {
     const raw = props.field.props.backgroundColor;
-    if (typeof raw === 'string' && SAFE_COLOR_RE.test(raw.trim())) {
-        return raw.trim();
-    }
-    return '#ffffff';
+    return typeof raw === 'string' && SAFE_COLOR_RE.test(raw.trim()) ? raw.trim() : null;
 });
+
+const penColor = computed<string>(
+    () => explicitPenColor.value ?? (isDarkMode.value ? '#f8fafc' : '#111827'),
+);
+
+const backgroundColor = computed<string>(
+    () => explicitBackgroundColor.value ?? (isDarkMode.value ? '#0f172a' : '#ffffff'),
+);
+
+const useLightExportPalette = computed<boolean>(
+    () => explicitBackgroundColor.value === null && explicitPenColor.value === null,
+);
+
+const exportPenColor = computed<string>(() =>
+    useLightExportPalette.value ? '#111827' : penColor.value,
+);
+
+const exportBackgroundColor = computed<string>(() =>
+    useLightExportPalette.value ? '#ffffff' : backgroundColor.value,
+);
 
 const consentText = computed<string | null>(() => {
     const raw = props.field.props.consentText;
@@ -151,7 +188,13 @@ const canvasAriaLabel = computed(
 
 const typedPlaceholderColor = computed<string | undefined>(() => {
     const bg = backgroundColor.value.toLowerCase();
-    return bg === '#ffffff' || bg === '#fff' || bg === 'white' ? '#4b5563' : undefined;
+    if (bg === '#ffffff' || bg === '#fff' || bg === 'white') {
+        return '#4b5563';
+    }
+    if (explicitBackgroundColor.value === null && isDarkMode.value) {
+        return '#cbd5e1';
+    }
+    return undefined;
 });
 
 function decodeBase64Utf8(base64: string): string | null {
@@ -313,8 +356,8 @@ function buildSvgDataUrl(mode: 'draw' | 'type'): string {
     const h = canvasHeight.value;
     const paths: string[] = [];
 
-    if (backgroundColor.value !== 'transparent' && backgroundColor.value !== 'none') {
-        paths.push(`<path d="M0 0 H${w} V${h} H0 Z" fill="${backgroundColor.value}" />`);
+    if (exportBackgroundColor.value !== 'transparent' && exportBackgroundColor.value !== 'none') {
+        paths.push(`<path d="M0 0 H${w} V${h} H0 Z" fill="${exportBackgroundColor.value}" />`);
     }
 
     if (mode === 'draw') {
@@ -322,7 +365,7 @@ function buildSvgDataUrl(mode: 'draw' | 'type'): string {
             const d = buildStrokePathD(stroke);
             if (d.length > 0) {
                 paths.push(
-                    `<path d="${d}" fill="none" stroke="${penColor.value}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />`,
+                    `<path d="${d}" fill="none" stroke="${exportPenColor.value}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" />`,
                 );
             }
         }
@@ -330,7 +373,7 @@ function buildSvgDataUrl(mode: 'draw' | 'type'): string {
         const d = buildTypedVectorPathD(typedName.value, w, h);
         if (d.length > 0) {
             paths.push(
-                `<path d="${d}" fill="none" stroke="${penColor.value}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />`,
+                `<path d="${d}" fill="none" stroke="${exportPenColor.value}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />`,
             );
         }
     }
@@ -345,28 +388,18 @@ function buildSvgDataUrl(mode: 'draw' | 'type'): string {
     return encoded ? `data:image/svg+xml;base64,${encoded}` : '';
 }
 
-function redrawCanvas(): void {
-    const canvas = canvasRef.value;
-    if (!canvas) {
-        return;
-    }
-    let ctx: CanvasRenderingContext2D | null = null;
-    try {
-        ctx = canvas.getContext('2d');
-    } catch {
-        return;
-    }
-    if (!ctx) {
-        return;
-    }
-
+function renderStrokesToContext(
+    ctx: CanvasRenderingContext2D,
+    bg: string,
+    fg: string,
+): void {
     ctx.clearRect(0, 0, canvasWidth.value, canvasHeight.value);
-    if (backgroundColor.value !== 'transparent' && backgroundColor.value !== 'none') {
-        ctx.fillStyle = backgroundColor.value;
+    if (bg !== 'transparent' && bg !== 'none') {
+        ctx.fillStyle = bg;
         ctx.fillRect(0, 0, canvasWidth.value, canvasHeight.value);
     }
 
-    ctx.strokeStyle = penColor.value;
+    ctx.strokeStyle = fg;
     ctx.lineWidth = 2.5;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
@@ -392,6 +425,23 @@ function redrawCanvas(): void {
     }
 }
 
+function redrawCanvas(): void {
+    const canvas = canvasRef.value;
+    if (!canvas) {
+        return;
+    }
+    let ctx: CanvasRenderingContext2D | null = null;
+    try {
+        ctx = canvas.getContext('2d');
+    } catch {
+        return;
+    }
+    if (!ctx) {
+        return;
+    }
+    renderStrokesToContext(ctx, backgroundColor.value, penColor.value);
+}
+
 function buildTypedPngDataUrl(): string {
     const name = typedName.value.trim();
     if (!name || typeof document === 'undefined') {
@@ -410,18 +460,18 @@ function buildTypedPngDataUrl(): string {
         return '';
     }
 
-    if (backgroundColor.value !== 'transparent' && backgroundColor.value !== 'none') {
-        ctx.fillStyle = backgroundColor.value;
+    if (exportBackgroundColor.value !== 'transparent' && exportBackgroundColor.value !== 'none') {
+        ctx.fillStyle = exportBackgroundColor.value;
         ctx.fillRect(0, 0, canvasWidth.value, canvasHeight.value);
     }
 
-    ctx.fillStyle = penColor.value;
+    ctx.fillStyle = exportPenColor.value;
     ctx.font = 'italic 32px Georgia, "Times New Roman", serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
     ctx.fillText(name, canvasWidth.value / 2, canvasHeight.value / 2, canvasWidth.value - 32);
 
-    ctx.strokeStyle = penColor.value;
+    ctx.strokeStyle = exportPenColor.value;
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(32, canvasHeight.value - 32);
@@ -440,6 +490,28 @@ function buildDrawPngDataUrl(): string {
     const canvas = canvasRef.value;
     if (!canvas) {
         return '';
+    }
+    const useExportSurface =
+        useLightExportPalette.value && isDarkMode.value && typeof document !== 'undefined';
+    if (useExportSurface) {
+        const offscreen = document.createElement('canvas');
+        offscreen.width = canvasWidth.value;
+        offscreen.height = canvasHeight.value;
+        let ctx: CanvasRenderingContext2D | null = null;
+        try {
+            ctx = offscreen.getContext('2d');
+        } catch {
+            ctx = null;
+        }
+        if (ctx) {
+            renderStrokesToContext(ctx, exportBackgroundColor.value, exportPenColor.value);
+            try {
+                const dataUrl = offscreen.toDataURL('image/png');
+                return dataUrl.startsWith('data:image/png;base64,') ? dataUrl : '';
+            } catch {
+                return '';
+            }
+        }
     }
     redrawCanvas();
     try {
@@ -599,16 +671,18 @@ function handleTypedSignatureInput(event: Event): void {
     }
 }
 
-function switchTab(next: 'draw' | 'type'): void {
+function switchTab(next: 'draw' | 'type', focusTab = false): void {
     activeTab.value = next;
     void nextTick(() => {
         if (isUnmounted) {
             return;
         }
         if (next === 'draw') {
-            drawTabRef.value?.focus();
+            if (focusTab) {
+                drawTabRef.value?.focus();
+            }
             redrawCanvas();
-        } else {
+        } else if (focusTab) {
             typeTabRef.value?.focus();
         }
     });
@@ -617,13 +691,13 @@ function switchTab(next: 'draw' | 'type'): void {
 function handleTabKeydown(event: KeyboardEvent): void {
     if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
         event.preventDefault();
-        switchTab(activeTab.value === 'draw' ? 'type' : 'draw');
+        switchTab(activeTab.value === 'draw' ? 'type' : 'draw', true);
     } else if (event.key === 'Home') {
         event.preventDefault();
-        switchTab('draw');
+        switchTab('draw', true);
     } else if (event.key === 'End') {
         event.preventDefault();
-        switchTab('type');
+        switchTab('type', true);
     }
 }
 
@@ -640,13 +714,37 @@ watch(
     },
 );
 
+watch(
+    [penColor, backgroundColor, canvasWidth, canvasHeight],
+    () => {
+        redrawCanvas();
+    },
+    { flush: 'post' },
+);
+
 onMounted(() => {
     isMounted.value = true;
+    syncDarkMode();
+    if (typeof MutationObserver !== 'undefined' && typeof document !== 'undefined') {
+        themeObserver = new MutationObserver(syncDarkMode);
+        themeObserver.observe(document.documentElement, {
+            attributes: true,
+            attributeFilter: ['class', 'data-theme'],
+        });
+    }
+    if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+        colorSchemeQuery = window.matchMedia('(prefers-color-scheme: dark)');
+        colorSchemeQuery.addEventListener?.('change', syncDarkMode);
+    }
     redrawCanvas();
 });
 
 onBeforeUnmount(() => {
     isUnmounted = true;
+    themeObserver?.disconnect();
+    themeObserver = null;
+    colorSchemeQuery?.removeEventListener?.('change', syncDarkMode);
+    colorSchemeQuery = null;
 });
 </script>
 
@@ -719,7 +817,7 @@ onBeforeUnmount(() => {
                                     ? 'bg-fb-primary text-fb-primary-foreground'
                                     : 'text-fb-foreground hover:bg-fb-surface-muted',
                             ]"
-                            @click="activeTab = 'draw'"
+                            @click="switchTab('draw')"
                         >
                             Draw
                         </button>
@@ -737,7 +835,7 @@ onBeforeUnmount(() => {
                                     ? 'bg-fb-primary text-fb-primary-foreground'
                                     : 'text-fb-foreground hover:bg-fb-surface-muted',
                             ]"
-                            @click="activeTab = 'type'"
+                            @click="switchTab('type')"
                         >
                             Type signature
                         </button>
@@ -789,7 +887,6 @@ onBeforeUnmount(() => {
                         "
                         :style="{
                             backgroundColor: backgroundColor,
-                            maxWidth: `${canvasWidth}px`,
                             touchAction: 'none',
                             cursor: isEditable ? 'crosshair' : 'not-allowed',
                         }"

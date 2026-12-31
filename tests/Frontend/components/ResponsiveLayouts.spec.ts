@@ -875,5 +875,58 @@ describe('ResponsiveLayouts (TabsLayout & TableRepeaterLayout)', () => {
             expect(wrapper.find('[data-layout-mode="table"]').exists()).toBe(true);
             expect(wrapper.find('button[data-repeater-action="remove"]').exists()).toBe(false);
         });
+
+        it('hides FieldReviewBadge inside table cells and renders it in stacked mobile cards', async () => {
+            const controller = createMockMatchMedia(() => false);
+            installMatchMedia(controller.matchMediaMock);
+
+            const baseSchema = makeTableRepeaterSchema(sampleRows, { stackOnMobile: true });
+            const schema: FormSchema = {
+                ...baseSchema,
+                reviews: {
+                    enabled: true,
+                    canReview: true,
+                    endpoint: '/_forms/reviews',
+                    lockApprovedOnChangesRequested: true,
+                    lockedFields: [],
+                    flaggedFields: ['items.0.title'],
+                },
+                reviewComments: {
+                    'items.0.title': [
+                        {
+                            id: 'rev-row-0',
+                            fieldPath: 'items.0.title',
+                            authorName: 'Reviewer',
+                            status: 'changes_requested',
+                            body: 'Clarify item title.',
+                            createdAt: '2026-12-20T12:00:00Z',
+                            resolvedAt: null,
+                        },
+                    ],
+                },
+            };
+
+            const wrapper = track(
+                mount(FormRenderer, {
+                    props: { schema },
+                }),
+            );
+            await flush();
+
+            expect(wrapper.find('[data-layout-mode="table"]').exists()).toBe(true);
+            expect(wrapper.findAll('[data-slot="field-review-badge"]')).toHaveLength(0);
+
+            controller.setMatches(true);
+            await flush();
+
+            expect(wrapper.find('[data-layout-mode="stacked"]').exists()).toBe(true);
+            expect(wrapper.findAll('[data-slot="field-review-badge"]').length).toBeGreaterThan(0);
+
+            controller.setMatches(false);
+            await flush();
+
+            expect(wrapper.find('[data-layout-mode="table"]').exists()).toBe(true);
+            expect(wrapper.findAll('[data-slot="field-review-badge"]')).toHaveLength(0);
+        });
     });
 });

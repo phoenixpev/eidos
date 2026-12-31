@@ -41,6 +41,7 @@ import {
 } from 'vue';
 import {
     useFormBuilderRegistry,
+    useInTableRepeaterCell,
     useOptionalFormRuntime,
     useRepeaterRow,
 } from '../../../composables/context';
@@ -342,9 +343,11 @@ const isFieldReviewLocked = computed<boolean>(() =>
         ? (runtime.isFieldLocked?.(concretePath.value) ?? false)
         : false,
 );
+const inTableRepeaterCell = useInTableRepeaterCell();
 const showReviewBadge = computed<boolean>(
     () =>
         reviewsEnabled.value &&
+        !inTableRepeaterCell.value &&
         (isFieldReviewLocked.value ||
             fieldReviewComments.value.length > 0 ||
             canReviewField.value),

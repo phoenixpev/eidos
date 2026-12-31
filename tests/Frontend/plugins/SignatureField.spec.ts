@@ -75,6 +75,8 @@ function makeMockCanvasContext(): CanvasRenderingContext2D {
 
 describe('SignatureField', () => {
     afterEach(() => {
+        document.documentElement.classList.remove('dark', 'light');
+        delete document.documentElement.dataset.theme;
         vi.restoreAllMocks();
     });
 
@@ -328,5 +330,264 @@ describe('SignatureField', () => {
         expect(hydratedWrapper.find('img').exists()).toBe(false);
 
         hydratedWrapper.unmount();
+    });
+
+    it('uses print-safe light export palette only when both explicit colors are absent, and preserves active pair when one color is explicit', async () => {
+        document.documentElement.classList.add('dark');
+
+        const makeRecorder = () => {
+            const fills: string[] = [];
+            const strokes: string[] = [];
+            const textFills: string[] = [];
+            const ctx = {
+                clearRect: vi.fn(),
+                fillRect: vi.fn(() => fills.push(String(ctx.fillStyle))),
+                beginPath: vi.fn(),
+                moveTo: vi.fn(),
+                lineTo: vi.fn(),
+                stroke: vi.fn(() => strokes.push(String(ctx.strokeStyle))),
+                fillText: vi.fn(() => textFills.push(String(ctx.fillStyle))),
+                fillStyle: '',
+                strokeStyle: '',
+                lineWidth: 1,
+                lineCap: 'round',
+                lineJoin: 'round',
+                font: '',
+                textAlign: 'left',
+                textBaseline: 'alphabetic',
+            } as unknown as CanvasRenderingContext2D;
+            return { ctx, fills, strokes, textFills };
+        };
+
+        const onscreen = makeRecorder();
+        const offscreen = makeRecorder();
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+            this: HTMLCanvasElement,
+        ) {
+            return this.dataset.slot === 'signature-canvas' ? onscreen.ctx : offscreen.ctx;
+        });
+        vi.spyOn(HTMLCanvasElement.prototype, 'toDataURL').mockReturnValue(
+            'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAAB',
+        );
+
+        const drawOneStroke = async (wrapper: ReturnType<typeof mount>) => {
+            const canvas = wrapper.find('[data-slot="signature-canvas"]');
+            canvas.element.dispatchEvent(
+                new PointerEvent('pointerdown', { pointerId: 1, clientX: 20, clientY: 30 }),
+            );
+            canvas.element.dispatchEvent(
+                new PointerEvent('pointerup', { pointerId: 1, clientX: 80, clientY: 60 }),
+            );
+            await nextTick();
+        };
+
+        // 1. Both explicit colors absent in dark mode: onscreen is dark, draw PNG / typed PNG / SVG exports are print-safe light
+        const bothAbsentPng = mount(SignatureField, {
+            props: {
+                field: makeSignatureField({ props: { outputFormat: 'png' } }),
+                modelValue: null,
+                id: 'sig-both-absent-png',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        await nextTick();
+        expect(bothAbsentPng.find('[data-slot="signature-canvas"]').attributes('style')).toMatch(
+            /#0f172a|rgb\(15,\s*23,\s*42\)/i,
+        );
+        offscreen.fills.length = 0;
+        offscreen.strokes.length = 0;
+        await drawOneStroke(bothAbsentPng);
+        expect(offscreen.fills.at(-1)).toBe('#ffffff');
+        expect(offscreen.strokes.at(-1)).toBe('#111827');
+
+        offscreen.fills.length = 0;
+        offscreen.textFills.length = 0;
+        await bothAbsentPng.findAll('[role="tab"]')[1]?.trigger('click');
+        await bothAbsentPng.find('input[data-slot="field-input"]').setValue('Ada');
+        await nextTick();
+        expect(offscreen.fills.at(-1)).toBe('#ffffff');
+        expect(offscreen.textFills.at(-1)).toBe('#111827');
+        bothAbsentPng.unmount();
+
+        const bothAbsentSvg = mount(SignatureField, {
+            props: {
+                field: makeSignatureField({ props: { outputFormat: 'svg' } }),
+                modelValue: null,
+                id: 'sig-both-absent-svg',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        await nextTick();
+        await drawOneStroke(bothAbsentSvg);
+        const bothAbsentSvgEmissions = bothAbsentSvg.emitted('update:modelValue') as Array<[SignatureValue | null]>;
+        const bothAbsentSvgDecoded = atob(
+            (bothAbsentSvgEmissions.at(-1)?.[0]?.dataUrl ?? '').slice('data:image/svg+xml;base64,'.length),
+        );
+        expect(bothAbsentSvgDecoded).toContain('fill="#ffffff"');
+        expect(bothAbsentSvgDecoded).toContain('stroke="#111827"');
+        bothAbsentSvg.unmount();
+
+        // 2. Only backgroundColor explicit in dark mode: active pair (#0f172a / #f8fafc) used across PNG, typed PNG, SVG
+        const onlyBgPng = mount(SignatureField, {
+            props: {
+                field: makeSignatureField({ props: { outputFormat: 'png', backgroundColor: '#1e293b' } }),
+                modelValue: null,
+                id: 'sig-only-bg-png',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        await nextTick();
+        onscreen.fills.length = 0;
+        onscreen.strokes.length = 0;
+        offscreen.fills.length = 0;
+        await drawOneStroke(onlyBgPng);
+        expect(offscreen.fills).toHaveLength(0);
+        expect(onscreen.fills.at(-1)).toBe('#1e293b');
+        expect(onscreen.strokes.at(-1)).toBe('#f8fafc');
+
+        offscreen.fills.length = 0;
+        offscreen.textFills.length = 0;
+        await onlyBgPng.findAll('[role="tab"]')[1]?.trigger('click');
+        await onlyBgPng.find('input[data-slot="field-input"]').setValue('Ada');
+        await nextTick();
+        expect(offscreen.fills.at(-1)).toBe('#1e293b');
+        expect(offscreen.textFills.at(-1)).toBe('#f8fafc');
+        onlyBgPng.unmount();
+
+        const onlyBgSvg = mount(SignatureField, {
+            props: {
+                field: makeSignatureField({ props: { outputFormat: 'svg', backgroundColor: '#1e293b' } }),
+                modelValue: null,
+                id: 'sig-only-bg-svg',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        await nextTick();
+        await drawOneStroke(onlyBgSvg);
+        const onlyBgSvgDecoded = atob(
+            ((onlyBgSvg.emitted('update:modelValue') as Array<[SignatureValue | null]>).at(-1)?.[0]?.dataUrl ?? '').slice(
+                'data:image/svg+xml;base64,'.length,
+            ),
+        );
+        expect(onlyBgSvgDecoded).toContain('fill="#1e293b"');
+        expect(onlyBgSvgDecoded).toContain('stroke="#f8fafc"');
+        onlyBgSvg.unmount();
+
+        // 3. Only penColor explicit in dark mode: active pair (#0f172a / #f8fafc) used across PNG, typed PNG, SVG
+        const onlyPenPng = mount(SignatureField, {
+            props: {
+                field: makeSignatureField({ props: { outputFormat: 'png', penColor: '#e2e8f0' } }),
+                modelValue: null,
+                id: 'sig-only-pen-png',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        await nextTick();
+        onscreen.fills.length = 0;
+        onscreen.strokes.length = 0;
+        offscreen.fills.length = 0;
+        await drawOneStroke(onlyPenPng);
+        expect(offscreen.fills).toHaveLength(0);
+        expect(onscreen.fills.at(-1)).toBe('#0f172a');
+        expect(onscreen.strokes.at(-1)).toBe('#e2e8f0');
+
+        offscreen.fills.length = 0;
+        offscreen.textFills.length = 0;
+        await onlyPenPng.findAll('[role="tab"]')[1]?.trigger('click');
+        await onlyPenPng.find('input[data-slot="field-input"]').setValue('Ada');
+        await nextTick();
+        expect(offscreen.fills.at(-1)).toBe('#0f172a');
+        expect(offscreen.textFills.at(-1)).toBe('#e2e8f0');
+        onlyPenPng.unmount();
+
+        const onlyPenSvg = mount(SignatureField, {
+            props: {
+                field: makeSignatureField({ props: { outputFormat: 'svg', penColor: '#e2e8f0' } }),
+                modelValue: null,
+                id: 'sig-only-pen-svg',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        await nextTick();
+        await drawOneStroke(onlyPenSvg);
+        const onlyPenSvgDecoded = atob(
+            ((onlyPenSvg.emitted('update:modelValue') as Array<[SignatureValue | null]>).at(-1)?.[0]?.dataUrl ?? '').slice(
+                'data:image/svg+xml;base64,'.length,
+            ),
+        );
+        expect(onlyPenSvgDecoded).toContain('fill="#0f172a"');
+        expect(onlyPenSvgDecoded).toContain('stroke="#e2e8f0"');
+        onlyPenSvg.unmount();
+    });
+
+    it('redraws canvas when clicking Draw tab and post-flush when colors or dimensions change', async () => {
+        const ctx = makeMockCanvasContext();
+        vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx);
+        const clearRectSpy = ctx.clearRect as unknown as ReturnType<typeof vi.fn>;
+
+        const wrapper = mount(SignatureField, {
+            props: {
+                field: makeSignatureField({
+                    props: { penColor: '#111827', backgroundColor: '#ffffff', width: 400, height: 160 },
+                }),
+                modelValue: null,
+                id: 'sig-redraw',
+                errors: [],
+                disabled: false,
+                readonly: false,
+                required: false,
+                loading: false,
+            },
+        });
+        await nextTick();
+        clearRectSpy.mockClear();
+
+        const [drawTab, typeTab] = wrapper.findAll('[role="tab"]');
+        await typeTab?.trigger('click');
+        await nextTick();
+        expect(typeTab?.attributes('aria-selected')).toBe('true');
+
+        await drawTab?.trigger('click');
+        await nextTick();
+        expect(drawTab?.attributes('aria-selected')).toBe('true');
+        expect(clearRectSpy).toHaveBeenCalledTimes(1);
+
+        clearRectSpy.mockClear();
+        await wrapper.setProps({
+            field: makeSignatureField({
+                props: { penColor: '#0f172a', backgroundColor: '#f8fafc', width: 520, height: 200 },
+            }),
+        });
+        await nextTick();
+        expect(clearRectSpy).toHaveBeenCalledTimes(1);
+        expect(wrapper.find('[data-slot="signature-canvas"]').attributes('width')).toBe('520');
+        expect(wrapper.find('[data-slot="signature-canvas"]').attributes('height')).toBe('200');
+        expect(clearRectSpy).toHaveBeenLastCalledWith(0, 0, 520, 200);
+
+        wrapper.unmount();
     });
 });

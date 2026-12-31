@@ -33,6 +33,9 @@ export const HEADING_LEVEL_KEY: InjectionKey<ComputedRef<number>> =
 export const REPEATER_ROW_KEY: InjectionKey<ComputedRef<RepeaterRowScope | null>> =
     Symbol('eidos:form-builder:repeater-row');
 
+export const IN_TABLE_REPEATER_CELL_KEY: InjectionKey<ComputedRef<boolean>> =
+    Symbol('eidos:form-builder:in-table-repeater-cell');
+
 export function clampHeadingLevel(level: number): number {
     if (!Number.isFinite(level)) {
         return DEFAULT_BASE_HEADING_LEVEL;
@@ -127,6 +130,25 @@ export function useRepeaterRow(): ComputedRef<RepeaterRowScope | null> {
     return inject(
         REPEATER_ROW_KEY,
         () => computed(() => null),
+        true,
+    );
+}
+
+export function provideInTableRepeaterCell(
+    inCell: MaybeRefOrGetter<boolean> = true,
+): ComputedRef<boolean> {
+    const current = computed(() => Boolean(toValue(inCell)));
+    provide(IN_TABLE_REPEATER_CELL_KEY, current);
+    return current;
+}
+
+export function useInTableRepeaterCell(): ComputedRef<boolean> {
+    if (!getCurrentInstance()) {
+        return computed(() => false);
+    }
+    return inject(
+        IN_TABLE_REPEATER_CELL_KEY,
+        () => computed(() => false),
         true,
     );
 }

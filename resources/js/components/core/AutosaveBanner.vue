@@ -5,6 +5,7 @@ import {
     useOptionalFormRuntime,
 } from '../../composables/context';
 import { cn } from '../../engine/cn';
+import { formatDisplayDateTime } from '../../engine/dates';
 import { ACTION_VARIANT_CLASSES } from '../../engine/theme';
 import { DATA_SLOT } from '../../registry/constants';
 import type { PendingAutosaveRestore } from '../../types';
@@ -31,6 +32,10 @@ const activePending = computed<PendingAutosaveRestore | null>(() => {
 });
 
 const infoIcon = computed(() => registry.resolveIcon('info'));
+
+const formattedSavedAt = computed<string>(() =>
+    formatDisplayDateTime(activePending.value?.savedAt) ?? activePending.value?.savedAt ?? '',
+);
 
 const buttonBase =
     'inline-flex items-center justify-center rounded-[var(--radius-fb-input)] px-3 py-1.5 text-xs font-medium fb-touch-target motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2';
@@ -80,7 +85,10 @@ function handleDiscard(): void {
             <div class="space-y-0.5">
                 <p class="font-medium">You have unsaved changes from an earlier session.</p>
                 <p class="text-xs text-fb-muted">
-                    Saved at <time :datetime="activePending.savedAt">{{ activePending.savedAt }}</time>
+                    Saved at
+                    <time :datetime="activePending.savedAt" :title="formattedSavedAt">
+                        {{ formattedSavedAt }}
+                    </time>
                 </p>
             </div>
         </div>

@@ -5,6 +5,7 @@ import {
     useOptionalFormRuntime,
 } from '../../composables/context';
 import { cn } from '../../engine/cn';
+import { formatDisplayDateTime } from '../../engine/dates';
 import { DATA_SLOT } from '../../registry/constants';
 import type { AutosaveStatusState } from '../../types';
 
@@ -23,6 +24,10 @@ const currentStatus = computed<AutosaveStatusState>(
 
 const currentSavedAt = computed<string | null>(
     () => props.savedAt ?? runtime?.autosave.savedAt.value ?? null,
+);
+
+const formattedSavedAtTitle = computed<string | undefined>(
+    () => formatDisplayDateTime(currentSavedAt.value) ?? undefined,
 );
 
 const currentError = computed<string | null>(
@@ -69,7 +74,7 @@ const statusClasses = computed<string>(() =>
         :data-state="currentStatus"
         role="status"
         aria-live="polite"
-        :title="currentSavedAt ?? undefined"
+        :title="formattedSavedAtTitle"
         :class="statusClasses"
     >
         <template v-if="currentStatus === 'saving'">

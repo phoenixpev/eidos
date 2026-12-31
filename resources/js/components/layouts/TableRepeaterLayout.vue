@@ -22,6 +22,7 @@ import {
     type PropType,
 } from 'vue';
 import {
+    provideInTableRepeaterCell,
     provideRepeaterRow,
     useFormBuilderRegistry,
     useFormRuntime,
@@ -85,9 +86,14 @@ const RepeaterRowProvider = defineComponent({
             type: Object as PropType<RepeaterRowScope>,
             required: true,
         },
+        inTableCell: {
+            type: Boolean,
+            default: false,
+        },
     },
     setup(providerProps, { slots }) {
         provideRepeaterRow(() => providerProps.scope);
+        provideInTableRepeaterCell(() => providerProps.inTableCell);
         return () => slots.default?.();
     },
 });
@@ -1134,7 +1140,7 @@ const iconButtonClasses =
                 </div>
 
                 <div class="space-y-3 p-3">
-                    <RepeaterRowProvider :scope="item.scope">
+                    <RepeaterRowProvider :scope="item.scope" :in-table-cell="false">
                         <FormField
                             v-for="col in stackedColumns"
                             :key="col.path || col.name"
@@ -1198,7 +1204,7 @@ const iconButtonClasses =
                         :data-dirty="item.isDirty ? 'true' : undefined"
                         :class="cn('align-top', item.errorCount > 0 ? 'bg-fb-danger/5' : '')"
                     >
-                        <RepeaterRowProvider :scope="item.scope">
+                        <RepeaterRowProvider :scope="item.scope" :in-table-cell="true">
                             <td
                                 v-for="col in columns"
                                 :key="col.path || col.name"

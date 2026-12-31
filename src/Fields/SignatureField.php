@@ -44,9 +44,9 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
 
     protected string $outputFormat = 'png';
 
-    protected string $penColor = '#0f172a';
+    protected ?string $penColor = null;
 
-    protected string $backgroundColor = '#ffffff';
+    protected ?string $backgroundColor = null;
 
     protected int $width = 480;
 
@@ -72,14 +72,14 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
         return $this;
     }
 
-    public function penColor(string $color = '#0f172a'): static
+    public function penColor(?string $color = null): static
     {
         $this->penColor = $color;
 
         return $this;
     }
 
-    public function backgroundColor(string $color = '#ffffff'): static
+    public function backgroundColor(?string $color = null): static
     {
         $this->backgroundColor = $color;
 
@@ -253,7 +253,7 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
     public function generateFakeValue(int $seed, array $context = []): mixed
     {
         if ($this->outputFormat === 'svg') {
-            $strokeColor = HtmlSanitizer::isValidSvgColor($this->penColor)
+            $strokeColor = $this->penColor !== null && HtmlSanitizer::isValidSvgColor($this->penColor)
                 ? trim($this->penColor)
                 : '#0f172a';
             $svg = sprintf(
@@ -293,7 +293,7 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
     {
         $issues = [];
 
-        if (! HtmlSanitizer::isValidSvgColor($this->penColor, allowNamedColors: false)) {
+        if ($this->penColor !== null && ! HtmlSanitizer::isValidSvgColor($this->penColor, allowNamedColors: false)) {
             $issues[] = [
                 'rule' => 'signature_invalid_pen_color',
                 'severity' => 'warning',
@@ -303,7 +303,7 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
             ];
         }
 
-        if (! HtmlSanitizer::isValidSvgColor($this->backgroundColor, allowNamedColors: false)) {
+        if ($this->backgroundColor !== null && ! HtmlSanitizer::isValidSvgColor($this->backgroundColor, allowNamedColors: false)) {
             $issues[] = [
                 'rule' => 'signature_invalid_background_color',
                 'severity' => 'warning',
@@ -335,15 +335,24 @@ class SignatureField extends AbstractField implements ProvidesFakeData, Provides
      */
     protected function getComponentProps(array $context = []): array
     {
-        return [
+        $props = [
             'outputFormat' => $this->outputFormat,
-            'penColor' => $this->penColor,
-            'backgroundColor' => $this->backgroundColor,
-            'width' => $this->width,
-            'height' => $this->height,
-            'consentText' => $this->consentText,
-            'requireTypedName' => $this->requireTypedName,
         ];
+
+        if ($this->penColor !== null) {
+            $props['penColor'] = $this->penColor;
+        }
+
+        if ($this->backgroundColor !== null) {
+            $props['backgroundColor'] = $this->backgroundColor;
+        }
+
+        $props['width'] = $this->width;
+        $props['height'] = $this->height;
+        $props['consentText'] = $this->consentText;
+        $props['requireTypedName'] = $this->requireTypedName;
+
+        return $props;
     }
 
     private function validateDataUrl(string $attribute, string $format, string $dataUrl, Closure $fail): void
