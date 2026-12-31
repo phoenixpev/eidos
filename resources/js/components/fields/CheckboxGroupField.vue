@@ -536,6 +536,10 @@ watch(selectedScalarValues, (next) => {
         :field="field"
         :id="id"
         :errors="errors"
+        :warnings="warnings"
+        :positive="positiveMessage"
+        :info="infoMessage"
+        :actionable-errors="actionableErrors"
         :disabled="isControlDisabled"
         :readonly="readonly"
         :required="required"
@@ -742,6 +746,12 @@ watch(selectedScalarValues, (next) => {
                     No options found.
                 </p>
             </div>
+        </template>
+        <template v-if="$slots.label" #label="slotProps">
+            <slot name="label" v-bind="slotProps" />
+        </template>
+        <template v-if="$slots.error" #error="slotProps">
+            <slot name="error" v-bind="slotProps" />
         </template>
     </FieldWrapper>
 </template>

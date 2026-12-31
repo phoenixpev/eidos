@@ -98,6 +98,17 @@ use Illuminate\Support\Facades\Route;
 $prefix = config('form-builder.route_prefix', '_form-builder');
 $resolvedPrefix = is_string($prefix) ? $prefix : '_form-builder';
 $middleware = config('form-builder.middleware', ['web']);
+$resolvedMiddleware = is_array($middleware) ? array_values($middleware) : ['web'];
+$externalMiddleware = config('form-builder.external_middleware');
+$resolvedExternalMiddleware = is_array($externalMiddleware)
+    ? array_values($externalMiddleware)
+    : (is_string($externalMiddleware) && trim($externalMiddleware) !== ''
+        ? [trim($externalMiddleware)]
+        : $resolvedMiddleware);
+$aiExcludedMiddleware = config('form-builder.ai.excluded_middleware', []);
+$resolvedAiExcludedMiddleware = is_array($aiExcludedMiddleware)
+    ? array_values(array_filter($aiExcludedMiddleware, static fn (mixed $item): bool => is_string($item) && trim($item) !== ''))
+    : [];
 
 // Register MCP outside form-builder.middleware (web/CSRF) so stateless bearer-token clients never hit 419.
 if (config('form-builder.mcp.enabled') === true) {
@@ -139,11 +150,73 @@ Route::prefix($resolvedPrefix)
 
 Route::prefix($resolvedPrefix)
     ->middleware([
-        ...(is_array($middleware) ? $middleware : ['web']),
+        ...$resolvedExternalMiddleware,
         AttachFormBuilderContext::class.':inertia',
     ])
     ->name('form-builder.')
     ->group(static function (): void {
+        Route::get('/{formKey}/resume/{token}', [GuestResumeController::class, 'confirm'])
+            ->middleware([
+                FormRateLimiter::class.':resume-consume',
+            ])
+            ->name('resume.confirm');
+
+        Route::post('/{formKey}/resume/{token}', [GuestResumeController::class, 'consume'])
+            ->middleware([
+                FormRateLimiter::class.':resume-consume',
+            ])
+            ->name('resume.consume');
+
+        Route::get('/{formKey}/sign/{token}', [SigningController::class, 'start'])
+            ->middleware([
+                FormRateLimiter::class.':signing',
+            ])
+            ->name('signing.start');
+
+        Route::post('/{formKey}/sign/{token}', [SigningController::class, 'open'])
+            ->middleware([
+                FormRateLimiter::class.':signing',
+            ])
+            ->name('signing.open');
+
+        Route::get('/{formKey}/signing/{signer}', [SigningController::class, 'show'])
+            ->whereUlid('signer')
+            ->middleware([
+                FormRateLimiter::class.':signing',
+            ])
+            ->name('signing.show');
+
+        Route::get('/{formKey}/signing/{signer}/document', [SigningController::class, 'document'])
+            ->whereUlid('signer')
+            ->middleware([
+                FormRateLimiter::class.':signing',
+            ])
+            ->name('signing.document');
+
+        Route::post('/{formKey}/signing/{signer}', [SigningController::class, 'sign'])
+            ->whereUlid('signer')
+            ->middleware([
+                VerifyFormContextToken::class,
+                FormRateLimiter::class.':signing',
+            ])
+            ->name('signing.sign');
+
+        Route::post('/{formKey}/signing/{signer}/decline', [SigningController::class, 'decline'])
+            ->whereUlid('signer')
+            ->middleware([
+                VerifyFormContextToken::class,
+                FormRateLimiter::class.':signing',
+            ])
+            ->name('signing.decline');
+    });
+
+Route::prefix($resolvedPrefix)
+    ->middleware([
+        ...$resolvedMiddleware,
+        AttachFormBuilderContext::class.':inertia',
+    ])
+    ->name('form-builder.')
+    ->group(static function () use ($resolvedAiExcludedMiddleware): void {
         // Static-prefixed signed routes registered before wildcard /{formKey}/... routes.
         Route::get('/guest/{formKey}/{token}', [GuestFormController::class, 'show'])
             ->middleware([
@@ -308,18 +381,6 @@ Route::prefix($resolvedPrefix)
                 VerifyBotDetection::class.':guest_resume',
             ])
             ->name('resume.resend');
-
-        Route::get('/{formKey}/resume/{token}', [GuestResumeController::class, 'confirm'])
-            ->middleware([
-                FormRateLimiter::class.':resume-consume',
-            ])
-            ->name('resume.confirm');
-
-        Route::post('/{formKey}/resume/{token}', [GuestResumeController::class, 'consume'])
-            ->middleware([
-                FormRateLimiter::class.':resume-consume',
-            ])
-            ->name('resume.consume');
 
         Route::post('/{formKey}/conditions/evaluate', [ServerConditionController::class, 'evaluate'])
             ->middleware([
@@ -819,48 +880,6 @@ Route::prefix($resolvedPrefix)
             ])
             ->name('documents.download');
 
-        Route::get('/{formKey}/sign/{token}', [SigningController::class, 'start'])
-            ->middleware([
-                FormRateLimiter::class.':signing',
-            ])
-            ->name('signing.start');
-
-        Route::post('/{formKey}/sign/{token}', [SigningController::class, 'open'])
-            ->middleware([
-                FormRateLimiter::class.':signing',
-            ])
-            ->name('signing.open');
-
-        Route::get('/{formKey}/signing/{signer}', [SigningController::class, 'show'])
-            ->whereUlid('signer')
-            ->middleware([
-                FormRateLimiter::class.':signing',
-            ])
-            ->name('signing.show');
-
-        Route::get('/{formKey}/signing/{signer}/document', [SigningController::class, 'document'])
-            ->whereUlid('signer')
-            ->middleware([
-                FormRateLimiter::class.':signing',
-            ])
-            ->name('signing.document');
-
-        Route::post('/{formKey}/signing/{signer}', [SigningController::class, 'sign'])
-            ->whereUlid('signer')
-            ->middleware([
-                VerifyFormContextToken::class,
-                FormRateLimiter::class.':signing',
-            ])
-            ->name('signing.sign');
-
-        Route::post('/{formKey}/signing/{signer}/decline', [SigningController::class, 'decline'])
-            ->whereUlid('signer')
-            ->middleware([
-                VerifyFormContextToken::class,
-                FormRateLimiter::class.':signing',
-            ])
-            ->name('signing.decline');
-
         // Wave 4F: E03 Offline Submission Replay
         Route::post('/{formKey}/offline-submissions', OfflineSubmissionController::class)
             ->middleware([
@@ -959,13 +978,16 @@ Route::prefix($resolvedPrefix)
             ->name('options.public');
 
         // Wave 4F: E13 AI Classification
-        Route::post('/{formKey}/fields/{field}/ai/classify', ClassifyController::class)
+        $classifyRoute = Route::post('/{formKey}/fields/{field}/ai/classify', ClassifyController::class)
             ->middleware([
                 VerifyFormContextToken::class,
                 RunFormMiddleware::class,
                 FormRateLimiter::class.':ai',
             ])
             ->name('ai.classify');
+        if ($resolvedAiExcludedMiddleware !== []) {
+            $classifyRoute->withoutMiddleware($resolvedAiExcludedMiddleware);
+        }
 
         Route::post('/{formKey}/bot/verify', BotVerificationController::class)
             ->middleware([

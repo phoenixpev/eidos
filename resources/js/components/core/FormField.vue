@@ -244,6 +244,10 @@ const overrideSlotScope = computed<Record<string, unknown>>(() => ({
     modelValue: fieldCtrl.value.value,
     id: fieldCtrl.id.value,
     errors: fieldCtrl.errors.value,
+    warnings: fieldCtrl.warnings.value,
+    positiveMessage: fieldCtrl.positiveFeedback.value,
+    infoMessage: fieldCtrl.infoFeedback.value,
+    actionableErrors: fieldCtrl.actionableErrors.value,
     disabled: fieldCtrl.effective.value.disabled,
     readonly: fieldCtrl.effective.value.readonly,
     required: fieldCtrl.effective.value.required,
@@ -277,6 +281,10 @@ const overrideSlotScope = computed<Record<string, unknown>>(() => ({
             :field="effectiveField"
             :model-value="fieldCtrl.value.value"
             :errors="fieldCtrl.errors.value"
+            :warnings="fieldCtrl.warnings.value"
+            :positive-message="fieldCtrl.positiveFeedback.value"
+            :info-message="fieldCtrl.infoFeedback.value"
+            :actionable-errors="fieldCtrl.actionableErrors.value"
             :disabled="fieldCtrl.effective.value.disabled"
             :readonly="fieldCtrl.effective.value.readonly"
             :required="fieldCtrl.effective.value.required"

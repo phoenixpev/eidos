@@ -146,7 +146,7 @@ const props = withDefaults(
 
 const slots = useSlots();
 defineSlots<{
-    label?: (props: { id: string; label: string; required: boolean }) => unknown;
+    label?: (props: { id: string; labelId: string; label: string; required: boolean }) => unknown;
     default?: (props: {
         id: string;
         describedBy: string | undefined;
@@ -1011,6 +1011,7 @@ async function handleCopy(): Promise<void> {
                 <slot
                     name="label"
                     :id="id"
+                    :label-id="labelId"
                     :label="resolvedLabel"
                     :required="required"
                 >
@@ -1083,6 +1084,7 @@ async function handleCopy(): Promise<void> {
                 <slot
                     name="label"
                     :id="id"
+                    :label-id="labelId"
                     :label="resolvedLabel"
                     :required="required"
                 >

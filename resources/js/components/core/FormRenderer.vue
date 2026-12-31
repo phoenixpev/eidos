@@ -31,6 +31,7 @@ import type {
     FormBuilderEvents,
     FormBuilderRuntime,
     FormSchema,
+    FormSubmitMode,
     ThemeConfig,
     ThemePreset,
 } from '../../types';
@@ -52,6 +53,7 @@ const props = withDefaults(
         description?: string;
         referenceUpdatedAt?: string | null;
         recordIds?: (string | number)[];
+        submitMode?: FormSubmitMode;
     }>(),
     {
         components: undefined,
@@ -66,6 +68,7 @@ const props = withDefaults(
         description: undefined,
         referenceUpdatedAt: null,
         recordIds: () => [],
+        submitMode: undefined,
     },
 );
 
@@ -247,6 +250,7 @@ defineExpose({
         :description="props.description"
         :reference-updated-at="props.referenceUpdatedAt"
         :record-ids="props.recordIds"
+        :submit-mode="props.submitMode"
         @update:open="emit('update:open', $event)"
         @close="emit('close')"
         @field-change="emit('field-change', $event)"

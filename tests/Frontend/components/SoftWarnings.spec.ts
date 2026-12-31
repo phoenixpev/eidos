@@ -1,14 +1,27 @@
 import { router } from '@inertiajs/vue3';
 import { mount, type VueWrapper } from '@vue/test-utils';
-import { defineComponent, h, nextTick, provide, type InjectionKey } from 'vue';
+import { defineComponent, h, nextTick, provide, reactive, type Component, type InjectionKey } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import FormErrorSummary from '@/components/core/FormErrorSummary.vue';
+import FormField from '@/components/core/FormField.vue';
 import FormModal from '@/components/core/FormModal.vue';
 import FormProvider from '@/components/core/FormProvider.vue';
 import FormRenderer from '@/components/core/FormRenderer.vue';
+import CheckboxField from '@/components/fields/CheckboxField.vue';
+import CheckboxGroupField from '@/components/fields/CheckboxGroupField.vue';
 import ComboboxField from '@/components/fields/ComboboxField.vue';
+import CurrencyField from '@/components/fields/CurrencyField.vue';
+import DatePickerField from '@/components/fields/DatePickerField.vue';
+import FileUploadField from '@/components/fields/FileUploadField.vue';
+import ImageUploadField from '@/components/fields/ImageUploadField.vue';
 import MultiSelectField from '@/components/fields/MultiSelectField.vue';
+import NumberField from '@/components/fields/NumberField.vue';
+import PasswordField from '@/components/fields/PasswordField.vue';
+import RadioGroupField from '@/components/fields/RadioGroupField.vue';
 import SelectField from '@/components/fields/SelectField.vue';
+import TextField from '@/components/fields/TextField.vue';
+import TextareaField from '@/components/fields/TextareaField.vue';
+import ToggleField from '@/components/fields/ToggleField.vue';
 import FieldWrapper from '@/components/fields/shared/FieldWrapper.vue';
 import { useField } from '@/composables/useField';
 import {
@@ -21,7 +34,7 @@ import {
 } from '@/engine/http';
 import { buildFieldFeedbackId, buildFieldWarningId } from '@/engine/id';
 import { DATA_SLOT } from '@/registry/constants';
-import type { ActionableErrorPayload, FieldSchema, FormSchema } from '@/types';
+import type { ActionableErrorPayload, FieldComponentProps, FieldSchema, FormSchema } from '@/types';
 
 const mockedState = vi.hoisted(() => ({
     currentPage: { props: {}, flash: undefined } as Record<string, unknown>,
@@ -1618,6 +1631,473 @@ describe('SoftWarnings (Sub-Epic 2D.2)', () => {
             ]);
             expect(wrapper.vm.runtime.warningsRequireAcknowledgement.value).toBe(true);
             expect(wrapper.vm.runtime.warningFocusSeq.value).toBe(1);
+        });
+    });
+
+    describe('FormField and built-in field feedback & slot forwarding', () => {
+        const builtInFields: ReadonlyArray<readonly [string, Component, string]> = [
+            ['TextField', TextField, 'text'],
+            ['DatePickerField', DatePickerField, 'date'],
+            ['SelectField', SelectField, 'select'],
+            ['NumberField', NumberField, 'number'],
+            ['TextareaField', TextareaField, 'textarea'],
+            ['PasswordField', PasswordField, 'password'],
+            ['MultiSelectField', MultiSelectField, 'multi_select'],
+            ['FileUploadField', FileUploadField, 'file_upload'],
+            ['ImageUploadField', ImageUploadField, 'image_upload'],
+            ['CurrencyField', CurrencyField, 'currency'],
+            ['RadioGroupField', RadioGroupField, 'radio_group'],
+            ['CheckboxGroupField', CheckboxGroupField, 'checkbox_group'],
+        ];
+
+        it.each(builtInFields)(
+            '%s forwards feedback props and #label/#error slots into FieldWrapper',
+            async (_name, FieldComp, componentType) => {
+                const field = makeField({
+                    component: componentType,
+                    name: 'sample',
+                    path: 'sample',
+                    label: 'Sample Label',
+                    options: componentType === 'select' ? [{ value: 'a', label: 'Option A' }] : [],
+                });
+
+                const fieldProps = reactive<FieldComponentProps<null>>({
+                    field,
+                    modelValue: null,
+                    id: `fb-${componentType}`,
+                    errors: [],
+                    warnings: ['Heads up warning'],
+                    positiveMessage: null,
+                    infoMessage: 'Helpful info',
+                    actionableErrors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: true,
+                    loading: false,
+                });
+
+                const Host = defineComponent({
+                    setup() {
+                        return () =>
+                            h(FieldComp, fieldProps, {
+                                label: (slotProps: { id: string; label: string; required: boolean }) =>
+                                    h(
+                                        'span',
+                                        { 'data-test': 'custom-label' },
+                                        `${slotProps.label}${slotProps.required ? ' *' : ''} (${slotProps.id})`,
+                                    ),
+                                error: (slotProps: {
+                                    errors: string[];
+                                    errorId: string;
+                                    actionableErrors: Array<{
+                                        message: string;
+                                        action: { label: string } | null;
+                                    }>;
+                                }) =>
+                                    h(
+                                        'div',
+                                        { 'data-test': 'custom-error', id: slotProps.errorId },
+                                        `${slotProps.errors.join('|')}:${slotProps.actionableErrors[0]?.action?.label ?? ''}`,
+                                    ),
+                            });
+                    },
+                });
+
+                const wrapper = track(mount(Host));
+
+                expect(wrapper.get('[data-test="custom-label"]').text()).toBe(
+                    `Sample Label * (fb-${componentType})`,
+                );
+                expect(wrapper.get(`[data-slot="${DATA_SLOT.fieldWarning}"]`).text()).toContain(
+                    'Heads up warning',
+                );
+                expect(wrapper.get(`[data-slot="${DATA_SLOT.fieldInfo}"]`).text()).toContain(
+                    'Helpful info',
+                );
+                expect(wrapper.find(`[data-slot="${DATA_SLOT.fieldPositive}"]`).exists()).toBe(false);
+
+                fieldProps.warnings = [];
+                fieldProps.positiveMessage = 'Looks valid';
+                fieldProps.infoMessage = null;
+                await flush();
+
+                expect(wrapper.get(`[data-slot="${DATA_SLOT.fieldPositive}"]`).text()).toBe(
+                    'Looks valid',
+                );
+
+                fieldProps.errors = ['Needs attention'];
+                fieldProps.actionableErrors = [
+                    {
+                        message: 'Needs attention',
+                        action: { label: 'Fix now', event: 'fix' },
+                    },
+                ];
+                await flush();
+
+                expect(wrapper.get('[data-test="custom-error"]').attributes('id')).toBe(
+                    `fb-${componentType}-error`,
+                );
+                expect(wrapper.get('[data-test="custom-error"]').text()).toBe(
+                    'Needs attention:Fix now',
+                );
+            },
+        );
+
+        it('forwards feedback props and #label/#error slots from FormField and exposes feedback in #field override scope', async () => {
+            const fetchMock = vi.fn<typeof fetch>();
+            vi.stubGlobal('fetch', fetchMock);
+
+            const field = makeField({
+                component: 'text',
+                name: 'discount',
+                path: 'discount',
+                label: 'Discount',
+            });
+            const noteField = makeField({
+                component: 'text',
+                name: 'username',
+                path: 'username',
+                label: 'Username',
+            });
+
+            const capturedScopes: Array<Record<string, unknown>> = [];
+            const wrapper = track(
+                mount(FormProvider, {
+                    props: {
+                        schema: makeSchema({ schema: [field, noteField] }),
+                        submitMode: 'json',
+                    },
+                    slots: {
+                        default: () => [
+                            h(
+                                FormField,
+                                { name: 'discount' },
+                                {
+                                    'label-discount': (slotProps: { label: string }) =>
+                                        h('span', { 'data-test': 'ff-label' }, `Custom ${slotProps.label}`),
+                                    'error-discount': (slotProps: {
+                                        errors: string[];
+                                        actionableErrors: Array<{ action: { label: string } | null }>;
+                                    }) =>
+                                        h(
+                                            'div',
+                                            { 'data-test': 'ff-error' },
+                                            `${slotProps.errors.join('|')}:${slotProps.actionableErrors[0]?.action?.label ?? ''}`,
+                                        ),
+                                },
+                            ),
+                            h(
+                                FormField,
+                                { name: 'username' },
+                                {
+                                    'field-username': (scope: Record<string, unknown>) => {
+                                        capturedScopes.push(scope);
+                                        return h('div', { 'data-test': 'ff-override' }, 'Override');
+                                    },
+                                },
+                            ),
+                        ],
+                    },
+                }),
+            );
+            await flush();
+
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse(
+                    {
+                        message: 'Review required',
+                        errors: { discount: ['Blocked discount'] },
+                        warnings: { username: ['Check username'] },
+                        requiredWarnings: [],
+                        warningsRequireAcknowledgement: false,
+                        positive: { discount: 'Should be suppressed' },
+                        info: { username: 'Info note' },
+                        actionableErrors: {
+                            discount: [
+                                {
+                                    message: 'Blocked discount',
+                                    action: { label: 'Open guide', event: 'guide' },
+                                },
+                            ],
+                        },
+                    },
+                    422,
+                ),
+            );
+            await wrapper.vm.runtime.submit();
+            await flush();
+
+            const capturedScope = capturedScopes.at(-1);
+            expect(capturedScope).toBeDefined();
+            expect(wrapper.get('[data-test="ff-label"]').text()).toBe('Custom Discount');
+            expect(wrapper.get('[data-test="ff-error"]').text()).toBe(
+                'Blocked discount:Open guide',
+            );
+            expect(capturedScope?.warnings).toEqual(['Check username']);
+            expect(capturedScope?.positiveMessage).toBeNull();
+            expect(capturedScope?.infoMessage).toBe('Info note');
+            expect(capturedScope?.actionableErrors).toEqual([]);
+        });
+
+        it('passes positiveMessage and warnings from FormField to TextField when no hard error exists', async () => {
+            const fetchMock = vi.fn<typeof fetch>();
+            vi.stubGlobal('fetch', fetchMock);
+
+            const field = makeField({
+                component: 'text',
+                name: 'discount',
+                path: 'discount',
+                label: 'Discount',
+            });
+
+            const wrapper = track(
+                mount(FormProvider, {
+                    props: {
+                        schema: makeSchema({ schema: [field] }),
+                        submitMode: 'json',
+                    },
+                    slots: {
+                        default: () => h(FormField, { name: 'discount' }),
+                    },
+                }),
+            );
+            await flush();
+
+            fetchMock.mockResolvedValueOnce(
+                makeJsonResponse({
+                    formId: 'soft-warnings-form',
+                    postSubmit: 'stay_and_rehydrate',
+                    warnings: {},
+                    positive: { discount: 'All good' },
+                    info: { discount: 'Tier A' },
+                }),
+            );
+            await wrapper.vm.runtime.submit();
+            await flush();
+
+            expect(wrapper.get(`[data-slot="${DATA_SLOT.fieldPositive}"]`).text()).toBe('All good');
+            expect(wrapper.get(`[data-slot="${DATA_SLOT.fieldInfo}"]`).text()).toBe('Tier A');
+        });
+
+        it.each([
+            ['CheckboxField', CheckboxField, 'checkbox'],
+            ['ToggleField', ToggleField, 'toggle'],
+        ] as const)(
+            '%s forwards feedback props and #error slot into FieldWrapper',
+            async (_name, FieldComp, componentType) => {
+                const fieldProps = reactive<FieldComponentProps<boolean>>({
+                    field: makeField({
+                        component: componentType,
+                        name: 'agree',
+                        path: 'agree',
+                        label: 'Agree',
+                    }),
+                    modelValue: false,
+                    id: `fb-${componentType}`,
+                    errors: [],
+                    warnings: ['Heads up'],
+                    positiveMessage: null,
+                    infoMessage: 'Info copy',
+                    actionableErrors: [],
+                    disabled: false,
+                    readonly: false,
+                    required: true,
+                    loading: false,
+                });
+
+                const wrapper = track(
+                    mount(
+                        defineComponent({
+                            setup() {
+                                return () =>
+                                    h(FieldComp, fieldProps, {
+                                        error: (slotProps: {
+                                            errors: string[];
+                                            errorId: string;
+                                            actionableErrors: Array<{
+                                                message: string;
+                                                action: { label: string } | null;
+                                            }>;
+                                        }) =>
+                                            h(
+                                                'div',
+                                                { 'data-test': 'inline-error', id: slotProps.errorId },
+                                                `${slotProps.errors.join('|')}:${slotProps.actionableErrors[0]?.action?.label ?? ''}`,
+                                            ),
+                                    });
+                            },
+                        }),
+                    ),
+                );
+
+                expect(wrapper.get(`[data-slot="${DATA_SLOT.fieldWarning}"]`).text()).toContain(
+                    'Heads up',
+                );
+                expect(wrapper.get(`[data-slot="${DATA_SLOT.fieldInfo}"]`).text()).toContain(
+                    'Info copy',
+                );
+
+                fieldProps.warnings = [];
+                fieldProps.positiveMessage = 'Confirmed';
+                fieldProps.infoMessage = null;
+                await flush();
+                expect(wrapper.get(`[data-slot="${DATA_SLOT.fieldPositive}"]`).text()).toBe(
+                    'Confirmed',
+                );
+
+                fieldProps.errors = ['Required'];
+                fieldProps.actionableErrors = [
+                    { message: 'Required', action: { label: 'Read terms', event: 'terms' } },
+                ];
+                await flush();
+                expect(wrapper.get('[data-test="inline-error"]').text()).toBe(
+                    'Required:Read terms',
+                );
+            },
+        );
+
+        it('exposes labelId from FieldWrapper #label slot props in both label and legend modes', () => {
+            const divWrapper = track(
+                mount(FieldWrapper, {
+                    props: { field: makeField(), id: 'fb-label-div' },
+                    slots: {
+                        label: ({ id, labelId, label }: { id: string; labelId: string; label: string }) =>
+                            h('span', { id: labelId, 'data-for': id }, label),
+                    },
+                }),
+            );
+            expect(divWrapper.get('#fb-label-div-label').attributes('data-for')).toBe('fb-label-div');
+
+            const fieldsetWrapper = track(
+                mount(FieldWrapper, {
+                    props: { field: makeField(), id: 'fb-label-fs', useFieldset: true },
+                    slots: {
+                        label: ({ id, labelId, label }: { id: string; labelId: string; label: string }) =>
+                            h('span', { 'data-label-id': labelId, 'data-for': id }, label),
+                    },
+                }),
+            );
+            expect(fieldsetWrapper.get('legend [data-label-id]').attributes('data-label-id')).toBe(
+                'fb-label-fs-label',
+            );
+        });
+
+        it('forwards submitMode="json" from FormRenderer to useFormBuilder', async () => {
+            const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
+                makeJsonResponse({
+                    formId: 'soft-warnings-form',
+                    postSubmit: 'stay_and_rehydrate',
+                }),
+            );
+            vi.stubGlobal('fetch', fetchMock);
+            const postSpy = vi.spyOn(router, 'post');
+
+            const wrapper = track(
+                mount(FormRenderer, {
+                    props: {
+                        schema: makeSchema(),
+                        submitMode: 'json',
+                    },
+                }),
+            );
+            await flush();
+
+            await wrapper.vm.submit();
+            await flush();
+
+            expect(postSpy).not.toHaveBeenCalled();
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+            expect(fetchMock.mock.calls[0]?.[0]).toBe('/orders');
+        });
+
+        it('keeps searchable SelectField ARIA valid and skips capacity-disabled options during keyboard navigation', async () => {
+            const wrapper = track(
+                mount(SelectField, {
+                    attachTo: document.body,
+                    props: {
+                        field: makeField({
+                            component: 'select',
+                            name: 'slot',
+                            path: 'slot',
+                            label: 'Time slot',
+                            props: { searchable: true },
+                            options: [
+                                { value: 'a', label: 'Morning' },
+                                { value: 'b', label: 'Afternoon' },
+                                { value: 'c', label: 'Evening' },
+                            ],
+                            capacity: {
+                                poll: false,
+                                pollSeconds: 30,
+                                broadcastChannel: null,
+                                holdOnSelect: null,
+                                whenFull: 'disable',
+                                options: {
+                                    a: {
+                                        state: 'full',
+                                        remaining: 0,
+                                    },
+                                    b: {
+                                        state: 'available',
+                                        remaining: 4,
+                                    },
+                                    c: {
+                                        state: 'full',
+                                        remaining: 0,
+                                    },
+                                },
+                            },
+                        }),
+                        modelValue: null,
+                        id: 'fb-capacity-select',
+                        errors: ['Select an available slot'],
+                        required: true,
+                        disabled: false,
+                        readonly: false,
+                        loading: false,
+                    },
+                }),
+            );
+            await flush();
+
+            const trigger = wrapper.get('button#fb-capacity-select');
+            expect(trigger.attributes('role')).toBeUndefined();
+            expect(trigger.attributes('aria-haspopup')).toBe('dialog');
+            expect(trigger.attributes('aria-invalid')).toBeUndefined();
+            expect(trigger.attributes('aria-required')).toBeUndefined();
+            expect(trigger.attributes('aria-describedby')).toBe('fb-capacity-select-error');
+
+            await trigger.trigger('click');
+            await vi.waitFor(() => {
+                expect(document.body.querySelector('input[role="combobox"]')).not.toBeNull();
+            });
+            await flush();
+
+            const searchInput = document.body.querySelector(
+                'input[role="combobox"]',
+            ) as HTMLInputElement;
+            expect(searchInput.getAttribute('aria-invalid')).toBe('true');
+            expect(searchInput.getAttribute('aria-required')).toBe('true');
+
+            const options = Array.from(
+                document.body.querySelectorAll<HTMLButtonElement>('[role="option"]'),
+            );
+            expect(options[0]?.disabled).toBe(true);
+            expect(options[1]?.disabled).toBe(false);
+            expect(options[2]?.disabled).toBe(true);
+            expect(searchInput.getAttribute('aria-activedescendant')).toBe(options[1]?.id);
+
+            searchInput.dispatchEvent(
+                new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }),
+            );
+            await flush();
+            expect(searchInput.getAttribute('aria-activedescendant')).toBe(options[1]?.id);
+
+            searchInput.dispatchEvent(
+                new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }),
+            );
+            await flush();
+            expect(wrapper.emitted('update:modelValue')?.[0]).toEqual(['b']);
         });
     });
 });

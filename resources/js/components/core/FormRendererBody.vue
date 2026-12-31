@@ -55,6 +55,7 @@ import type {
     FormBuilderEvents,
     FormOutlineSidebarConfig,
     FormSchema,
+    FormSubmitMode,
     SchemaNode,
     ThemeConfig,
     ThemePreset,
@@ -108,6 +109,7 @@ const props = withDefaults(
         description?: string;
         referenceUpdatedAt?: string | null;
         recordIds?: (string | number)[];
+        submitMode?: FormSubmitMode;
     }>(),
     {
         components: undefined,
@@ -122,6 +124,7 @@ const props = withDefaults(
         description: undefined,
         referenceUpdatedAt: null,
         recordIds: () => [],
+        submitMode: undefined,
     },
 );
 
@@ -180,6 +183,7 @@ function handleModalOpenChange(nextOpen: boolean): void {
 
 const runtime = useFormBuilder(() => props.schema, {
     referenceUpdatedAt: () => props.referenceUpdatedAt ?? null,
+    submitMode: () => props.submitMode ?? 'inertia',
     onCloseModal: () => handleModalOpenChange(false),
     onEvent: (event, ...args) => {
         switch (event) {

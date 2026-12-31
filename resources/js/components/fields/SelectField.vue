@@ -796,13 +796,13 @@ const activeOptionId = computed<string | undefined>(() => {
     }
     const idx = Math.min(Math.max(activeIndex.value, 0), flatDisplayOptions.value.length - 1);
     const opt = flatDisplayOptions.value[idx];
-    return opt && !opt.disabled ? optionId(idx) : undefined;
+    return opt && !isOptionCapacityDisabled(opt) ? optionId(idx) : undefined;
 });
 
 function findFirstEnabledIndexFrom(startIndex: number): number {
     for (let i = Math.max(0, startIndex); i < flatDisplayOptions.value.length; i += 1) {
         const opt = flatDisplayOptions.value[i];
-        if (opt && !opt.disabled) {
+        if (opt && !isOptionCapacityDisabled(opt)) {
             return i;
         }
     }
@@ -817,7 +817,7 @@ function findFirstEnabledIndex(): number {
 function findLastEnabledIndex(): number {
     for (let i = flatDisplayOptions.value.length - 1; i >= 0; i -= 1) {
         const opt = flatDisplayOptions.value[i];
-        if (opt && !opt.disabled) {
+        if (opt && !isOptionCapacityDisabled(opt)) {
             return i;
         }
     }
@@ -830,7 +830,7 @@ function findPreferredIndex(): number {
             selectedScalarValue.value !== null &&
             selectedScalarValue.value !== undefined &&
             opt.value === selectedScalarValue.value &&
-            !opt.disabled,
+            !isOptionCapacityDisabled(opt),
     );
     return selectedIdx >= 0 ? selectedIdx : findFirstEnabledIndex();
 }
@@ -843,7 +843,7 @@ function stepEnabledIndex(start: number, delta: 1 | -1): number {
     for (let step = 1; step <= count; step += 1) {
         const candidate = (start + delta * step + count) % count;
         const opt = flatDisplayOptions.value[candidate];
-        if (opt && !opt.disabled) {
+        if (opt && !isOptionCapacityDisabled(opt)) {
             return candidate;
         }
     }
@@ -991,7 +991,7 @@ function handleSearchKeydown(event: KeyboardEvent): void {
     if (event.key === 'Enter') {
         event.preventDefault();
         const opt = flatDisplayOptions.value[activeIndex.value];
-        if (opt && !opt.disabled) {
+        if (opt && !isOptionCapacityDisabled(opt)) {
             selectPopoverOption(opt);
         }
         return;
@@ -1026,7 +1026,7 @@ function handleListboxKeydown(event: KeyboardEvent): void {
     } else if (event.key === 'Enter' || event.key === ' ') {
         event.preventDefault();
         const opt = flatDisplayOptions.value[activeIndex.value];
-        if (opt && !opt.disabled) {
+        if (opt && !isOptionCapacityDisabled(opt)) {
             selectPopoverOption(opt);
         }
     }
@@ -1099,7 +1099,7 @@ watch(flatDisplayOptions, (list) => {
         return;
     }
     const current = list[activeIndex.value];
-    if (!current || current.disabled) {
+    if (!current || isOptionCapacityDisabled(current)) {
         activeIndex.value = findFirstEnabledIndex();
     }
 });
@@ -1205,6 +1205,9 @@ watch(selectedScalarValue, (next) => {
         :id="id"
         :errors="errors"
         :warnings="warnings"
+        :positive="positiveMessage"
+        :info="infoMessage"
+        :actionable-errors="actionableErrors"
         :disabled="isControlDisabled"
         :readonly="readonly"
         :required="required"
@@ -1299,7 +1302,7 @@ watch(selectedScalarValue, (next) => {
                             :aria-controls="open ? listboxId : undefined"
                             :aria-haspopup="isSearchable ? 'dialog' : 'listbox'"
                             :aria-describedby="describedBy"
-                            :aria-invalid="invalid"
+                            :aria-invalid="isSearchable ? undefined : invalid"
                             :aria-required="isSearchable ? undefined : ariaRequired"
                             data-slot="field-input"
                             :class="
@@ -1378,6 +1381,7 @@ watch(selectedScalarValue, (next) => {
                                     :aria-expanded="open"
                                     :aria-controls="listboxId"
                                     :aria-activedescendant="activeOptionId"
+                                    :aria-invalid="invalid"
                                     :aria-required="ariaRequired"
                                     :value="localSearch"
                                     placeholder="Search options..."
@@ -1438,7 +1442,7 @@ watch(selectedScalarValue, (next) => {
                                                     isOptionSelected(entry.row.option.value) && 'text-fb-primary',
                                                 )
                                             "
-                                            @mouseenter="!entry.row.option.disabled && (activeIndex = entry.row.index)"
+                                            @mouseenter="!isOptionCapacityDisabled(entry.row.option) && (activeIndex = entry.row.index)"
                                             @mousedown="isSearchable && $event.preventDefault()"
                                             @click="selectPopoverOption(entry.row.option)"
                                         >
@@ -1951,6 +1955,12 @@ watch(selectedScalarValue, (next) => {
                 @update:open="handleCreateModalOpenChange"
                 @submit-success="handleCreateSubmitSuccess"
             />
+        </template>
+        <template v-if="$slots.label" #label="slotProps">
+            <slot name="label" v-bind="slotProps" />
+        </template>
+        <template v-if="$slots.error" #error="slotProps">
+            <slot name="error" v-bind="slotProps" />
         </template>
     </FieldWrapper>
 </template>

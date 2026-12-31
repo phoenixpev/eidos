@@ -130,5 +130,11 @@ function handleUpdate(value: unknown): void {
                 </div>
             </div>
         </template>
+        <template v-if="$slots.label" #label="slotProps">
+            <slot name="label" v-bind="slotProps" />
+        </template>
+        <template v-if="$slots.error" #error="slotProps">
+            <slot name="error" v-bind="slotProps" />
+        </template>
     </FieldWrapper>
 </template>

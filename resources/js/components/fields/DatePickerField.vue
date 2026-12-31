@@ -50,6 +50,10 @@ function handleInput(event: Event): void {
         :field="field"
         :id="id"
         :errors="errors"
+        :warnings="warnings"
+        :positive="positiveMessage"
+        :info="infoMessage"
+        :actionable-errors="actionableErrors"
         :disabled="disabled"
         :readonly="readonly"
         :required="required"
@@ -92,6 +96,12 @@ function handleInput(event: Event): void {
                     </svg>
                 </button>
             </div>
+        </template>
+        <template v-if="$slots.label" #label="slotProps">
+            <slot name="label" v-bind="slotProps" />
+        </template>
+        <template v-if="$slots.error" #error="slotProps">
+            <slot name="error" v-bind="slotProps" />
         </template>
     </FieldWrapper>
 </template>
